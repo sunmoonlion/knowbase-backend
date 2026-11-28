@@ -413,6 +413,18 @@ async def test_purchase_and_expert_directory(api):
         2,
         hashlib.sha256(CSV + b"2024,20\n").hexdigest(),
     )
+    state["owner"] = Owner("alice", "knowbench")
+    lowered = await client.put(
+        f"{BASE}/materials/{material_id}/license",
+        json={"license": "self", "attest": False},
+    )
+    assert lowered.status_code == 200
+    assert (await client.post(f"{BASE}/purchases", json=deal)).json() == bought.json()
+    blocked = await client.post(
+        f"{BASE}/purchases", json={**deal, "transaction_ref": "T-3"}
+    )
+    assert blocked.json()["code"] == "not_for_sale"
+    state["owner"] = Owner("bob", "knowbench")
     wrong = await client.put(
         f"{BASE}/experts/e1", json={"owner": "bob", "name": "茅台分析"}
     )
