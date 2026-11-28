@@ -1276,8 +1276,10 @@ class UserLibraryService:
 
     # —— 管理端（0044 第四节）：用户资料用量、词表、禁用资料 ——
 
-    async def usage_overview(self, limit: int = 100) -> list[dict[str, object]]:
-        return await self.repo.usage_by_subject(max(1, min(limit, 500)))
+    async def usage_overview(
+        self, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, object]]:
+        return await self.repo.usage_by_subject(max(1, min(limit, 500)), max(0, offset))
 
     async def description_overview(self) -> list[dict[str, object]]:
         return await self.repo.description_stats()
@@ -1316,11 +1318,17 @@ class UserLibraryService:
         owner: str | None = None,
         material_id: str | None = None,
         disabled: bool = False,
+        limit: int = 100,
+        offset: int = 0,
     ) -> list[Material]:
         if owner is None and material_id is None and not disabled:
             raise refused("filter_required", "give an owner, an id, or disabled")
         return await self.repo.find_materials(
-            owner=owner, material_id=material_id, disabled=disabled
+            owner=owner,
+            material_id=material_id,
+            disabled=disabled,
+            limit=max(1, min(limit, 500)),
+            offset=max(0, offset),
         )
 
     # —— 内部 ——

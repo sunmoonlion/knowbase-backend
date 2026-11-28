@@ -114,9 +114,12 @@ class PurgeRead(BaseModel):
 
 @router.get("/usage", response_model=UsageRead)
 async def usage(
-    _: Viewer, service: Library, limit: int = Query(default=100, ge=1, le=500)
+    _: Viewer,
+    service: Library,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ):
-    rows = await _call(lambda: service.usage_overview(limit))
+    rows = await _call(lambda: service.usage_overview(limit, offset))
     return UsageRead(
         quota_bytes=QUOTA_BYTES,
         users=[UsageRowRead(**r) for r in rows],  # type: ignore[arg-type]
@@ -140,11 +143,17 @@ async def materials(
     owner: str | None = Query(default=None, min_length=1, max_length=255),
     material_id: str | None = Query(default=None, min_length=1, max_length=64),
     disabled: bool = False,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ):
 
     found = await _call(
         lambda: service.find_for_admin(
-            owner=owner, material_id=material_id, disabled=disabled
+            owner=owner,
+            material_id=material_id,
+            disabled=disabled,
+            limit=limit,
+            offset=offset,
         )
     )
     return [

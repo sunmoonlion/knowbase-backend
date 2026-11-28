@@ -433,6 +433,9 @@ async def test_admin_usage_vocabulary_and_disabled_materials(api):
     state["user"] = "bob"
     await _upload(client, "b.csv", confirm="true", doc_type="other_table")
     usage = (await client.get(f"{ADMIN}/usage")).json()
+    page = (await client.get(f"{ADMIN}/usage?limit=1&offset=1")).json()
+    assert page["users"] == usage["users"][1:]
+    assert not (await client.get(f"{ADMIN}/materials?owner=alice&offset=1")).json()
     assert usage["quota_bytes"] == 1024**3
     assert {u["subject"]: u["materials"] for u in usage["users"]} == {
         "alice": 1,

@@ -781,7 +781,9 @@ class SqlUserLibraryRepository:
 
     # —— 管理端（0044 第四节）：用量、词表、禁用 ——
 
-    async def usage_by_subject(self, limit: int) -> list[dict[str, object]]:
+    async def usage_by_subject(
+        self, limit: int, offset: int = 0
+    ) -> list[dict[str, object]]:
         """各用户的空间用量，多的在前；算法同 `bytes_used`。公开原件不算谁的空间。"""
         others = exists().where(
             UserDataHolding.item_id == UserDataItem.id,
@@ -803,6 +805,7 @@ class SqlUserLibraryRepository:
                 )
                 .group_by(UserDataItem.owner_subject)
                 .order_by(used.desc(), UserDataItem.owner_subject)
+                .offset(offset)
                 .limit(limit)
             )
             return [
@@ -844,6 +847,7 @@ class SqlUserLibraryRepository:
         material_id: str | None = None,
         disabled: bool = False,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[Material]:
         """管理端找资料：按所有者、编号，或只看禁用了的；新的在前。"""
         query = select(UserDataItem).where(UserDataItem.purged_at.is_(None))
@@ -858,7 +862,9 @@ class SqlUserLibraryRepository:
             query = query.where(UserDataItem.disabled_at.is_not(None))
         async with self._sessions()() as session:
             rows = await session.execute(
-                query.order_by(UserDataItem.created_at.desc()).limit(limit)
+                query.order_by(UserDataItem.created_at.desc(), UserDataItem.id.desc())
+                .offset(offset)
+                .limit(limit)
             )
             return [_material(r) for r in rows.scalars()]
 
