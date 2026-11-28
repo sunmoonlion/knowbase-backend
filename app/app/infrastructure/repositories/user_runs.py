@@ -155,6 +155,7 @@ class SqlUserRunRepository:
                     exists().where(
                         UserDataRead.grant_id == UserDataRunGrant.id,
                         UserDataRead.item_id == UserDataRunGrantItem.item_id,
+                        UserDataRead.version_no == UserDataRunGrantItem.version_no,
                     ),
                 )
             )
@@ -169,6 +170,7 @@ class SqlUserRunRepository:
                         exists().where(
                             UserDataRead.grant_id == UserDataRunGrant.id,
                             UserDataRead.item_id == UserDataRunGrantItem.item_id,
+                            UserDataRead.version_no == UserDataRunGrantItem.version_no,
                             UserDataRead.at.between(start, end),
                         ),
                     ),
@@ -789,6 +791,7 @@ class SqlUserRunRepository:
         *,
         owner: str,
         material_id: str,
+        version_no: int,
         sha256: str,
         reader: str,
         operation: str,
@@ -805,6 +808,7 @@ class SqlUserRunRepository:
                     owner_subject=owner,
                     app=acting_app,
                     item_id=uuid.UUID(material_id),
+                    version_no=version_no,
                     sha256=sha256,
                     reader=reader,
                     operation=operation,

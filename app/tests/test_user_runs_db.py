@@ -1322,3 +1322,22 @@ async def test_competing_versions_keep_the_registered_object(world, monkeypatch)
     await refused(
         world.lib.download(ALICE, None, material.id, 0), 404, "version_not_found"
     )
+
+
+@pytest.mark.parametrize("same_bytes", [True, False])
+async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes):
+    material, first = await world.upload(ALICE, display_to="knowbench")
+    _, second = await world.lib.add_version(
+        ALICE, material.id, "report.csv", CSV if same_bytes else CSV + b"2"
+    )
+    grant = await world.runs.grant_by_user(
+        ALICE,
+        "knowbench",
+        "delegation",
+        "version-evidence",
+        [item(v, "display", "app:knowbench") for v in (first, second)],
+    )
+    await world.runs.read("knowbench", "reader", grant.id, material.id, 2, "content")
+    assert await world.runs.runs.items_read(
+        ALICE, ref="version-evidence", session_window=None
+    ) == [(material.id, 2)]

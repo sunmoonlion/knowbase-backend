@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import date, datetime
 from uuid import UUID
 
@@ -533,7 +534,8 @@ async def read_rendition(
         content=got.content,
         media_type=got.media_type,
         headers={
-            "X-Content-SHA256": got.rendition.sha256 or "",
+            "X-Content-SHA256": hashlib.sha256(got.content).hexdigest(),
+            "X-Rendition-SHA256": got.rendition.sha256 or "",
             "X-Rendition": f"{got.rendition.kind}/{got.rendition.rendition_no}",
             "Cache-Control": "no-store",
         },

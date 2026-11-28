@@ -1807,6 +1807,7 @@ class UserRunService:
         await self.runs.record_read(
             owner=item.content_owner,
             material_id=item.material_id,
+            version_no=version.version_no,
             sha256=version.sha256,
             reader=reader,
             operation=operation,

@@ -157,6 +157,7 @@ class UserDataRead(Base):
     app: Mapped[str | None] = mapped_column(String(16))
     item_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    version_no: Mapped[int | None] = mapped_column(Integer)
     reader: Mapped[str] = mapped_column(String(255), nullable=False)
     operation: Mapped[str] = mapped_column(String(20), nullable=False)
     # 第四版的运行授权（v1 时代的旧行是 v1 授权的编号，那张表已删）

@@ -639,7 +639,8 @@ async def test_run_grants_reads_outputs_and_processing(api):
     )
     assert got.status_code == 200, got.text
     assert got.headers["X-Rendition"] == "pages/1"
-    assert got.headers["X-Content-SHA256"] == pages.json()["sha256"]
+    assert got.headers["X-Content-SHA256"] == hashlib.sha256(got.content).hexdigest()
+    assert got.headers["X-Rendition-SHA256"] == pages.json()["sha256"]
     assert got.json() == [{"page": 1, "text": "a"}, {"page": 2, "text": "b"}]
 
 

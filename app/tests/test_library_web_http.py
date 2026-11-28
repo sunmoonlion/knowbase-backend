@@ -605,3 +605,35 @@ async def test_knowlab_voids_a_freeze_and_raises_a_frozen_license_over_http(api)
         f"{INTERNAL}/experts/r-2/versions/1/freeze/void", json={"author": "alice"}
     )
     assert voided.json() == {"withdrawn": 1}
+
+
+@pytest.mark.parametrize("append", [False, True])
+async def test_processing_consent_and_content_roll_back_together(api, append):
+    from sqlalchemy import event
+    from app.infrastructure.models.user_data import UserDataUse
+
+    client, _, services = api
+    path, params = f"{WEB}/materials", {"name": "data.csv", "process": "true"}
+    if append:
+        mid = (await _upload(client))["material"]["material_id"]
+        path = f"{path}/{mid}/versions"
+
+    def fail_once(mapper, connection, target):
+        if target.use.startswith("processing:"):
+            raise RuntimeError("fixture consent write failed")
+
+    event.listen(UserDataUse, "before_insert", fail_once)
+    try:
+        with pytest.raises(RuntimeError, match="consent write failed"):
+            await client.post(path, params=params, content=CSV + b"revision")
+    finally:
+        event.remove(UserDataUse, "before_insert", fail_once)
+    if append:
+        assert len((await client.get(path)).json()) == 1
+    else:
+        assert not await services.library.shelf("alice")
+    retried = await client.post(path, params=params, content=CSV + b"revision")
+    assert retried.status_code == 201, retried.text
+    if append:
+        assert len((await client.get(path)).json()) == 2
+    assert len(await services.library.shelf("alice")) == 1

@@ -44,7 +44,9 @@ class UserLibraryRepository(Protocol):
         """一个事务里记资料、第 1 版、所有者的使用权，连同上传时的同意依据与留痕。"""
         ...
 
-    async def add_version(self, version: ContentVersion) -> Material:
+    async def add_version(
+        self, version: ContentVersion, *, uses: Sequence[Use] = ()
+    ) -> Material:
         """版本号必须正好是当前的下一个，否则 409 `version_conflict`。"""
         ...
 
@@ -96,6 +98,7 @@ class UserLibraryRepository(Protocol):
         *,
         owner: str,
         material_id: str,
+        version_no: int,
         sha256: str,
         reader: str,
         operation: str,

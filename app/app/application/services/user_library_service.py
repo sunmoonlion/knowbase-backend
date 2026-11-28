@@ -15,7 +15,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
@@ -200,25 +200,22 @@ class UserLibraryService:
                     {"license": license_value, "attested": attest, "at": "upload"},
                 )
             )
-        saved = await self.repo.add_material(
-            material,
-            version,
-            holding,
-            uses=[
-                Use(
-                    id=self.new_id(),
-                    subject=subject,
-                    use=use,
-                    created_at=now,
-                    created_via=via,
-                    material_id=material_id,
-                )
-                for use, via in shown.items()
-            ],
-            logs=logs,
-        )
+        uses = [
+            Use(
+                id=self.new_id(),
+                subject=subject,
+                use=use,
+                created_at=now,
+                created_via=via,
+                material_id=material_id,
+            )
+            for use, via in shown.items()
+        ]
         if process:
-            await self._add_processing(subject, version)
+            uses.append(self._processing_basis(subject, version))
+        saved = await self.repo.add_material(
+            material, version, holding, uses=uses, logs=logs
+        )
         return saved, version
 
     async def add_version(
@@ -248,13 +245,21 @@ class UserLibraryService:
             content,
             self.now(),
         )
-        saved = await self._register_version(version)
+        uses = []
         if display_to is not None:
-            await self._add_use(
-                subject, material.id, f"app:{display_to}", "direct-upload"
+            uses.append(
+                Use(
+                    id=self.new_id(),
+                    subject=subject,
+                    material_id=material.id,
+                    use=f"app:{display_to}",
+                    created_at=version.created_at,
+                    created_via="direct-upload",
+                )
             )
-        if process and saved.content_origin == "upload":
-            await self._add_processing(subject, version)
+        if process and material.content_origin == "upload":
+            uses.append(self._processing_basis(subject, version))
+        saved = await self._register_version(version, uses=uses)
         return saved, version
 
     # —— 描述、许可档 ——
@@ -359,6 +364,7 @@ class UserLibraryService:
         await self.repo.record_read(
             owner=material.owner,
             material_id=material.id,
+            version_no=version.version_no,
             sha256=version.sha256,
             reader=subject,
             operation="owner-download",
@@ -409,6 +415,7 @@ class UserLibraryService:
         await self.repo.record_read(
             owner=material.owner,
             material_id=material.id,
+            version_no=version.version_no,
             sha256=version.sha256,
             reader=subject,
             operation="format",
@@ -758,7 +765,7 @@ class UserLibraryService:
         version = await self.repo.version(material.id, version_no)
         if version is None:
             raise not_found("version")
-        return await self._add_processing(subject, version)
+        return await self.repo.add_use(self._processing_basis(subject, version))
 
     # —— 账号设置 ——
 
@@ -1228,13 +1235,21 @@ class UserLibraryService:
         卖的资料要「可以出售」；买家的许可继承卖家的转卖设置，不得升档：不许转卖的
         只许本人用。卖家后来删、下架、改低许可，都不影响这条使用权。
         """
+        if not transaction_ref or len(transaction_ref) > 255:
+            raise refused("transaction_ref_invalid", "transaction_ref is invalid")
         material = await self.repo.get_material(material_id)
-        if material is None or material.owner != seller or not material.live:
+        if material is None or material.owner != seller:
+            raise not_found()
+        license_value = "sale" if resale_allowed else "self"
+        for holding in await self.repo.holdings_of(buyer, material_id):
+            if holding.ref == transaction_ref:
+                if holding.basis != "purchase" or holding.license != license_value:
+                    raise conflict("purchase_conflict", "transaction terms differ")
+                return holding
+        if not material.live:
             raise not_found()
         if material.license != "sale":
             raise refused("not_for_sale", "this material is not licensed for sale")
-        if not transaction_ref or len(transaction_ref) > 255:
-            raise refused("transaction_ref_invalid", "transaction_ref is invalid")
         return await self.repo.add_holding(
             Holding(
                 id=self.new_id(),
@@ -1311,22 +1326,22 @@ class UserLibraryService:
             )
         )
 
-    async def _add_processing(self, subject: str, version: ContentVersion) -> Use:
-        return await self.repo.add_use(
-            Use(
-                id=self.new_id(),
-                subject=subject,
-                use=processing_use(version.id),
-                created_at=self.now(),
-                created_via="user",
-                material_id=version.material_id,
-                version_no=version.version_no,
-            )
+    def _processing_basis(self, subject: str, version: ContentVersion) -> Use:
+        return Use(
+            id=self.new_id(),
+            subject=subject,
+            use=processing_use(version.id),
+            created_at=self.now(),
+            created_via="user",
+            material_id=version.material_id,
+            version_no=version.version_no,
         )
 
-    async def _register_version(self, version: ContentVersion) -> Material:
+    async def _register_version(
+        self, version: ContentVersion, *, uses: Sequence[Use] = ()
+    ) -> Material:
         try:
-            return await self.repo.add_version(version)
+            return await self.repo.add_version(version, uses=uses)
         except UserDataError as exc:
             if exc.code == "version_conflict":
                 await self.objects.delete(version.object_key)

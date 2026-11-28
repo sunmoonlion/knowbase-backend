@@ -250,7 +250,9 @@ class SqlUserLibraryRepository:
             await session.commit()
             return entity
 
-    async def add_version(self, version: ContentVersion) -> Material:
+    async def add_version(
+        self, version: ContentVersion, *, uses: Sequence[Use] = ()
+    ) -> Material:
         """记下一个内容版本：锁住资料，版本号必须正好是当前的下一个；缓存跟着换。"""
         key = uuid.UUID(version.material_id)
         async with self._sessions()() as session:
@@ -265,6 +267,8 @@ class SqlUserLibraryRepository:
             row.size_bytes = version.size_bytes
             row.media_type = version.media_type
             row.object_key = version.object_key
+            for use in uses:
+                await _ensure_use(session, use)
             await session.flush()
             await session.refresh(row)
             entity = _material(row)
@@ -548,6 +552,7 @@ class SqlUserLibraryRepository:
         *,
         owner: str,
         material_id: str,
+        version_no: int,
         sha256: str,
         reader: str,
         operation: str,
@@ -563,6 +568,7 @@ class SqlUserLibraryRepository:
                     owner_subject=owner,
                     app=acting_app,
                     item_id=uuid.UUID(material_id),
+                    version_no=version_no,
                     sha256=sha256,
                     reader=reader,
                     operation=operation,
@@ -615,35 +621,9 @@ class SqlUserLibraryRepository:
     async def add_use(self, use: Use) -> Use:
         """记一条同意依据；同一份资料（或账号级）、同一种用途已有有效的就回已有的那条。"""
         async with self._sessions()() as session:
-            item = (
-                UserDataUse.item_id == uuid.UUID(use.material_id)
-                if use.material_id is not None
-                else UserDataUse.item_id.is_(None)
-            )
-            existing = await session.scalar(
-                select(UserDataUse).where(
-                    UserDataUse.subject == use.subject,
-                    item,
-                    UserDataUse.use == use.use,
-                    UserDataUse.withdrawn_at.is_(None),
-                )
-            )
-            if existing is not None:
-                return _use(existing)
-            session.add(
-                UserDataUse(
-                    id=uuid.UUID(use.id),
-                    subject=use.subject,
-                    item_id=uuid.UUID(use.material_id) if use.material_id else None,
-                    use=use.use,
-                    scope=dict(use.scope),
-                    version_no=use.version_no,
-                    created_at=use.created_at,
-                    created_via=use.created_via,
-                )
-            )
+            result = await _ensure_use(session, use)
             await session.commit()
-            return use
+            return result
 
     async def withdraw_use(
         self, subject: str, material_id: str, use: str, at: datetime
@@ -933,6 +913,37 @@ class SqlUserLibraryRepository:
             session.add(_holding_row(holding))
             await session.commit()
             return holding
+
+
+async def _ensure_use(session: AsyncSession, use: Use) -> Use:
+    item = (
+        UserDataUse.item_id == uuid.UUID(use.material_id)
+        if use.material_id is not None
+        else UserDataUse.item_id.is_(None)
+    )
+    existing = await session.scalar(
+        select(UserDataUse).where(
+            UserDataUse.subject == use.subject,
+            item,
+            UserDataUse.use == use.use,
+            UserDataUse.withdrawn_at.is_(None),
+        )
+    )
+    if existing is not None:
+        return _use(existing)
+    session.add(
+        UserDataUse(
+            id=uuid.UUID(use.id),
+            subject=use.subject,
+            item_id=uuid.UUID(use.material_id) if use.material_id else None,
+            use=use.use,
+            scope=dict(use.scope),
+            version_no=use.version_no,
+            created_at=use.created_at,
+            created_via=use.created_via,
+        )
+    )
+    return use
 
 
 def _use(row: UserDataUse) -> Use:

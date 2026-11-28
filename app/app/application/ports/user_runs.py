@@ -130,6 +130,7 @@ class UserRunRepository(Protocol):
         *,
         owner: str,
         material_id: str,
+        version_no: int,
         sha256: str,
         reader: str,
         operation: str,

@@ -425,6 +425,12 @@ async def test_purchase_is_one_holding_per_transaction_and_needs_sale(db):
     # 卖家改低许可、删掉：买家照旧有交易那一版
     await lib.set_license(ALICE, selling.id, "self", attest=False)
     await lib.remove(ALICE, selling.id)
+    assert (
+        await lib.purchase(ALICE, selling.id, BOB, "tx-2", resale_allowed=True)
+    ).id == first.id
+    await refused(
+        lib.purchase(ALICE, selling.id, BOB, "tx-2"), 409, "purchase_conflict"
+    )
     entry = await lib.get(BOB, selling.id)
     assert (entry.category, entry.holding.license) == ("purchased", "sale")
 
