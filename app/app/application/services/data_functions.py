@@ -89,6 +89,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         ),
         "inputSchema": {
             "type": "object",
+            "oneOf": [{"required": ["run"]}, {"required": ["session"]}],
             "properties": {
                 "run": _RUN,
                 "session": _SESSION,
