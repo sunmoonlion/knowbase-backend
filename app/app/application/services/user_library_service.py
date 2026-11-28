@@ -947,149 +947,150 @@ class UserLibraryService:
         now = self.now()
         target_license: License = check_license(license_)
 
-        results: list[dict[str, Any]] = []
-        for b in beneficiaries:
-            sub = b.get("subject")
-            item_ref = b.get("item_ref")
-            if not sub or not item_ref:
+        sha = hashlib.sha256(content).hexdigest()
+        recipients = []
+        for beneficiary in beneficiaries:
+            subject = beneficiary.get("subject")
+            item_ref = beneficiary.get("item_ref")
+            if (
+                not isinstance(subject, str)
+                or not subject
+                or not isinstance(item_ref, str)
+                or not item_ref
+            ):
                 raise refused(
                     "beneficiary_invalid", "subject and item_ref are required"
                 )
-
-            existing = await self.repo.find_collected_by_beneficiary(
-                sub, channel, channel_doc_id, item_ref
-            )
-            if existing is not None:
-                mat, ver = existing
-                if not mat.live:
-                    # 他把这份删了或被禁用了：同一需求项的重试不给他重建，回包里不列他
-                    # （knowfeed 把这一项单独收成失败），也不挡同一批里别的受益人
-                    continue
-                ready = {}
-                for reading in await self.repo.renditions(ver.id):
-                    if reading.status == "ready" and (
-                        reading.kind not in ready
-                        or reading.rendition_no > ready[reading.kind].rendition_no
-                    ):
-                        ready[reading.kind] = reading
-                results.append(
-                    {
-                        "subject": sub,
-                        "item_ref": item_ref,
-                        "material_id": mat.id,
-                        "version_no": ver.version_no,
-                        "created": False,
-                        "has_readings": bool(ready),
-                        "readings": sorted(ready),
-                        "renditions": [
-                            {
-                                "kind": r.kind,
-                                "rendition_no": r.rendition_no,
-                                "sha256": r.sha256,
-                                "processor": r.processor,
-                                "processor_version": r.processor_version,
-                            }
-                            for _, r in sorted(ready.items())
-                        ],
-                    }
+            prefill = beneficiary.get("prefill") or {}
+            if not isinstance(prefill, dict):
+                raise refused("description_invalid", "prefill must be an object")
+            description = _collected_description(prefill, media_type)
+            recipients.append(
+                (
+                    subject,
+                    item_ref,
+                    prefill,
+                    description,
+                    _collected_basis(beneficiary.get("basis")),
                 )
-                continue
-
-            prefill = b.get("prefill") or {}
-            dates: dict[str, date | None] = {}
-            for field in ("period_start", "period_end", "disclosed_on"):
-                value = prefill.get(field)
-                try:
-                    dates[field] = (
-                        date.fromisoformat(value) if isinstance(value, str) else value
-                    )
-                    if dates[field] is not None and not isinstance(dates[field], date):
-                        raise ValueError("not a date")
-                except ValueError:
-                    raise refused(
-                        "description_invalid", f"{field} must be an ISO date"
-                    ) from None
-            desc = Description(
-                subject=prefill.get("subject"),
-                doc_type=prefill.get("doc_type") or "other_text",
-                period_start=dates["period_start"],
-                period_end=dates["period_end"],
-                disclosed_on=dates["disclosed_on"],
-                edition=prefill.get("edition") or "full",
-                topics=tuple(prefill.get("topics") or ()),
-                data_format=format_of_media(media_type),
-                status="checked",
-                vocab_version=VOCAB_VERSION,
             )
-            # 先核描述与依据，再存内容：核不过就不留下没人引用的对象
-            description = desc.checked()
-            basis = _collected_basis(b.get("basis"))
-            mat_id = self.new_id()
-            ver = await self._store(sub, mat_id, 1, media_type, content, now)
-            prov = {
-                "channel": channel,
-                "channel_doc_id": channel_doc_id,
-                "source_url": source_url,
-                "item_ref": item_ref,
-                "basis": basis,
-                **(
-                    {
-                        "source_query": json.dumps(
-                            prefill["source_query"],
-                            ensure_ascii=False,
-                            sort_keys=True,
-                            separators=(",", ":"),
+        stored_keys: list[str] = []
+        async with self.repo.collected_batch(channel, channel_doc_id) as batch:
+            try:
+                results: list[dict[str, Any]] = []
+                for sub, item_ref, prefill, description, basis in recipients:
+                    existing = await batch.find(sub, item_ref)
+                    if existing is not None:
+                        mat, ver = existing
+                        if not mat.live:
+                            # 已删除的副本不重建，其余受益人照常交付。
+                            continue
+                        if ver.sha256 != sha:
+                            raise conflict(
+                                "collected_content_conflict",
+                                "collection item already received different bytes",
+                            )
+                        ready = {}
+                        for reading in await batch.renditions(ver.id):
+                            if reading.status == "ready" and (
+                                reading.kind not in ready
+                                or reading.rendition_no
+                                > ready[reading.kind].rendition_no
+                            ):
+                                ready[reading.kind] = reading
+                        results.append(
+                            {
+                                "subject": sub,
+                                "item_ref": item_ref,
+                                "material_id": mat.id,
+                                "version_no": ver.version_no,
+                                "created": False,
+                                "has_readings": bool(ready),
+                                "readings": sorted(ready),
+                                "renditions": [
+                                    {
+                                        "kind": r.kind,
+                                        "rendition_no": r.rendition_no,
+                                        "sha256": r.sha256,
+                                        "processor": r.processor,
+                                        "processor_version": r.processor_version,
+                                    }
+                                    for _, r in sorted(ready.items())
+                                ],
+                            }
                         )
+                        continue
+
+                    mat_id = self.new_id()
+                    ver = await self._store(sub, mat_id, 1, media_type, content, now)
+                    stored_keys.append(ver.object_key)
+                    prov = {
+                        "channel": channel,
+                        "channel_doc_id": channel_doc_id,
+                        "source_url": source_url,
+                        "item_ref": item_ref,
+                        "basis": basis,
+                        **(
+                            {
+                                "source_query": json.dumps(
+                                    prefill["source_query"],
+                                    ensure_ascii=False,
+                                    sort_keys=True,
+                                    separators=(",", ":"),
+                                )
+                            }
+                            if prefill.get("source_query")
+                            else {}
+                        ),
                     }
-                    if prefill.get("source_query")
-                    else {}
-                ),
-            }
-            material = await self.repo.add_material(
-                Material(
-                    id=mat_id,
-                    owner=sub,
-                    name=filename,
-                    content_origin="collected",
-                    license=target_license,
-                    description=description,
-                    current_version=1,
-                    created_at=now,
-                    provenance=prov,
-                ),
-                ver,
-                Holding(
-                    id=self.new_id(),
-                    subject=sub,
-                    material_id=mat_id,
-                    basis="collect",
-                    license=target_license,
-                    created_at=now,
-                ),
-                uses=(
-                    Use(
-                        id=self.new_id(),
-                        subject=sub,
-                        use=processing_use(ver.id),
-                        created_at=now,
-                        created_via=caller,
-                        material_id=mat_id,
-                        version_no=ver.version_no,
-                    ),
-                ),
-            )
-            results.append(
-                {
-                    "subject": sub,
-                    "item_ref": item_ref,
-                    "material_id": material.id,
-                    "version_no": ver.version_no,
-                    "created": True,
-                    "has_readings": False,
-                    "readings": [],
-                    "renditions": [],
-                }
-            )
+                    material = await batch.insert(
+                        Material(
+                            id=mat_id,
+                            owner=sub,
+                            name=filename,
+                            content_origin="collected",
+                            license=target_license,
+                            description=description,
+                            current_version=1,
+                            created_at=now,
+                            provenance=prov,
+                        ),
+                        ver,
+                        Holding(
+                            id=self.new_id(),
+                            subject=sub,
+                            material_id=mat_id,
+                            basis="collect",
+                            license=target_license,
+                            created_at=now,
+                        ),
+                        Use(
+                            id=self.new_id(),
+                            subject=sub,
+                            use=processing_use(ver.id),
+                            created_at=now,
+                            created_via=caller,
+                            material_id=mat_id,
+                            version_no=ver.version_no,
+                        ),
+                    )
+                    results.append(
+                        {
+                            "subject": sub,
+                            "item_ref": item_ref,
+                            "material_id": material.id,
+                            "version_no": ver.version_no,
+                            "created": True,
+                            "has_readings": False,
+                            "readings": [],
+                            "renditions": [],
+                        }
+                    )
+            except Exception:
+                # A failure inside the transaction cannot publish these private objects.
+                for key in stored_keys:
+                    await self.objects.delete(key)
+                raise
         return results
 
     async def deliver_public(
@@ -1425,6 +1426,35 @@ class UserLibraryService:
         # 所有者的那条（不限版本）优先；没有就是买来的
         holding = next((h for h in holdings if h.version_no is None), holdings[0])
         return material, holding
+
+
+def _collected_description(prefill: dict[str, Any], media_type: str) -> Description:
+    dates: dict[str, date | None] = {}
+    for field in ("period_start", "period_end", "disclosed_on"):
+        value = prefill.get(field)
+        try:
+            dates[field] = (
+                date.fromisoformat(value) if isinstance(value, str) else value
+            )
+            if dates[field] is not None and not isinstance(dates[field], date):
+                raise ValueError("not a date")
+        except ValueError:
+            raise refused(
+                "description_invalid", f"{field} must be an ISO date"
+            ) from None
+    desc = Description(
+        subject=prefill.get("subject"),
+        doc_type=prefill.get("doc_type") or "other_text",
+        period_start=dates["period_start"],
+        period_end=dates["period_end"],
+        disclosed_on=dates["disclosed_on"],
+        edition=prefill.get("edition") or "full",
+        topics=tuple(prefill.get("topics") or ()),
+        data_format=format_of_media(media_type),
+        status="checked",
+        vocab_version=VOCAB_VERSION,
+    )
+    return desc.checked()
 
 
 def _collected_basis(value: object) -> dict[str, object] | None:

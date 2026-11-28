@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import cast
 
@@ -203,6 +204,41 @@ async def insert_material(
     return _material(row)
 
 
+class SqlCollectedBatch:
+    def __init__(self, session: AsyncSession, channel: str, channel_doc_id: str):
+        self.session = session
+        self.channel = channel
+        self.channel_doc_id = channel_doc_id
+
+    async def find(
+        self, subject: str, item_ref: str
+    ) -> tuple[Material, ContentVersion] | None:
+        result = await self.session.execute(
+            select(UserDataItem, UserDataVersion)
+            .join(UserDataVersion, UserDataVersion.item_id == UserDataItem.id)
+            .where(
+                UserDataItem.owner_subject == subject,
+                UserDataItem.content_origin == "collected",
+                UserDataItem.provenance["channel"].astext == self.channel,
+                UserDataItem.provenance["channel_doc_id"].astext == self.channel_doc_id,
+                UserDataItem.provenance["item_ref"].astext == item_ref,
+                UserDataVersion.version_no == 1,
+            )
+        )
+        row = result.one_or_none()
+        return (_material(row[0]), _version(row[1])) if row else None
+
+    async def insert(
+        self, material: Material, version: ContentVersion, holding: Holding, use: Use
+    ) -> Material:
+        stored = await insert_material(self.session, material, version, holding)
+        await _ensure_use(self.session, use)
+        return stored
+
+    async def renditions(self, version_id: str) -> list[Rendition]:
+        return await _renditions(self.session, version_id)
+
+
 class SqlUserLibraryRepository:
     def __init__(
         self, sessions: Callable[[], async_sessionmaker[AsyncSession]]
@@ -275,30 +311,20 @@ class SqlUserLibraryRepository:
             await session.commit()
             return entity
 
-    async def find_collected_by_beneficiary(
-        self, subject: str, channel: str, channel_doc_id: str, item_ref: str
-    ) -> tuple[Material, ContentVersion] | None:
-        async with self._sessions()() as session:
-            row = await session.scalar(
-                select(UserDataItem).where(
-                    UserDataItem.owner_subject == subject,
-                    UserDataItem.content_origin == "collected",
-                    UserDataItem.provenance["channel"].astext == channel,
-                    UserDataItem.provenance["channel_doc_id"].astext == channel_doc_id,
-                    UserDataItem.provenance["item_ref"].astext == item_ref,
+    @asynccontextmanager
+    async def collected_batch(self, channel: str, channel_doc_id: str):
+        async with self._sessions()() as session, session.begin():
+            # Serialize replay against a simultaneous delivery of the same source.
+            await session.execute(
+                select(
+                    func.pg_advisory_xact_lock(
+                        func.hashtextextended(
+                            f"collected:{channel}:{channel_doc_id}", 0
+                        )
+                    )
                 )
             )
-            if row is None:
-                return None
-            mat = _material(row)
-            ver_row = await session.scalar(
-                select(UserDataVersion).where(
-                    UserDataVersion.item_id == row.id,
-                    UserDataVersion.version_no == row.current_version,
-                )
-            )
-            assert ver_row is not None
-            return mat, _version(ver_row)
+            yield SqlCollectedBatch(session, channel, channel_doc_id)
 
     async def find_public(self, channel: str, channel_doc_id: str) -> Material | None:
         """公开原件按「渠道 × 渠道里的编号」认，同一份只存一份。"""

@@ -269,3 +269,46 @@ async def test_valid_bases_are_kept_in_the_provenance(api):
         material = await services.library.repo.get_material(row["material_id"])
         kept.append(material.provenance["basis"])
     assert kept == [confirmation, subscription]
+
+
+async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(api):
+    import asyncio
+
+    client, state, services = api
+    state["service"] = "knowfeed"
+    alice = beneficiaries()[0]
+    bob = alice | {"subject": "bob", "item_ref": "confirmed:item-2"}
+    changed = CSV + b"another,row\n"
+
+    async def send(content, people):
+        return await client.post(
+            f"{INTERNAL}/service/collected-originals",
+            params=params(),
+            files={"file": ("report.csv", content)},
+            data={"beneficiaries": json.dumps(people)},
+        )
+
+    bad = bob | {"prefill": bob["prefill"] | {"period_end": "invalid-date"}}
+    assert (await send(CSV, [alice, bad])).status_code == 422
+    lib = services.library
+    assert await lib.shelf("alice") == [] and await lib.shelf("bob") == []
+
+    left, right = await asyncio.gather(
+        send(changed, [alice, bob]), send(changed, [alice, bob])
+    )
+    assert left.status_code == right.status_code == 201
+    assert sorted(
+        tuple(r["created"] for r in response.json()) for response in (left, right)
+    ) == [(False, False), (True, True)]
+    a, b = left.json()
+    for row in (a, b):
+        assert (await lib.download(row["subject"], None, row["material_id"], 1))[
+            1
+        ] == changed
+
+    await lib.add_version("alice", a["material_id"], "report.csv", CSV)
+    replay = await send(changed, [alice])
+    assert replay.status_code == 201 and replay.json()[0]["version_no"] == 1
+    stranger = bob | {"subject": "carol"}
+    refused = await send(CSV, [stranger, alice])
+    assert refused.status_code == 409 and await lib.shelf("carol") == []

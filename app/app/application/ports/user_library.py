@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime
 from typing import Protocol
 
@@ -19,6 +20,16 @@ from app.domain.user_library import (
     ShelfEntry,
     Use,
 )
+
+
+class CollectedBatch(Protocol):
+    async def find(
+        self, subject: str, item_ref: str
+    ) -> tuple[Material, ContentVersion] | None: ...
+    async def insert(
+        self, material: Material, version: ContentVersion, holding: Holding, use: Use
+    ) -> Material: ...
+    async def renditions(self, version_id: str) -> list[Rendition]: ...
 
 
 class UserLibraryRepository(Protocol):
@@ -54,9 +65,9 @@ class UserLibraryRepository(Protocol):
         self, channel: str, channel_doc_id: str
     ) -> Material | None: ...
 
-    async def find_collected_by_beneficiary(
-        self, subject: str, channel: str, channel_doc_id: str, item_ref: str
-    ) -> tuple[Material, ContentVersion] | None: ...
+    def collected_batch(
+        self, channel: str, channel_doc_id: str
+    ) -> AbstractAsyncContextManager[CollectedBatch]: ...
 
     async def renditions(self, version_id: str) -> list[Rendition]: ...
 
