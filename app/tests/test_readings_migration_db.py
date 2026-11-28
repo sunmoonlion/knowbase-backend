@@ -155,3 +155,52 @@ async def test_readings_move_into_tables_and_object_keys_go(at_0018) -> None:
     assert await _all(engine, "SELECT count(object_key) FROM user_data_rendition") == [
         (0,)
     ]
+
+
+async def test_ready_text_has_content_or_is_marked_failed(at_0018):
+    engine, migrate = at_0018
+    ids = await _seed(engine)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE user_data_rendition SET object_key=NULL WHERE id=:id"),
+            {"id": ids["text"]},
+        )
+    await migrate("upgrade")
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                text("""
+            SELECT r.status, t.body IS NOT NULL AS has_content
+            FROM user_data_rendition r LEFT JOIN user_data_text t ON r.id=t.rendition_id
+            WHERE r.id=:id
+        """),
+                {"id": ids["text"]},
+            )
+        ).one()
+    assert row.status != "ready" or row.has_content
+
+
+async def test_forward_repair_only_marks_missing_ready_content(at_0018):
+    engine, migrate = at_0018
+    ids = await _seed(engine)
+    await migrate("upgrade")
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE user_data_rendition SET status='ready' WHERE kind IN ('text','pages')"
+            )
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO user_data_text(rendition_id, body) VALUES (:id,'checked')"
+            ),
+            {"id": ids["text"]},
+        )
+        await conn.run_sync(
+            _run, [next((ROOT / "alembic/versions").glob("*_0024_*.py"))]
+        )
+    assert dict(await _all(engine, "SELECT kind,status FROM user_data_rendition")) == {
+        "text": "ready",
+        "pages": "failed",
+        "table": "ready",
+    }

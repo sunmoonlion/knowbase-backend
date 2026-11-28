@@ -59,7 +59,7 @@ def upgrade() -> None:
         SET status = 'failed',
             ready_at = NULL,
             detail = detail || '{"reason": "stored as an object before 0019"}'::jsonb
-        WHERE object_key IS NOT NULL AND kind IN ('text', 'pages')
+        WHERE (object_key IS NOT NULL OR status = 'ready') AND kind IN ('text', 'pages')
         """
     )
     op.drop_column("user_data_rendition", "object_key")

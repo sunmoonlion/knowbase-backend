@@ -27,13 +27,15 @@ _VERSION_NAMESPACE = uuid.UUID("9987a94c-9635-4124-b65e-738301c97831")
 def _provider_dataset_id(row: dict) -> str | None:
     legacy = row.get("legacy_knowledge_document_id")
     if isinstance(legacy, str) and legacy.startswith("ragflow-dataset:"):
-        return legacy.removeprefix("ragflow-dataset:")
+        dataset_id = legacy.removeprefix("ragflow-dataset:").strip()
+        if dataset_id:
+            return dataset_id
     history = row.get("status_history") or []
     for entry in reversed(history if isinstance(history, list) else []):
         metadata = entry.get("metadata") if isinstance(entry, dict) else None
         value = metadata.get("ragflow_dataset_id") if isinstance(metadata, dict) else None
-        if isinstance(value, str) and value:
-            return value
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     return None
 
 
@@ -156,12 +158,13 @@ def upgrade() -> None:
             """
             SELECT id, source_app, source_document_id, source_document_version_id,
                    COALESCE(target_dataset, 'default') AS dataset_key,
-                   COALESCE(content_hash, repeat('0', 64)) AS content_hash,
+                   content_hash,
                    title, canonical_url, source_name, ragflow_document_id,
                    knowledge_document_id AS legacy_knowledge_document_id,
                    status_history, COALESCE(completed_at, updated_at, created_at) AS indexed_at
               FROM knowledge_ingestion_job
              WHERE status = 'succeeded'
+               AND content_hash ~ '^[a-f0-9]{64}$'
                AND ragflow_document_id IS NOT NULL
             """
         )
@@ -243,6 +246,15 @@ def upgrade() -> None:
             {"document_id": str(document_id), "id": row["id"]},
         )
 
+    op.execute("""
+        UPDATE knowledge_ingestion_job
+        SET status = 'failed', last_error = 'legacy content hash missing; re-ingestion required',
+            status_history = status_history || jsonb_build_array(jsonb_build_object(
+                'status','failed','at',now(),'metadata',jsonb_build_object('migration','20260715_0003','error_type','content_hash_missing'))),
+            updated_at = now()
+        WHERE status='succeeded' AND (content_hash ~ '^[a-f0-9]{64}$') IS NOT TRUE
+    """)
+
     # Historical Phase-0 mock/verification rows used `succeeded` without any
     # real provider binding. They must not retain production-success semantics
     # after the retrieval boundary becomes available.
@@ -261,8 +273,10 @@ def downgrade() -> None:
                SET status = 'succeeded',
                    last_error = NULL,
                    updated_at = now()
-             WHERE status = 'legacy_binding_missing'
-               AND last_error = 'legacy succeeded record has no provider binding; re-ingestion required'
+             WHERE (status = 'legacy_binding_missing'
+                AND last_error = 'legacy succeeded record has no provider binding; re-ingestion required')
+                OR (status = 'failed'
+                AND last_error = 'legacy content hash missing; re-ingestion required')
             """
         )
     )

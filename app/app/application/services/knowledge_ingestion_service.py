@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto.knowledge import KnowledgeIngestionCreate
-from app.application.errors.exceptions import ForbiddenError
+from app.application.errors.exceptions import ConcurrencyConflictError, ForbiddenError
 from app.application.ports.knowledge_provider import (
     ProviderError,
     ProviderIngestionResult,
@@ -275,9 +276,22 @@ async def update_ingestion_status(
         raise ForbiddenError(
             "status updates cannot set an ingestion binding or execution state"
         )
-    job = await get_ingestion_job(session, ingestion_id)
+    job = await session.get(KnowledgeIngestionJob, ingestion_id)
     if job is None:
         raise ValueError(f"ingestion job not found: {ingestion_id}")
+    await session.refresh(job, ["status_history", "completed_at"], with_for_update=True)
+    if status == "succeeded":
+        indexed = await session.scalar(
+            select(KnowledgeDocumentVersion.id).where(
+                KnowledgeDocumentVersion.ingestion_id == ingestion_id,
+                KnowledgeDocumentVersion.status == "indexed",
+            )
+        )
+        if indexed is None:
+            raise ConcurrencyConflictError(
+                "an indexed version is required to mark the ingestion successful",
+                code="index_version_required",
+            )
 
     history = list(job.status_history or [])
     history.append(_status_entry(status, last_error=last_error, metadata=metadata))
@@ -288,8 +302,7 @@ async def update_ingestion_status(
         job.knowledge_document_id = knowledge_document_id
     if ragflow_document_id is not None:
         job.ragflow_document_id = ragflow_document_id
-    if status in TERMINAL_STATUSES:
-        job.completed_at = datetime.now(UTC)
+    job.completed_at = datetime.now(UTC) if status in TERMINAL_STATUSES else None
 
     if commit:
         await session.commit()
@@ -342,6 +355,12 @@ async def complete_ragflow_ingestion(
     version_id = stable_knowledge_version_id(
         document_id, job.source_document_version_id
     )
+    if not re.fullmatch(r"[0-9a-f]{64}", job.content_hash or ""):
+        raise ConcurrencyConflictError(
+            "verified content hash required before indexing",
+            code="content_hash_missing",
+        )
+    await session.refresh(job, ["status_history"], with_for_update=True)
     now = datetime.now(UTC)
 
     await session.execute(
@@ -367,7 +386,7 @@ async def complete_ragflow_ingestion(
             source_document_version_id=job.source_document_version_id,
             ingestion_id=job.id,
             dataset_key=dataset_key,
-            content_hash=job.content_hash or "0" * 64,
+            content_hash=job.content_hash,
             title=job.title,
             source_uri=job.canonical_url,
             source_name=job.source_name,
@@ -382,7 +401,7 @@ async def complete_ragflow_ingestion(
             index_elements=["knowledge_document_id", "source_document_version_id"],
             set_={
                 "ingestion_id": job.id,
-                "content_hash": job.content_hash or "0" * 64,
+                "content_hash": job.content_hash,
                 "title": job.title,
                 "source_uri": job.canonical_url,
                 "source_name": job.source_name,
