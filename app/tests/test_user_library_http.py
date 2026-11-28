@@ -16,6 +16,7 @@ from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_resolution_service import UserResolutionService
 from app.application.services.user_run_service import UserRunService
 from app.domain import chart_of_accounts
+from app.domain.recognition import RULES_VERSION
 from app.domain.user_data import Owner
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
 from app.infrastructure.repositories.user_resolution import (
@@ -210,7 +211,7 @@ async def test_upload_describe_version_download_and_remove(api):
         "description",
         "license",
     ]
-    assert history.json()[0]["after"]["rules_version"] == 2
+    assert history.json()[0]["after"]["rules_version"] == RULES_VERSION
 
     state["owner"] = Owner("bob", "knowbench")
     hidden = await client.get(f"{BASE}/materials/{material_id}")

@@ -25,7 +25,7 @@ from app.domain.vocabulary import (
 )
 
 # 识别规则的版本：改了下面任何一条规则（关键词、先后、取值）就加一
-RULES_VERSION = 2
+RULES_VERSION = 3
 # 首页文字最多看多少字
 MAX_TEXT_CHARS = 6000
 
@@ -369,26 +369,39 @@ def recognize(
 
     subject = _subject(title, text)
     doc_type = _disclosure_type(title)
-    research = doc_type is None and (
-        _has(title, _RESEARCH_SIGNS) or _has(text[:3000], _RESEARCH_SIGNS)
+    research_cover = "证券研究报告" in head
+    research = research_cover or (
+        doc_type is None
+        and (_has(title, _RESEARCH_SIGNS) or _has(text[:3000], _RESEARCH_SIGNS))
     )
     if research:
         doc_type = _research_type(title, text, subject)
+    elif doc_type is None:
+        doc_type = _disclosure_type(head)
     if doc_type is None and data_format in ("csv", "excel"):
         doc_type = "other_table"
     elif doc_type is None and data_format in ("text", "markdown"):
         doc_type = "other_text"
 
     period_start = period_end = None
-    disclosed_on = None
+    disclosed_on = (
+        _first_date(title, text) if doc_type not in PERIODIC else _first_date(title)
+    )
     if doc_type in PERIODIC:
-        years = [int(y) for y in _YEAR.findall(title)] or [
-            int(y) for y in _YEAR.findall(head)
-        ]
-        if years:
-            period_start, period_end = report_period(doc_type, years[0])
-    else:
-        disclosed_on = _first_date(title, text)
+        # Remove publication dates before looking for the reporting year.
+        words = dict(_TITLE_TYPES)[doc_type]
+        year_and_report = re.compile(
+            r"(?<!\d)(20\d{2})\s*(?:年(?:度)?\s*)?(?:" + "|".join(words) + ")"
+        )
+        sources = [_DATE.sub("", source) for source in (title, head)]
+        for source in sources:
+            if match := year_and_report.search(source):
+                period_start, period_end = report_period(doc_type, int(match[1]))
+                break
+        else:
+            years = [year for source in sources for year in _YEAR.findall(source)]
+            if len(set(years)) == 1:
+                period_start, period_end = report_period(doc_type, int(years[0]))
 
     edition = "full"
     if "摘要" in title:
@@ -401,7 +414,7 @@ def recognize(
     industry = None
     if doc_type is not None and class_of(doc_type) == "research":
         attributes = _research_attributes(title, text, subject)
-        industry = next((i for i in INDUSTRIES if i in title), None)
+        industry = max((i for i in INDUSTRIES if i in title), key=len, default=None)
     language = _language(title, text)
 
     description = Description(

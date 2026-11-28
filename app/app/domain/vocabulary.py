@@ -297,12 +297,16 @@ def check_attributes(doc_type: str | None, attributes: dict[str, object]) -> Non
         raise VocabularyError("attributes", "only research reports carry attributes")
     for key, value in attributes.items():
         if key == "forecast":
-            if not isinstance(value, list) or len(set(value)) != len(value):
+            if (
+                not isinstance(value, list)
+                or any(not isinstance(item, str) for item in value)
+                or len(set(value)) != len(value)
+            ):
                 raise VocabularyError("attributes", "forecast is a list, each once")
             if any(v not in RESEARCH_CLOSED["forecast"] for v in value):
                 raise VocabularyError("attributes", "forecast is not in the vocabulary")
         elif key in RESEARCH_CLOSED:
-            if value not in RESEARCH_CLOSED[key]:
+            if not isinstance(value, str) or value not in RESEARCH_CLOSED[key]:
                 raise VocabularyError("attributes", f"{key} is not in the vocabulary")
         elif key == "analysts":
             if (

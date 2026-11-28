@@ -17,6 +17,7 @@ from test_user_data import CSV, Clock, MemoryObjects
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
+from app.domain.recognition import RULES_VERSION
 from app.infrastructure.external.first_page import read_first_page
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
 from app.infrastructure.repositories.user_runs import SqlUserRunRepository
@@ -123,7 +124,7 @@ async def test_recognize_then_upload_with_the_confirmed_description(api):
     )
     assert found.status_code == 200, found.text
     body = found.json()
-    assert body["rules_version"] == 2 and body["read_first_page"] is True
+    assert body["rules_version"] == RULES_VERSION and body["read_first_page"] is True
     d = body["description"]
     assert (d["subject"], d["doc_type"], d["doc_class"]) == (
         "300750.SZ",
@@ -161,7 +162,9 @@ async def test_recognize_then_upload_with_the_confirmed_description(api):
     history = (await client.get(f"{WEB}/materials/{material_id}/history")).json()
     assert history[0]["what"] == "recognized"
     recognized = history[0]["after"]
-    assert recognized["rules_version"] == 2 and recognized["confirmed"] is True
+    assert (
+        recognized["rules_version"] == RULES_VERSION and recognized["confirmed"] is True
+    )
     assert recognized["values"]["attributes"]["rating"] == "增持"
     broken = await client.post(
         f"{WEB}/materials", params={"name": "a.csv", "attributes": "["}, content=CSV
