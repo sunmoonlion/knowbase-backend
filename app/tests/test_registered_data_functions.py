@@ -10,6 +10,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import httpx
+import jsonschema
 import pytest
 from fastapi import FastAPI
 from joserfc import jwt
@@ -314,6 +315,12 @@ async def test_facts_carry_refs_that_read_back_within_the_same_scope(world):
 
 
 async def test_registered_input_list_is_scoped_to_each_task_or_session(world):
+    schema = jsonschema.Draft202012Validator(TOOLS["list_inputs"]["inputSchema"])
+    assert not schema.is_valid({"scope": "run"})
+    assert not schema.is_valid({"scope": "run", "run": "r", "session": "s"})
+    assert schema.is_valid({"scope": "run", "run": "r"})
+    assert schema.is_valid({"scope": "run", "session": "s"})
+
     async def grant_input(filename, task):
         material, version = await world.lib.upload("alice", filename, filename.encode())
         await world.lib.show("alice", material.id, "app:knowbench")

@@ -205,13 +205,16 @@ class ExpertRead(BaseModel):
     latest_version: str | None
 
 
-class PurchaseIn(BaseModel):
+class PurchaseIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     seller: str = Field(min_length=1, max_length=255)
     material_id: str = Field(min_length=1, max_length=64)
     buyer: str = Field(min_length=1, max_length=255)
     transaction_ref: str = Field(min_length=1, max_length=255)
+
+
+class PurchaseIn(PurchaseIdentity):
     resale_allowed: bool = False
 
 

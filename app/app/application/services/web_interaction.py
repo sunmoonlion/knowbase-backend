@@ -71,8 +71,9 @@ class UnavailableWebInteractionAdapter:
     async def resolve_citation_source(
         self, evidence_id: str, context: InteractionContext
     ) -> SourceResolution:
-        del evidence_id, context
-        raise self._unavailable()
+        return SourceResolution(
+            location=f"/api/web/v1/retrieved-sources/{UUID(evidence_id)}"
+        )
 
 
 class ReferenceWebInteractionAdapter:

@@ -184,6 +184,15 @@ class UserLibraryRepository(Protocol):
 
     async def experts_of(self, subject: str) -> list[Expert]: ...
 
+    async def revoke_purchase(
+        self,
+        seller: str,
+        material_id: str,
+        buyer: str,
+        transaction_ref: str,
+        at: datetime,
+    ) -> None: ...
+
     async def add_holding(self, holding: Holding) -> Holding:
         """同一人、同一份、同一个交易编号已有有效的就回已有的那条。"""
         ...

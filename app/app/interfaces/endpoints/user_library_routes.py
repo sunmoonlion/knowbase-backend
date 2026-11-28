@@ -75,6 +75,7 @@ from app.interfaces.schemas.user_library import (
     MaterialRead,
     PlatformConsentIn,
     PublicOriginalRead,
+    PurchaseIdentity,
     PurchaseIn,
     PurchaseRead,
     ReferencesIn,
@@ -1008,6 +1009,22 @@ async def purchase(
         version_no=holding.version_no,
         license=holding.license,
     )
+
+
+@router.post("/purchases/revoke")
+async def revoke_purchase(
+    payload: PurchaseIdentity,
+    caller: ServiceCaller = Depends(require_purchase_service),
+    service: UserLibraryService = Depends(get_user_library_service),
+):
+    if caller.caller != "knowmart":
+        raise AppException(
+            code="service_scope_denied",
+            status_code=403,
+            msg="only knowmart revokes purchases",
+        )
+    await _call(lambda: service.revoke_purchase(**payload.model_dump()))
+    return {"transaction_ref": payload.transaction_ref, "revoked": True}
 
 
 @router.post("/service/market-offers/check", response_model=MarketOffersRead)

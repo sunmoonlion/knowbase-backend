@@ -47,6 +47,7 @@ MODELS: tuple[type[BaseModel], ...] = (
     models.ExpertIn,
     models.ExpertRead,
     models.PurchaseIn,
+    models.PurchaseIdentity,
     models.PurchaseRead,
     models.PlatformItemIn,
     models.PlatformConsentIn,

@@ -64,6 +64,7 @@ from app.infrastructure.repositories.user_library import (
     _renditions,
     _version,
     insert_material,
+    retained_holding,
 )
 
 
@@ -628,6 +629,12 @@ class SqlUserRunRepository:
                 raise conflict(
                     "append_not_allowed", "this run does not take more data midway"
                 )
+            # Serialize a personal grant with takedown of the purchase it relies on.
+            personal = sorted({(uuid.UUID(i.material_id),i.version_no) for i in grant.items if i.basis in ("display","platform")})
+            for key, version in personal:
+                await session.get(UserDataItem,key,with_for_update=True)
+                if not await retained_holding(session,grant.beneficiary,key,version):
+                    raise not_found("version")
             row = UserDataRunGrant(
                 id=uuid.UUID(grant.id),
                 process=grant.process,

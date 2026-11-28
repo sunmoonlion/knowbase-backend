@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import cast
 
-from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -42,6 +42,8 @@ from app.infrastructure.models.user_data import (
     UserDataMaterialLog,
     UserDataRead,
     UserDataRendition,
+    UserDataRunGrant,
+    UserDataRunGrantItem,
     UserDataUse,
     UserDataVersion,
 )
@@ -805,6 +807,12 @@ class SqlUserLibraryRepository:
     async def withdraw_named(self, subject: str, use: str, at: datetime) -> int:
         """撤这个用户这种用途的全部有效依据（平台过程每份一行、订阅账号级一行）。"""
         async with self._sessions()() as session:
+            await session.execute(
+                delete(UserDataBindingFreeze).where(
+                    UserDataBindingFreeze.subject == subject,
+                    UserDataBindingFreeze.use == use,
+                )
+            )
             result = await session.execute(
                 update(UserDataUse)
                 .where(
@@ -1021,9 +1029,73 @@ class SqlUserLibraryRepository:
 
     # —— 买家的使用权 ——
 
+    async def revoke_purchase(self, seller, material_id, buyer, transaction_ref, at):
+        key = _uuid(material_id)
+        if key is None:
+            raise not_found()
+        async with self._sessions()() as session, session.begin():
+            item = await session.get(UserDataItem, key, with_for_update=True)
+            if item is None or item.owner_subject != seller:
+                raise not_found()
+            matches = (
+                await session.scalars(
+                    select(UserDataHolding).where(
+                        UserDataHolding.item_id == key,
+                        UserDataHolding.subject == buyer,
+                        UserDataHolding.basis == "purchase",
+                        UserDataHolding.ref == transaction_ref,
+                    )
+                )
+            ).all()
+            if not matches:
+                # A delayed purchase may still arrive after a lost grant response.
+                session.add(
+                    UserDataHolding(
+                        id=uuid.uuid4(),
+                        item_id=key,
+                        subject=buyer,
+                        basis="purchase",
+                        ref=transaction_ref,
+                        license="self",
+                        created_at=at,
+                        ended_at=at,
+                        end_reason="violation_taken_down",
+                    )
+                )
+            for holding in matches:
+                holding.ended_at = holding.ended_at or at
+                holding.end_reason = "violation_taken_down"
+
+            await session.flush()
+            for version in {h.version_no for h in matches if h.version_no is not None}:
+                if await retained_holding(session,buyer,key,version):
+                    continue
+                grants=select(UserDataRunGrantItem.grant_id).where(
+                    UserDataRunGrantItem.item_id==key, UserDataRunGrantItem.version_no==version,
+                    UserDataRunGrantItem.basis.in_(("display","platform")))
+                await session.execute(update(UserDataRunGrant).where(
+                    UserDataRunGrant.beneficiary==buyer,UserDataRunGrant.revoked_at.is_(None),
+                    UserDataRunGrant.id.in_(grants)).values(revoked_at=at,revoke_reason="violation_taken_down"))
+
     async def add_holding(self, holding: Holding) -> Holding:
         """记一条使用权；同一人、同一份、同一个交易编号已有有效的就回已有的那条。"""
         async with self._sessions()() as session:
+            if holding.basis == "purchase":
+                key = uuid.UUID(holding.material_id)
+                await session.get(UserDataItem, key, with_for_update=True)
+                revoked = await session.scalar(
+                    select(UserDataHolding.id)
+                    .where(
+                        UserDataHolding.item_id == key,
+                        UserDataHolding.subject == holding.subject,
+                        UserDataHolding.basis == "purchase",
+                        UserDataHolding.ref == holding.ref,
+                        UserDataHolding.end_reason == "violation_taken_down",
+                    )
+                    .limit(1)
+                )
+                if revoked is not None:
+                    raise conflict("purchase_revoked", "this purchase has been revoked")
             if holding.ref is not None:
                 existing = await session.scalar(
                     select(UserDataHolding).where(
@@ -1038,6 +1110,13 @@ class SqlUserLibraryRepository:
             session.add(_holding_row(holding))
             await session.commit()
             return holding
+
+
+async def retained_holding(session, buyer, key, version):
+    return await session.scalar(select(UserDataHolding.id).where(
+        UserDataHolding.subject==buyer,UserDataHolding.item_id==key,
+        UserDataHolding.ended_at.is_(None),
+        or_(UserDataHolding.version_no.is_(None),UserDataHolding.version_no==version)).limit(1))
 
 
 async def _ensure_use(session: AsyncSession, use: Use) -> Use:

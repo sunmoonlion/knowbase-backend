@@ -4,7 +4,8 @@ import hashlib
 import uuid
 from urllib.parse import urlsplit, urlunsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto.retrieval import (
@@ -17,6 +18,7 @@ from app.application.errors.exceptions import (
     BadGatewayError,
     ForbiddenError,
     GatewayTimeoutError,
+    NotFoundError,
     ServiceUnavailableError,
 )
 from app.application.ports.knowledge_provider import (
@@ -34,6 +36,7 @@ from app.infrastructure.external.knowledge_provider import (
 from app.infrastructure.models.knowledge import (
     KnowledgeDocument,
     KnowledgeDocumentVersion,
+    RetrievedCitation,
 )
 from core.config import get_settings
 
@@ -107,7 +110,86 @@ async def retrieve_knowledge(
     finally:
         await client.close()
 
-    return _assemble_response(payload, result, versions)
+    response = _assemble_response(payload, result, versions)
+    reader = payload.security_context
+    if reader.actor_type == "human" and response.evidence:
+        # A provider can return the same chunk twice. Insert each reader/chunk once.
+        quotes = {}
+        for evidence in response.evidence:
+            old = quotes.get(evidence.evidence_id)
+            if old is None or len(evidence.content) > len(old["content"]):
+                quotes[evidence.evidence_id] = dict(
+                    evidence_id=evidence.evidence_id,
+                    actor_id=reader.actor_id,
+                    tenant_id=reader.tenant_id,
+                    version_id=evidence.knowledge_document_version_id,
+                    chunk_id=evidence.chunk_id,
+                    content=evidence.content,
+                )
+        statement = insert(RetrievedCitation).values(list(quotes.values()))
+        # Repeat retrieval with a larger budget can extend an earlier excerpt.
+        await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=["evidence_id", "actor_id", "tenant_id"],
+                set_={"content": statement.excluded.content},
+                where=func.starts_with(
+                    statement.excluded.content, RetrievedCitation.content
+                )
+                & (
+                    func.length(statement.excluded.content)
+                    > func.length(RetrievedCitation.content)
+                ),
+            )
+        )
+        await session.commit()
+    return response
+
+
+async def read_citation(
+    session: AsyncSession, evidence_id: uuid.UUID, reader: Principal
+) -> dict:
+    settings = get_settings()
+    tenant = settings.retrieval_default_tenant_id
+    missing = NotFoundError("Citation source is unavailable", code="source_unavailable")
+    if (
+        reader.actor_type != "user"
+        or reader.surface != "web"
+        or reader.app != settings.app_slug
+        or reader.actor_id is None
+    ):
+        raise missing
+    citation = RetrievedCitation
+    version = KnowledgeDocumentVersion
+    row = (
+        await session.execute(
+            select(citation, version)
+            .join(version, citation.version_id == version.id)
+            .join(
+                KnowledgeDocument, KnowledgeDocument.id == version.knowledge_document_id
+            )
+            .where(
+                citation.evidence_id == evidence_id,
+                citation.actor_id == reader.actor_id,
+                citation.tenant_id == tenant,
+                version.status == "indexed",
+                KnowledgeDocument.status == "active",
+                version.dataset_key.in_(settings.retrieval_datasets),
+                version.access_scope.contains([f"tenant:{tenant}"]),
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        raise missing
+    quote, document = row
+    return dict(
+        evidence_id=quote.evidence_id,
+        chunk_id=quote.chunk_id,
+        source_document_id=document.source_document_id,
+        source_document_version_id=document.source_document_version_id,
+        title=document.title,
+        content=quote.content,
+        content_hash=document.content_hash,
+    )
 
 
 async def _eligible_versions(

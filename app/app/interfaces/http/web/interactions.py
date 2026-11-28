@@ -5,9 +5,10 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.audit_context import get_context
 from app.application.dto.interaction import (
@@ -21,11 +22,13 @@ from app.application.errors.exceptions import (
     ForbiddenError,
 )
 from app.application.ports import InteractionContext, WebInteractionPort
+from app.application.services.knowledge_retrieval_service import read_citation
 from app.application.services.web_interaction import (
     REFERENCE_EVIDENCE_ID,
     get_web_interaction_port,
 )
 from app.domain.security import Principal
+from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.http.middleware.auth import get_web_current_user
 from core.config import get_settings
 
@@ -72,9 +75,7 @@ async def get_run(
 ) -> RunSnapshot:
     normalized_run_id = _uuid(run_id, code="resource_invalid")
     return _snapshot(
-        await interaction.get_run(
-            normalized_run_id, _context(principal)
-        ),
+        await interaction.get_run(normalized_run_id, _context(principal)),
         normalized_run_id,
     )
 
@@ -175,3 +176,14 @@ async def reference_source(
         "source": "authorized-reference-fixture",
         "evidence_id": str(REFERENCE_EVIDENCE_ID),
     }
+
+
+@router.get("/retrieved-sources/{evidence_id}", include_in_schema=False)
+async def retrieved_source(
+    evidence_id: UUID,
+    principal: Annotated[Principal, Depends(get_web_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    response: Response,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await read_citation(session, evidence_id, principal)

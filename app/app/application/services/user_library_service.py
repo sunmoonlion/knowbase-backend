@@ -1302,6 +1302,13 @@ class UserLibraryService:
             )
         )
 
+    async def revoke_purchase(
+        self, seller: str, material_id: str, buyer: str, transaction_ref: str
+    ) -> None:
+        await self.repo.revoke_purchase(
+            seller, material_id, buyer, transaction_ref, self.now()
+        )
+
     async def purchased_version(self, holding: Holding) -> ContentVersion:
         if holding.basis != "purchase" or holding.version_no is None:
             raise conflict(

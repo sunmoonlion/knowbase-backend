@@ -141,3 +141,16 @@ class KnowledgeDocumentVersion(UUIDMixin, TimestampMixin, Base):
     indexed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+
+
+class RetrievedCitation(Base):
+    __tablename__ = "retrieved_citation"
+
+    evidence_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    actor_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    version_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_document_version.id", ondelete="CASCADE"), index=True
+    )
+    chunk_id: Mapped[uuid.UUID]
+    content: Mapped[str] = mapped_column(Text)

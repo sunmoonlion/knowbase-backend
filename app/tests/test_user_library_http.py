@@ -413,6 +413,23 @@ async def test_purchase_and_expert_directory(api):
         2,
         hashlib.sha256(CSV + b"2024,20\n").hexdigest(),
     )
+    for _ in range(2):
+        denied = await client.post(
+            f"{BASE}/purchases/revoke", json={**deal, "transaction_ref": "T-2"}
+        )
+        assert denied.json() == {"transaction_ref": "T-2", "revoked": True}
+    assert (
+        await client.post(f"{BASE}/purchases", json={**deal, "transaction_ref": "T-2"})
+    ).json()["code"] == "purchase_revoked"
+    assert (await client.get(first_format)).status_code == 200
+    assert (await client.get(first_format.replace("/1/", "/2/"))).status_code == 404
+    pending = {**deal, "transaction_ref": "delivery-in-flight"}
+    assert (
+        await client.post(f"{BASE}/purchases/revoke", json=pending)
+    ).status_code == 200
+    assert (await client.post(f"{BASE}/purchases", json=pending)).json()[
+        "code"
+    ] == "purchase_revoked"
     state["owner"] = Owner("alice", "knowbench")
     lowered = await client.put(
         f"{BASE}/materials/{material_id}/license",
