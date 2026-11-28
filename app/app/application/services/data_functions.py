@@ -414,10 +414,11 @@ class DataFunctions:
                     "this original is not text; read its text or pages reading"
                 )
             text = (got.content or b"").decode("utf-8", "replace")
+            offset = max(_int(args, "offset") or 0, 0)
             return {
                 "source": _source(got.item.material_id, got.version, None),
-                "text": text[:MAX_TEXT_CHARS],
-                "more": len(text) > MAX_TEXT_CHARS,
+                "text": text[offset : offset + MAX_TEXT_CHARS],
+                "more": len(text) > offset + MAX_TEXT_CHARS,
             }
         raise DataFunctionError("what is text, pages, format or original")
 
@@ -579,7 +580,12 @@ class DataFunctions:
             e for e in await library.shelf(token.user) if e.holding.basis == "reference"
         ]
         out = []
+        seen = set()
         for entry in [*shown, *references]:
+            key = (entry.material.id, entry.version.version_no)
+            if key in seen:
+                continue
+            seen.add(key)
             d = entry.material.description
             out.append(
                 {

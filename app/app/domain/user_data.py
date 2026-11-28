@@ -14,6 +14,7 @@ import re
 import zipfile
 from dataclasses import dataclass
 from typing import Literal
+from xml.etree import ElementTree as ET
 
 # 凭本人令牌代办的应用；knowfeed 只转交订阅范围的同意（SDD 0043 第十节、0045 第 2.1 节）
 App = Literal["knowbench", "knowlab", "knowmart", "knowfeed"]
@@ -38,7 +39,6 @@ KINDS: dict[str, tuple[str, bytes | None]] = {
 }
 
 _BAD_NAME = re.compile(r"[\x00-\x1f\x7f/\\]")
-_SHEET = re.compile(rb'<sheet\b[^>]*\bname="([^"]{1,100})"')
 
 
 class UserDataError(Exception):
@@ -116,6 +116,17 @@ def check_size(size: int, used: int) -> None:
         raise UserDataError(413, "quota_exceeded", "storage quota of 1 GB is used up")
 
 
+def workbook_sheets(book: zipfile.ZipFile) -> tuple[ET.Element, ...]:
+    info = book.getinfo("xl/workbook.xml")
+    if info.file_size > 8 * 1024 * 1024:
+        raise ValueError("workbook XML limit")
+    data = book.read(info)
+    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+        raise ValueError("XML declarations")
+    root = ET.fromstring(data)
+    return tuple(root.findall("{*}sheets/{*}sheet")[:50])
+
+
 def format_view(media_type: str, content: bytes) -> FormatView:
     """按内容类型给格式：表格给表名（xlsx）或头一行（csv、txt、md）。
 
@@ -126,10 +137,11 @@ def format_view(media_type: str, content: bytes) -> FormatView:
     ):
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as book:
-                workbook = book.read("xl/workbook.xml")
-        except (zipfile.BadZipFile, KeyError):
+                names = tuple(
+                    sheet.get("name", "")[:255] for sheet in workbook_sheets(book)
+                )
+        except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError):
             return FormatView(sheets=(), header=None)
-        names = tuple(m.decode("utf-8", "replace") for m in _SHEET.findall(workbook))
         return FormatView(sheets=names[:50], header=None)
     if media_type.startswith("text/"):
         first = content.split(b"\n", 1)[0][:500].decode("utf-8", "replace").strip()

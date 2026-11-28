@@ -184,7 +184,8 @@ def _assemble_response(
         remaining_budget -= token_estimate
         provider_chunk_id = chunk.id
         fingerprint = (
-            provider_chunk_id or hashlib.sha256(content.encode("utf-8")).hexdigest()
+            provider_chunk_id
+            or hashlib.sha256(chunk.content.encode("utf-8")).hexdigest()
         )
         chunk_id = uuid.uuid5(CHUNK_NAMESPACE, f"{version.id}:{fingerprint}")
         evidence_id = uuid.uuid5(EVIDENCE_NAMESPACE, f"{version.id}:{fingerprint}")

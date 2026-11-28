@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import uuid
 from datetime import timedelta
 
@@ -133,8 +134,17 @@ async def dataset(
     settings: Settings,
 ) -> ProviderDataset:
     binding = resolve_binding(settings, name)
-    key = f"dataset:{name}"
-    await operation(session, key, {"name": name, "provider_scope": scope})
+    intent = {
+        "name": name,
+        "provider_scope": scope,
+        "dataset_name": binding.dataset_name,
+        "dataset_id": binding.dataset_id,
+    }
+    binding_digest = hashlib.sha256(
+        json.dumps(intent, sort_keys=True).encode()
+    ).hexdigest()
+    key = f"dataset:{binding_digest}"
+    await operation(session, key, intent)
     matches = await client.find_datasets(binding.dataset_name)
     if len(matches) > 1:
         raise ProviderOutcomeUnknown("multiple datasets match the intended identity")

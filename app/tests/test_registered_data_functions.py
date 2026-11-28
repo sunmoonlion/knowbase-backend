@@ -804,3 +804,50 @@ async def test_material_read_requires_live_scoped_grant_for_approved_reread(worl
     await world.runs.revoke_by_user("alice", grant.id)
     assert "error" in await read(existing_only=True)
     assert await world.runs.session_grants("alice", "knowbench", session.id) == []
+
+
+async def test_original_continuation(world):
+    from app.application.services.data_functions import MAX_TEXT_CHARS
+
+    material, _ = await world.lib.upload(
+        "alice", "附注.txt", ("甲" * MAX_TEXT_CHARS + "乙").encode()
+    )
+    await world.lib.show("alice", material.id, "app:knowbench")
+    session = await world.runs.register_session("alice", "knowbench")
+    read = dict(
+        name="read_input", session=session.id, material_id=material.id, what="original"
+    )
+    first = await world.facts(**read)
+    second = await world.facts(**read, offset=MAX_TEXT_CHARS)
+    assert first["more"] and first["text"] == "甲" * MAX_TEXT_CHARS
+    assert not second["more"] and second["text"] == "乙"
+    assert second["source"] == first["source"]
+
+
+async def test_reference_also_shown_to_bench(world):
+    material, version = await world.publish()
+    await world.lib.add_public_references(
+        "knowfeed", material.id, version.version_no, [("alice", "资料委托")]
+    )
+    session = await world.runs.register_session("alice", "knowbench")
+
+    async def rows():
+        result = await world.facts(name="list_library", session=session.id)
+        return [row["material_id"] for row in result["materials"]]
+
+    assert await rows() == [material.id]
+    await world.lib.show("alice", material.id, "app:knowbench")
+    assert await rows() == [material.id]
+
+
+def test_rate_counter_reclaims_idle_subjects(monkeypatch):
+    now = [0]
+    monkeypatch.setattr(
+        "app.application.services.call_rate.time.monotonic", lambda: now[0]
+    )
+    limiter = RateLimiter(1)
+    for key in range(20):
+        assert limiter.allow(str(key))
+        assert not limiter.allow(str(key))
+    now[0] = 61
+    assert limiter.allow("new") and set(limiter.calls) == {"new"}

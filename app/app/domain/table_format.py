@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Literal
 from xml.etree import ElementTree as ET
 
-from app.domain.user_data import refused
+from app.domain.user_data import refused, workbook_sheets
 
 MAX_XML = 8 * 1024 * 1024
 MAX_TOTAL_XML = 32 * 1024 * 1024
@@ -131,7 +131,8 @@ def _xlsx(content: bytes, header_sheet: str | None) -> tuple[TableFormat, ...]:
                 raise ValueError("XML declarations")
             return ET.fromstring(data)
 
-        workbook = xml("xl/workbook.xml")
+        sheets = workbook_sheets(book)
+        consumed = book.getinfo("xl/workbook.xml").file_size
         links = xml("xl/_rels/workbook.xml.rels")
         targets = {
             link.get("Id"): link.get("Target", "")
@@ -160,7 +161,7 @@ def _xlsx(content: bytes, header_sheet: str | None) -> tuple[TableFormat, ...]:
             return value if kind in (None, "n", "str") else ""
 
         tables: list[TableFormat] = []
-        for sheet in list(workbook.iter(f"{MAIN}sheet"))[:50]:
+        for sheet in sheets:
             if header_sheet is not None and sheet.get("name") != header_sheet:
                 continue
             target = targets.get(sheet.get(f"{REL}id"))
@@ -175,13 +176,18 @@ def _xlsx(content: bytes, header_sheet: str | None) -> tuple[TableFormat, ...]:
             columns: list[str] = []
             rows: list[str] = []
             complete = True
-            for index, row in enumerate(document.iter(f"{MAIN}row")):
-                if (header_sheet is not None and index > 0) or index > 500:
+            number = 0
+            for row in document.iter(f"{MAIN}row"):
+                logical_row = int(row.get("r", str(number + 1)))
+                if logical_row <= number:
+                    raise ValueError("invalid row order")
+                number = logical_row
+                if number > 501:
                     break
-                if index == 0 and row.get("r", "1") != "1":
+                if number > 1 and not columns:
                     complete = False
-                    if header_sheet is not None:
-                        break
+                if header_sheet is not None and number > 1:
+                    break
                 column = 0
                 for cell in row.findall(f"{MAIN}c"):
                     ref = cell.get("r")
@@ -194,14 +200,14 @@ def _xlsx(content: bytes, header_sheet: str | None) -> tuple[TableFormat, ...]:
                         column = 0
                         for letter in letters:
                             column = column * 26 + ord(letter) - ord("A") + 1
-                    if index == 0 and column > 200:
+                    if number == 1 and column > 200:
                         complete = False
-                    if index == 0 and column <= 200:
+                    if number == 1 and column <= 200:
                         value = cell_value(cell).strip()
                         complete = complete and 0 < len(value) <= 200
                         columns.extend([""] * max(0, column - len(columns)))
                         columns[column - 1] = _label(value)
-                    elif index > 0 and column == 1:
+                    elif number > 1 and column == 1:
                         label = _row_label(cell_value(cell))
                         if label:
                             rows.append(label)

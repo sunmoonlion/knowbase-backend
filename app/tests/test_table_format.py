@@ -155,3 +155,21 @@ def test_column_probe_never_treats_a_sparse_header_as_complete():
     assert column_status(tables, "A & B", "科目") == "present"
     assert column_status(tables, "A & B", "reference") == "unknown"
     assert tables[0].rows == ()
+
+
+def test_empty_first_row_is_distinct_from_a_later_label():
+    from app.domain.user_data import format_view
+
+    sheet = (
+        '<worksheet xmlns="' + MAIN[1:-1] + '"><sheetData>'
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>项目甲</t></is></c></row>'
+        "</sheetData></worksheet>"
+    )
+    content = workbook(sheet=sheet)
+    summary = table_formats(XLSX, content)
+    probe = table_formats(XLSX, content, header_sheet="A & B")
+    assert summary[0].columns == () and summary[0].rows == ("项目甲",)
+    assert probe[0].columns == ()
+    assert column_status(probe, "A & B", "项目甲") == "unknown"
+
+    assert format_view(XLSX, content).sheets == ("A & B",)

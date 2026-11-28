@@ -534,3 +534,32 @@ async def test_retry_and_command_failure_restore_original_terminal_state(
         is None
     )
     assert await sql(db, "SELECT count(*) FROM outbox_message") == 1
+
+
+class Index:
+    def __init__(self, dataset_id):
+        self.dataset_id = dataset_id
+
+    async def find_datasets(self, name):
+        from app.application.ports.knowledge_provider import ProviderDataset
+
+        return [ProviderDataset(self.dataset_id, name)]
+
+
+async def test_new_binding_has_its_own_verified_receipt(db):
+    import json
+
+    from app.application.services.provider_delivery import dataset
+
+    key = "market-news"
+    settings = authorized_settings()
+    async with db() as session:
+        old = await dataset(session, Index("dataset-1"), key, "tenant", settings)
+    assert old.id == "dataset-1"
+    bindings = {key: {"dataset_id": "new-id", "dataset_name": key}}
+    rebound = settings.model_copy(
+        update={"ingestion_dataset_bindings": json.dumps(bindings)}
+    )
+    async with db() as session:
+        actual = await dataset(session, Index("new-id"), key, "tenant", rebound)
+        assert actual.id == "new-id"
