@@ -1343,13 +1343,20 @@ async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes
     ) == [(material.id, 2)]
 
 
+@pytest.mark.parametrize("unversioned", [False, True])
 async def test_run_loses_purchased_input_only_after_last_entitlement_is_revoked(
     world,
+    unversioned,
 ):
     material, version = await world.upload(ALICE)
     await world.lib.set_license(ALICE, material.id, "sale", attest=True)
     for ref in ("trade-a", "trade-b"):
         await world.lib.purchase(ALICE, material.id, BOB, ref)
+    if unversioned:
+        async with world.db() as session, session.begin():
+            await session.execute(
+                text("UPDATE user_data_holding SET version_no=NULL WHERE ref='trade-a'")
+            )
     await world.lib.show(BOB, material.id, "app:knowbench")
     grant = await world.runs.grant_by_user(
         BOB,

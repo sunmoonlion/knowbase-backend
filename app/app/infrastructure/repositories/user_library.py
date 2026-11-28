@@ -1062,22 +1062,32 @@ class SqlUserLibraryRepository:
                         end_reason="violation_taken_down",
                     )
                 )
+            versions = {h.version_no for h in matches if h.ended_at is None}
             for holding in matches:
                 holding.ended_at = holding.ended_at or at
                 holding.end_reason = "violation_taken_down"
 
-            await session.flush()
-            for version in {h.version_no for h in matches if h.version_no is not None}:
-                if await retained_holding(session, buyer, key, version):
-                    continue
+            if versions:
+                await session.flush()
                 grants = select(UserDataRunGrantItem.grant_id).where(
                     UserDataRunGrantItem.item_id == key,
-                    UserDataRunGrantItem.version_no == version,
                     UserDataRunGrantItem.basis.in_(("display", "platform")),
+                    ~covering_holding(
+                        buyer, key, UserDataRunGrantItem.version_no
+                    ).exists(),
                 )
-                await session.execute(update(UserDataRunGrant).where(
-                    UserDataRunGrant.beneficiary==buyer,UserDataRunGrant.revoked_at.is_(None),
-                    UserDataRunGrant.id.in_(grants)).values(revoked_at=at,revoke_reason="violation_taken_down"))
+                # An unversioned holding covers every version of this material.
+                if None not in versions:
+                    grants = grants.where(UserDataRunGrantItem.version_no.in_(versions))
+                await session.execute(
+                    update(UserDataRunGrant)
+                    .where(
+                        UserDataRunGrant.beneficiary == buyer,
+                        UserDataRunGrant.revoked_at.is_(None),
+                        UserDataRunGrant.id.in_(grants),
+                    )
+                    .values(revoked_at=at, revoke_reason="violation_taken_down")
+                )
 
     async def add_holding(self, holding: Holding) -> Holding:
         """记一条使用权；同一人、同一份、同一个交易编号已有有效的就回已有的那条。"""
@@ -1114,11 +1124,15 @@ class SqlUserLibraryRepository:
             return holding
 
 
-async def retained_holding(session, buyer, key, version):
-    return await session.scalar(select(UserDataHolding.id).where(
-        UserDataHolding.subject==buyer,UserDataHolding.item_id==key,
+def covering_holding(buyer, key, version):
+    return select(UserDataHolding.id).where(
+        UserDataHolding.subject == buyer,
+        UserDataHolding.item_id == key,
         UserDataHolding.ended_at.is_(None),
-        or_(UserDataHolding.version_no.is_(None),UserDataHolding.version_no==version)).limit(1))
+        or_(
+            UserDataHolding.version_no.is_(None), UserDataHolding.version_no == version
+        ),
+    )
 
 
 async def _ensure_use(session: AsyncSession, use: Use) -> Use:

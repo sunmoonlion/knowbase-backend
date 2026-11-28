@@ -63,8 +63,8 @@ from app.infrastructure.repositories.user_library import (
     _rendition,
     _renditions,
     _version,
+    covering_holding,
     insert_material,
-    retained_holding,
 )
 
 
@@ -639,7 +639,9 @@ class SqlUserRunRepository:
             )
             for key, version in personal:
                 await session.get(UserDataItem, key, with_for_update=True)
-                if not await retained_holding(session, grant.beneficiary, key, version):
+                if not await session.scalar(
+                    covering_holding(grant.beneficiary, key, version).limit(1)
+                ):
                     raise not_found("version")
             row = UserDataRunGrant(
                 id=uuid.UUID(grant.id),
