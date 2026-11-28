@@ -219,6 +219,7 @@ class FactRow:
     # 这个数的编号：标准化层 `fact:<行>`、原样层 `raw:<行>`；
     # compute 与数值验收按它回查
     ref: str = ""
+    disclosed_on: date | None = None
 
 
 MAX_RESULT_ROWS = 2_000
@@ -308,7 +309,35 @@ def previous_year(day: date) -> date | None:
     return day.replace(year=day.year - 1)
 
 
-def compute_metric(metric, rows: list[FactRow]) -> list[MetricRow]:
+def select_disclosure(
+    candidates: list[tuple[FactRow, date | None]],
+    disclosure: Literal["first", "latest"],
+) -> FactRow | None:
+    if len(candidates) == 1:
+        return candidates[0][0]
+    dates = [when for _, when in candidates if when is not None]
+    if len(dates) != len(candidates):
+        if len({r.material_id for r, _ in candidates}) > 1:
+            return None
+        at_edge = [row for row, _ in candidates]
+    else:
+        edge = min(dates) if disclosure == "first" else max(dates)
+        at_edge = [row for row, when in candidates if when == edge]
+    if len({(row.value, row.currency, row.unit) for row in at_edge}) != 1:
+        return None
+    return min(
+        at_edge,
+        key=lambda row: (row.material_id, row.version_no, row.rendition_no, row.ref),
+    )
+
+
+def compute_metric(
+    metric,
+    rows: list[FactRow],
+    *,
+    disclosure: Literal["first", "latest"] = "first",
+    duration: str | None = None,
+) -> list[MetricRow]:
     """按指标定义算：ratio 是分子之和 / 分母之和；growth 是本期 / 上年同期 − 1。
     缺项或分母为零的给 None，照实不补。"""
 
@@ -321,16 +350,43 @@ def compute_metric(metric, rows: list[FactRow]) -> list[MetricRow]:
             total += fact.value if term[0] == "+" else -fact.value
         return total
 
-    groups: dict[tuple, dict[str, FactRow]] = {}
+    candidates: dict[tuple, dict[str, list[tuple[FactRow, date | None]]]] = {}
+    periods = set()
+    required = {term[1:] for term in metric.numerator + metric.denominator}
     for row in rows:
-        if row.code is None or row.period_end is None:
+        if row.code not in required or row.period_end is None:
             continue
         key = (row.subject, row.period_end, row.duration, row.consolidation)
-        groups.setdefault(key, {})[row.code] = row
+        if row.code in metric.period_end_codes:
+            if row.duration != "instant":
+                continue
+            if duration and duration != "instant":
+                periods.add((row.subject, row.period_end, duration, row.consolidation))
+        elif duration is None or row.duration == duration:
+            periods.add(key)
+        else:
+            continue
+        candidates.setdefault(key, {}).setdefault(row.code, []).append(
+            (row, row.disclosed_on)
+        )
+    groups = {
+        key: {
+            code: selected
+            for code, options in by_code.items()
+            if (selected := select_disclosure(options, disclosure)) is not None
+        }
+        for key, by_code in candidates.items()
+    }
     out: list[MetricRow] = []
-    for (subject, period_end, duration, consolidation), values in sorted(
-        groups.items(), key=lambda kv: (kv[0][0] or "", kv[0][1]), reverse=True
+    for subject, period_end, period_duration, consolidation in sorted(
+        periods, key=lambda k: (k[0] or "", k[1], k[2] or "", k[3] or ""), reverse=True
     ):
+        values = groups.get((subject, period_end, period_duration, consolidation), {})
+        if metric.period_end_codes:
+            stocks = groups.get((subject, period_end, "instant", consolidation), {})
+            values = values | {
+                code: stocks[code] for code in metric.period_end_codes if code in stocks
+            }
         if metric.kind == "ratio":
             top = signed(metric.numerator, values)
             bottom = signed(metric.denominator, values)
@@ -342,7 +398,7 @@ def compute_metric(metric, rows: list[FactRow]) -> list[MetricRow]:
             )
         else:
             earlier = previous_year(period_end)
-            prior = groups.get((subject, earlier, duration, consolidation), {})
+            prior = groups.get((subject, earlier, period_duration, consolidation), {})
             now, before = (
                 signed(metric.numerator, values),
                 signed(metric.numerator, prior),
@@ -356,7 +412,12 @@ def compute_metric(metric, rows: list[FactRow]) -> list[MetricRow]:
             )
         out.append(
             MetricRow(
-                subject, period_end, str(duration), str(consolidation), value, inputs
+                subject,
+                period_end,
+                str(period_duration),
+                str(consolidation),
+                value,
+                inputs,
             )
         )
     return out

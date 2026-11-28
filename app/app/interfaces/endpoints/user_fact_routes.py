@@ -145,6 +145,7 @@ async def run_metrics(
         lambda: service.query_metric(
             payload.metric,
             _query(payload),
+            disclosure=payload.disclosure,
             executor_app=app,
             reader=reader,
             beneficiary=payload.beneficiary,
@@ -174,7 +175,10 @@ async def market_metrics(
 ):
     rows = await _call(
         lambda: service.query_metric(
-            payload.metric, _query(payload), subject=owner.subject
+            payload.metric,
+            _query(payload),
+            subject=owner.subject,
+            disclosure=payload.disclosure,
         )
     )
     return [_metric(m) for m in rows]

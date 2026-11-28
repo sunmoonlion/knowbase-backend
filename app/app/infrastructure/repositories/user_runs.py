@@ -17,7 +17,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.domain.chart_of_accounts import CHART, CHART_VERSION
+from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
 from app.domain.method_reads import MethodReadConsent
 from app.domain.user_data import conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
@@ -558,13 +558,14 @@ class SqlUserRunRepository:
                         code=fact.code if standard else None,
                         label=CHART[fact.code].name if standard else fact.label,
                         value=fact.value,
-                        unit="元" if standard else fact.unit,
+                        unit=standard_unit(fact.code) if standard else fact.unit,
                         currency=fact.currency,
                         period_end=fact.period_end,
                         duration=fact.duration,
                         consolidation=fact.consolidation,
                         material_id=str(item.id),
                         material_name=item.name,
+                        disclosed_on=item.disclosed_on,
                         version_no=fact.version_no,
                         rendition_no=rendition.rendition_no,
                         page=fact.page,

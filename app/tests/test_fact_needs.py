@@ -143,3 +143,44 @@ def test_rows_with_another_basis_do_not_count():
     ]
     picked = pick(NEED, found)
     assert picked.facts == {} and ("IS.REVENUE", Y23) in picked.missing
+
+
+def test_quarter_end_equity_uses_its_stored_instant_duration():
+    day = date(2024, 3, 31)
+    need = replace(
+        NEED, start=day, end=day, codes=("BS.EQUITY_PARENT",), duration="instant"
+    ).checked()
+    equity = row("BS.EQUITY_PARENT", day, "100", "q1", duration="instant")
+    assert pick(need, [DatedFact(equity, day)]).facts == {(equity.code, day): equity}
+    assert period_ends(
+        replace(need, start=date(2024, 1, 1), end=date(2024, 6, 30))
+    ) == (day, date(2024, 6, 30))
+
+
+def test_metric_joins_stock_to_flow_and_selects_the_disclosure():
+    from app.domain.chart_of_accounts import METRICS
+    from app.domain.user_facts import compute_metric
+
+    profit = row("IS.NET_PROFIT_PARENT", Y24, "20", "current")
+    equity = row("BS.EQUITY_PARENT", Y24, "100", "current", duration="instant")
+    for duration in (None, "year"):
+        [roe] = compute_metric(
+            METRICS["roe_simple"], [profit, equity], duration=duration
+        )
+        assert roe.value == Decimal(".20") and roe.duration == "year"
+        assert roe.inputs == (profit, equity)
+    net = replace(profit, code="IS.NET_PROFIT")
+    revenue = row("IS.REVENUE", Y24, "100", "original")
+    revised = row("IS.REVENUE", Y24, "200", "revised")
+    for operands in ([net, revenue, revised], [revised, revenue, net]):
+        [margin] = compute_metric(METRICS["net_margin"], operands)
+        assert margin.value is None
+    facts = [
+        net,
+        replace(revenue, disclosed_on=AR23),
+        replace(revised, disclosed_on=AR24),
+    ]
+    assert compute_metric(METRICS["net_margin"], facts)[0].value == Decimal(".20")
+    assert compute_metric(METRICS["net_margin"], facts[::-1], disclosure="latest")[
+        0
+    ].value == Decimal(".10")

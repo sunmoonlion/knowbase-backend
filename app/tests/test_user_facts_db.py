@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -241,6 +242,96 @@ async def test_market_screening_ranking_and_metrics(world):
         422,
         "code_invalid",
     )
+
+
+async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
+    stock = "600519.SH"
+    pins = []
+    for correction, profit in enumerate((20, 30)):
+        day = date(2026, 3, 28 + correction)
+        material, version, _ = await world.lib.deliver_public(
+            "knowfeed",
+            "cninfo",
+            f"ar-{correction}",
+            f"report-{correction}.csv",
+            CSV + str(correction).encode(),
+            replace(report(stock), disclosed_on=day),
+        )
+        grant = await world.runs.issue_processing(
+            "knowfeed", PUBLIC_OWNER, material.id, version.version_no
+        )
+        raw, standard = [], []
+        for code, label, amount, unit, duration in [
+            ("IS.NET_PROFIT_PARENT", "归母净利润", Decimal(profit), "元", "year"),
+            ("BS.EQUITY_PARENT", "归母权益", Decimal(100), "元", "instant"),
+            ("IS.EPS_BASIC", "基本每股收益", Decimal("1.25"), "元/股", "year"),
+        ]:
+            raw.append(
+                RawFact(
+                    label,
+                    amount,
+                    unit,
+                    period_end=Y2025,
+                    duration=duration,
+                    consolidation="consolidated",
+                )
+            )
+            standard.append(
+                StandardFact(
+                    code,
+                    amount,
+                    Y2025,
+                    duration,
+                    "consolidated",
+                    (len(raw) - 1,),
+                    "chart-v1:alias",
+                )
+            )
+        table = await world.runs.write_facts(
+            "knowfeed", grant.id, "ar-v1", raw, standard
+        )
+        pins.append(
+            InputPin(
+                material.id,
+                version.version_no,
+                version.sha256,
+                rendition_kind="table",
+                rendition_no=1,
+                rendition_sha256=table.sha256,
+            )
+        )
+    query = FactQuery(subjects=(stock,), period_from=Y2025, duration="year")
+    for policy, expected in (("first", "0.20"), ("latest", "0.30")):
+        result = await world.runs.query_metric(
+            "roe_simple", query, subject=ALICE, disclosure=policy
+        )
+        assert [(row.duration, row.value) for row in result] == [
+            ("year", Decimal(expected))
+        ]
+    await world.runs.grant_by_user(
+        ALICE,
+        "knowbench",
+        "delegation",
+        "pinned-roe",
+        [GrantRequestItem(pins[0], "public", PUBLIC_OWNER)],
+    )
+    pinned = await world.runs.query_metric(
+        "roe_simple",
+        query,
+        executor_app="knowbench",
+        reader="runner",
+        beneficiary=ALICE,
+        run_ref="pinned-roe",
+        disclosure="latest",
+    )
+    assert [row.value for row in pinned] == [Decimal("0.20")]
+    eps = replace(query, codes=("IS.EPS_BASIC",))
+    for rows in [
+        await world.runs.query_market(ALICE, eps),
+        await world.runs.query_facts("knowbench", "runner", ALICE, "pinned-roe", eps),
+    ]:
+        assert rows
+        assert {(row.value, row.unit) for row in rows} == {(Decimal("1.25"), "元/股")}
 
 
 async def test_run_scope_reads_only_what_the_grant_pinned(world):

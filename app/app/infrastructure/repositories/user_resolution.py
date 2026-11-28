@@ -9,7 +9,7 @@ from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import array, insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.domain.chart_of_accounts import CHART
+from app.domain.chart_of_accounts import CHART, standard_unit
 from app.domain.fact_needs import DatedFact, FactKey
 from app.domain.user_data import conflict
 from app.domain.user_facts import FactRow
@@ -347,7 +347,7 @@ class SqlUserResolutionRepository:
                             code=fact.code,
                             label=CHART[fact.code].name,
                             value=fact.value,
-                            unit="元",
+                            unit=standard_unit(fact.code),
                             currency=fact.currency,
                             period_end=fact.period_end,
                             duration=fact.duration,

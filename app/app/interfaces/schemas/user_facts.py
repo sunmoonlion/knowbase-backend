@@ -84,6 +84,7 @@ class RunFactsIn(FactQueryIn):
 
 
 class MetricQueryIn(FactQueryIn):
+    disclosure: Literal["first", "latest"] = "first"
     metric: str = Field(min_length=1, max_length=40)
 
 

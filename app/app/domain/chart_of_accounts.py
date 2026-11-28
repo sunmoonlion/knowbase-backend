@@ -440,6 +440,11 @@ def snapshot() -> dict[str, object]:
 
 # —— 指标（语义层换底，0047 第 4.4 节） ——
 
+
+def standard_unit(code: str) -> str:
+    return "元/股" if code in ("IS.EPS_BASIC", "IS.EPS_DILUTED") else "元"
+
+
 MetricKind = Literal["ratio", "growth"]
 
 
@@ -453,6 +458,7 @@ class Metric:
     numerator: tuple[str, ...]
     denominator: tuple[str, ...] = ()
     description: str = ""
+    period_end_codes: tuple[str, ...] = ()
 
 
 METRICS: dict[str, Metric] = {
@@ -489,6 +495,7 @@ METRICS: dict[str, Metric] = {
             ("+IS.NET_PROFIT_PARENT",),
             ("+BS.EQUITY_PARENT",),
             "归母净利润 / 期末归母所有者权益（不取平均）",
+            period_end_codes=("BS.EQUITY_PARENT",),
         ),
         Metric(
             "ocf_to_profit",

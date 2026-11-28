@@ -20,8 +20,9 @@ import hashlib
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from typing import Literal
 
 from app.application.ports.user_data import UserObjects
 from app.application.ports.user_library import UserLibraryRepository
@@ -1155,6 +1156,7 @@ class UserRunService:
         query: FactQuery,
         *,
         subject: str | None = None,
+        disclosure: Literal["first", "latest"] = "first",
         executor_app: str | None = None,
         reader: str | None = None,
         beneficiary: str | None = None,
@@ -1181,15 +1183,30 @@ class UserRunService:
             consolidation=query.consolidation,
             limit=MAX_RESULT_ROWS,
         )
-        if run_ref is not None:
-            assert executor_app and reader and beneficiary
-            rows = await self.query_facts(
-                executor_app, reader, beneficiary, run_ref, wide
-            )
-        else:
-            assert subject is not None
-            rows = await self.query_market(subject, wide)
-        results = compute_metric(metric, rows)
+        queries = [wide]
+        if metric.period_end_codes and query.duration:
+            stock_codes = metric.period_end_codes
+            queries = [
+                replace(
+                    wide, codes=tuple(code for code in codes if code not in stock_codes)
+                ),
+                replace(wide, codes=stock_codes, duration="instant"),
+            ]
+        rows = []
+        for part in queries:
+            if run_ref is not None:
+                assert executor_app and reader and beneficiary
+                rows.extend(
+                    await self.query_facts(
+                        executor_app, reader, beneficiary, run_ref, part
+                    )
+                )
+            else:
+                assert subject is not None
+                rows.extend(await self.query_market(subject, part))
+        results = compute_metric(
+            metric, rows, disclosure=disclosure, duration=query.duration
+        )
         if query.period_from is not None:
             results = [r for r in results if r.period_end >= query.period_from]
         if query.value_min is not None:

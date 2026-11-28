@@ -24,6 +24,7 @@ from app.domain.user_facts import (
     Consolidation,
     Duration,
     FactRow,
+    select_disclosure,
 )
 from app.domain.vocabulary import VocabularyError, subject_kind
 
@@ -214,8 +215,10 @@ def fact_keys(need: FactNeed) -> list[FactKey]:
 
 def period_ends(need: FactNeed) -> tuple[date, ...]:
     """start..end 之间各期的期末日，按覆盖时长：全年 12-31、半年 6-30、
-    单季与年初至今按季末、时点数按年末（资产负债表要别的时点另写单季）。"""
-    if need.duration in ("year", "instant"):
+    单季、年初至今与时点数按季末；单独指定时点日时使用该日。"""
+    if need.duration == "instant" and need.start == need.end:
+        return (need.start,)
+    if need.duration == "year":
         ends = [_YEAR_END]
     elif need.duration == "half":
         ends = [_HALF_END]
@@ -278,20 +281,13 @@ def pick(need: FactNeed, found: list[DatedFact]) -> Picked:
     facts: dict[FactSlot, FactRow] = {}
     undecided: list[FactSlot] = []
     for key, items in groups.items():
-        materials = {i.row.material_id for i in items}
-        if len(materials) == 1:
-            facts[key] = items[0].row
-            continue
-        if any(i.disclosed_on is None for i in items):
+        selected = select_disclosure(
+            [(i.row, i.disclosed_on) for i in items], need.disclosure
+        )
+        if selected is None:
             undecided.append(key)
-            continue
-        days = [i.disclosed_on for i in items if i.disclosed_on is not None]
-        edge = min(days) if need.disclosure == "first" else max(days)
-        at_edge = [i for i in items if i.disclosed_on == edge]
-        if len({i.row.value for i in at_edge}) != 1:
-            undecided.append(key)
-            continue
-        facts[key] = at_edge[0].row
+        else:
+            facts[key] = selected
     missing = sorted(wanted - facts.keys() - set(undecided))
     return Picked(
         facts=facts, undecided=tuple(sorted(undecided)), missing=tuple(missing)
