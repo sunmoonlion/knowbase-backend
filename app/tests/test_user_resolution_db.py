@@ -974,3 +974,87 @@ async def test_confirmed_reading_is_not_overwritten_by_same_material_other_readi
         403,
         "outside_resolution",
     )
+
+
+async def test_empty_freeze_is_repeatable(world):
+    await world.lib.upsert_expert("expert-one", ALICE, "Example", "1")
+    assert await world.lib.freeze_binding(ALICE, "expert-one", "1") == []
+    material, _ = await world.report(ALICE, 2025)
+    await world.lib.show(ALICE, material.id, "expert:expert-one")
+    assert await world.lib.freeze_binding(ALICE, "expert-one", "1") == []
+
+
+async def test_freeze_retries_after_storage_interruption(world, monkeypatch):
+    await world.lib.upsert_expert("example", ALICE, "Example", "1")
+    materials = []
+    for year in (2024, 2025):
+        material, _ = await world.report(ALICE, year)
+        await world.lib.show(ALICE, material.id, "expert:example")
+        materials.append(material.id)
+    from app.infrastructure.repositories import user_library
+
+    save = user_library._ensure_use
+    pending = 0
+
+    async def interrupted(session, use):
+        nonlocal pending
+        pending += 1
+        if pending == 2:
+            raise ConnectionError("simulated database outage")
+        return await save(session, use)
+
+    monkeypatch.setattr(user_library, "_ensure_use", interrupted)
+    with pytest.raises(ConnectionError):
+        await world.lib.freeze_binding(ALICE, "example", "1")
+    monkeypatch.setattr(user_library, "_ensure_use", save)
+    recovered = await world.lib.freeze_binding(ALICE, "example", "1")
+    assert {use.material_id for use, _ in recovered} == set(materials)
+
+
+async def test_concurrent_public_delivery_reports_one_creator_and_preserves_correction(
+    world,
+):
+    import asyncio
+    from dataclasses import replace
+
+    from app.domain.user_library import Description
+    from app.domain.user_resolution import DescriptionKey
+
+    original = Description(
+        subject="600519.SH",
+        doc_type="annual_report",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        disclosed_on=date(2026, 4, 10),
+    )
+    args = ("knowfeed", "cninfo", "revised-original", "annual.csv")
+    first, replay = await asyncio.gather(
+        *(world.lib.deliver_public_with_receipt(*args, CSV, original) for _ in range(2))
+    )
+    assert sorted([first[-1], replay[-1]]) == [False, True]
+    assert first[0].id == replay[0].id
+    revised = replace(original, disclosed_on=date(2026, 8, 15))
+    material, second, _, created = await world.lib.deliver_public_with_receipt(
+        *args, CSV + b"more", revised, source_url="https://example.org/version-2"
+    )
+    assert (
+        created
+        and material.description.disclosed_on
+        == second.disclosed_on
+        == revised.disclosed_on
+    )
+    assert second.source_url == "https://example.org/version-2"
+    key = DescriptionKey(
+        subject=original.subject,
+        doc_type=original.doc_type,
+        period_start=original.period_start,
+        period_end=original.period_end,
+    )
+    candidates = await world.resolver.repo.candidates(
+        ALICE, "knowbench", key, public_access=True, as_of=date(2026, 6, 1)
+    )
+    assert [
+        (c.version_no, c.disclosed_on)
+        for c in candidates
+        if c.material_id == material.id
+    ] == [(1, original.disclosed_on)]

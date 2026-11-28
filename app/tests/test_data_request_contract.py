@@ -144,3 +144,20 @@ def test_a_request_is_either_a_document_or_facts_never_both():
         jsonschema.validate({**facts, "doc_type": "annual_report"}, schema)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({**document, "kind": "facts"}, schema)
+
+
+def test_unbounded_period_cannot_discard_specified_dates():
+    import jsonschema
+    from pydantic import ValidationError
+
+    payload = {
+        "key": "annual",
+        "name": "Annual report",
+        "doc_type": "annual_report",
+        "formats": ["pdf"],
+        "period": {"kind": "none", "start": "2024-01-01", "end": "2024-12-31"},
+    }
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(payload, json.loads(SCHEMA.read_text()))
+    with pytest.raises(ValidationError):
+        data_request.DataRequest.model_validate(payload)

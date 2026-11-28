@@ -362,7 +362,11 @@ class UserResolutionService:
         found = [
             c
             for c in await self.repo.candidates(
-                subject, app, key, public_access=self.gate.allows(subject)
+                subject,
+                app,
+                key,
+                public_access=self.gate.allows(subject),
+                as_of=params.task_date if need.period.disclosed_by_task_date else None,
             )
             if c.data_format in need.formats
             and (not need.sources or c.content_origin in need.sources)

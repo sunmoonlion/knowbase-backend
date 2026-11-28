@@ -1061,7 +1061,16 @@ class SqlUserRunRepository:
             await session.commit()
             return int(cast(CursorResult, result).rowcount or 0)
 
-    async def mark_purged(self, material_id: str, at: datetime) -> None:
+    async def mark_purged(
+        self,
+        material_id: str,
+        at: datetime,
+        *,
+        deletion_id: str,
+        reason: str,
+        actor: str,
+        pending: list[str],
+    ) -> None:
         """清除：描述字段、名字清掉，库里的读法内容（正文、按页文字、事实行）删掉，标清除
         时间；原件对象由服务先删。读法版本那一行留着（编号、摘要，留痕用）。"""
         async with self._sessions()() as session:
@@ -1070,6 +1079,8 @@ class SqlUserRunRepository:
             )
             if row is None:
                 raise not_found()
+            if row.purged_at is not None:
+                return
             renditions = (
                 select(UserDataRendition.id)
                 .join(
@@ -1095,6 +1106,31 @@ class SqlUserRunRepository:
                     UserDataHolding.ended_at.is_(None),
                 )
                 .values(ended_at=at, end_reason="purged")
+            )
+            grants = select(UserDataRunGrantItem.grant_id).where(
+                UserDataRunGrantItem.item_id == row.id
+            )
+            await session.execute(
+                update(UserDataRunGrant)
+                .where(
+                    UserDataRunGrant.id.in_(grants),
+                    UserDataRunGrant.revoked_at.is_(None),
+                    UserDataRunGrant.expires_at > at,
+                )
+                .values(revoked_at=at, revoke_reason="purged")
+            )
+            session.add(
+                UserDataDeletion(
+                    id=uuid.UUID(deletion_id),
+                    subject=row.owner_subject,
+                    item_id=row.id,
+                    action="purge",
+                    reason=reason,
+                    actor=actor,
+                    requested_at=at,
+                    state="processing",
+                    pending=pending,
+                )
             )
             await session.commit()
 

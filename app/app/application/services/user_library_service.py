@@ -818,17 +818,10 @@ class UserLibraryService:
         frozen = frozen_expert_use(expert_id, version)
         if expert_id not in {e.expert_id for e in await self.repo.experts_of(author)}:
             raise not_found("expert")
-        already = await self.repo.named(author, frozen)
-        already = [u for u in already if u.use == frozen]
+        already = await self.repo.frozen_uses(author, frozen)
+        if already is not None:
+            return await self._binding_digests(already)
         made: list[tuple[Use, str]] = []
-        if already:
-            for use in sorted(already, key=lambda u: str(u.material_id)):
-                assert use.material_id is not None and use.version_no is not None
-                pinned = await self.repo.version(use.material_id, use.version_no)
-                if pinned is None:
-                    raise not_found("version")
-                made.append((use, pinned.sha256))
-            return made
         bound = await self.repo.material_ids_with_use(author, f"expert:{expert_id}")
         for material_id in sorted(bound):
             material, holding = await self._held_version(author, material_id, None)
@@ -852,10 +845,22 @@ class UserLibraryService:
                 version_no=version_no,
                 scope={"license": license_},
             )
-            if not preview:
-                use = await self.repo.add_use(use)
             made.append((use, pinned.sha256))
-        return made
+        if preview:
+            return made
+        saved = await self.repo.frozen_uses(author, frozen, create=[u for u, _ in made])
+        assert saved is not None
+        return await self._binding_digests(saved)
+
+    async def _binding_digests(self, uses: Sequence[Use]) -> list[tuple[Use, str]]:
+        result = []
+        for use in sorted(uses, key=lambda u: str(u.material_id)):
+            assert use.material_id is not None and use.version_no is not None
+            pinned = await self.repo.version(use.material_id, use.version_no)
+            if pinned is None:
+                raise not_found("version")
+            result.append((use, pinned.sha256))
+        return result
 
     async def raise_frozen_license(
         self,
@@ -1105,6 +1110,30 @@ class UserLibraryService:
         source_url: str | None = None,
         references: list[tuple[str, str]] | None = None,
     ) -> tuple[Material, ContentVersion, list[Holding]]:
+        material, version, made, _ = await self.deliver_public_with_receipt(
+            caller,
+            channel,
+            channel_doc_id,
+            name,
+            content,
+            description,
+            source_url=source_url,
+            references=references,
+        )
+        return material, version, made
+
+    async def deliver_public_with_receipt(
+        self,
+        caller: str,
+        channel: str,
+        channel_doc_id: str,
+        name: str,
+        content: bytes,
+        description: Description,
+        *,
+        source_url: str | None = None,
+        references: list[tuple[str, str]] | None = None,
+    ) -> tuple[Material, ContentVersion, list[Holding], bool]:
         """knowfeed 交一份公开披露：同一渠道同一编号只存一份，内容变了记新版本；
         给提了需求的用户各记一条可用的引用（取得依据「引用」，ref 记需求依据编号）。
 
@@ -1131,59 +1160,68 @@ class UserLibraryService:
             vocab_version=VOCAB_VERSION,
         ).checked()
         sha = hashlib.sha256(content).hexdigest()
-        material = await self.repo.find_public(channel, channel_doc_id)
-        now = self.now()
-        if material is None:
-            material_id = self.new_id()
-            version = await self._store(
-                PUBLIC_OWNER, material_id, 1, media_type, content, now
-            )
-            material = await self.repo.add_material(
-                Material(
-                    id=material_id,
-                    owner=PUBLIC_OWNER,
-                    name=filename,
-                    content_origin="disclosure",
-                    license="via_expert",
-                    description=checked,
-                    current_version=1,
-                    created_at=now,
-                    provenance={
-                        "channel": channel,
-                        "channel_doc_id": channel_doc_id,
-                        "source_url": source_url,
-                    },
-                ),
-                version,
-                Holding(
-                    id=self.new_id(),
-                    subject=PUBLIC_OWNER,
-                    material_id=material_id,
-                    basis="collect",
-                    license="via_expert",
-                    created_at=now,
-                ),
-            )
-        else:
-            latest = await self.repo.version(material.id, material.current_version)
-            assert latest is not None
-            if latest.sha256 == sha:
-                version = latest
-            else:
-                # 更正版：同一份资料的新内容版本，旧版照旧留着
+        async with self.repo.public_batch(channel, channel_doc_id) as batch:
+            current = await batch.current()
+            created = current is None or current[1].sha256 != sha
+            now = self.now()
+            if current is None:
+                material_id = self.new_id()
                 version = await self._store(
-                    PUBLIC_OWNER,
-                    material.id,
-                    material.current_version + 1,
-                    media_type,
-                    content,
-                    now,
+                    PUBLIC_OWNER, material_id, 1, media_type, content, now
                 )
-                material = await self._register_version(version)
+                version = replace(
+                    version, disclosed_on=checked.disclosed_on, source_url=source_url
+                )
+                material = await batch.insert(
+                    Material(
+                        id=material_id,
+                        owner=PUBLIC_OWNER,
+                        name=filename,
+                        content_origin="disclosure",
+                        license="via_expert",
+                        description=checked,
+                        current_version=1,
+                        created_at=now,
+                        provenance={
+                            "channel": channel,
+                            "channel_doc_id": channel_doc_id,
+                            "source_url": source_url,
+                        },
+                    ),
+                    version,
+                    Holding(
+                        id=self.new_id(),
+                        subject=PUBLIC_OWNER,
+                        material_id=material_id,
+                        basis="collect",
+                        license="via_expert",
+                        created_at=now,
+                    ),
+                )
+            else:
+                material, latest = current
+                if latest.sha256 == sha:
+                    version = latest
+                else:
+                    # 更正版：同一份资料的新内容版本，旧版照旧留着
+                    version = await self._store(
+                        PUBLIC_OWNER,
+                        material.id,
+                        material.current_version + 1,
+                        media_type,
+                        content,
+                        now,
+                    )
+                    version = replace(
+                        version,
+                        disclosed_on=checked.disclosed_on,
+                        source_url=source_url,
+                    )
+                    material = await batch.append(version, checked)
         made = await self.add_public_references(
             caller, material.id, version.version_no, references or []
         )
-        return material, version, made
+        return material, version, made, created
 
     async def add_public_references(
         self,

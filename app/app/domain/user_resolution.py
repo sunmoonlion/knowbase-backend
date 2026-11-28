@@ -91,6 +91,21 @@ class PeriodRule:
     months: int | None = None
 
     def checked(self, doc_type: str) -> PeriodRule:
+        allowed = {
+            "fixed": {"start", "end"},
+            "latest": {"count"},
+            "recent": {"months"},
+            "none": set(),
+        }
+        given = {
+            field
+            for field in ("start", "end", "count", "months")
+            if getattr(self, field) is not None
+        }
+        if given != allowed.get(self.kind):
+            raise refused(
+                "period_invalid", "period arguments do not match the selected kind"
+            )
         if self.kind == "fixed":
             _vocab(lambda: check_period(self.start, self.end))
             if self.start is None:

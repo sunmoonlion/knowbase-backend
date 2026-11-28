@@ -914,9 +914,8 @@ async def deliver_public(
 ):
     """knowfeed 交一份公开披露（请求体就是文件）：同一渠道同一编号只存一份。"""
     content = await _public_body(request)
-    before = await _call(lambda: _existing_version(service, channel, channel_doc_id))
-    material, version, _ = await _call(
-        lambda: service.deliver_public(
+    material, version, _, created = await _call(
+        lambda: service.deliver_public_with_receipt(
             caller.caller,
             channel,
             channel_doc_id,
@@ -938,7 +937,7 @@ async def deliver_public(
         material_id=material.id,
         version_no=version.version_no,
         sha256=version.sha256,
-        created=before != (material.id, version.version_no),
+        created=created,
     )
 
 
@@ -962,13 +961,6 @@ async def add_public_references(
         )
     )
     return ReferencesRead(recorded=len(made))
-
-
-async def _existing_version(
-    service: UserLibraryService, channel: str, channel_doc_id: str
-) -> tuple[str, int] | None:
-    found = await service.repo.find_public(channel, channel_doc_id)
-    return (found.id, found.current_version) if found is not None else None
 
 
 async def _public_body(request: Request) -> bytes:

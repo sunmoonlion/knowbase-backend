@@ -13,6 +13,7 @@ from datetime import date, datetime
 from typing import cast
 
 from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -33,6 +34,7 @@ from app.domain.user_library import (
 )
 from app.infrastructure.models.user_data import (
     UserDataAccount,
+    UserDataBindingFreeze,
     UserDataDeletion,
     UserDataExpert,
     UserDataHolding,
@@ -134,6 +136,8 @@ def _version(row: UserDataVersion) -> ContentVersion:
         object_key=row.object_key,
         created_at=row.created_at,
         created_by=row.created_by,
+        disclosed_on=row.disclosed_on,
+        source_url=row.source_url,
         ragflow_dataset_id=getattr(row, "ragflow_dataset_id", None),
         ragflow_document_id=getattr(row, "ragflow_document_id", None),
         ragflow_job_id=getattr(row, "ragflow_job_id", None),
@@ -202,6 +206,74 @@ async def insert_material(
     await session.flush()
     await session.refresh(row)
     return _material(row)
+
+
+async def _append_version(
+    session: AsyncSession,
+    version: ContentVersion,
+    uses: Sequence[Use] = (),
+    description: Description | None = None,
+) -> Material:
+    key = uuid.UUID(version.material_id)
+    row = await session.get(UserDataItem, key, with_for_update=True)
+    if row is None or row.deleted_at is not None or row.disabled_at is not None:
+        raise not_found()
+    if version.version_no != row.current_version + 1:
+        raise conflict("version_conflict", "another version was added first")
+    session.add(_version_row(version))
+    row.current_version = version.version_no
+    row.sha256 = version.sha256
+    row.size_bytes = version.size_bytes
+    row.media_type = version.media_type
+    row.object_key = version.object_key
+    for use in uses:
+        await _ensure_use(session, use)
+    if description is not None:
+        _apply_description(row, description)
+        row.provenance = {**(row.provenance or {}), "source_url": version.source_url}
+    await session.flush()
+    await session.refresh(row)
+    entity = _material(row)
+    return entity
+
+
+class SqlPublicOriginalBatch:
+    def __init__(self, session: AsyncSession, channel: str, channel_doc_id: str):
+        self.session = session
+        self.channel = channel
+        self.channel_doc_id = channel_doc_id
+
+    async def current(self) -> tuple[Material, ContentVersion] | None:
+        found = (
+            await self.session.execute(
+                select(UserDataItem, UserDataVersion)
+                .join(
+                    UserDataVersion,
+                    and_(
+                        UserDataVersion.item_id == UserDataItem.id,
+                        UserDataVersion.version_no == UserDataItem.current_version,
+                    ),
+                )
+                .where(
+                    UserDataItem.owner_subject == PUBLIC_OWNER,
+                    UserDataItem.provenance["channel"].astext == self.channel,
+                    UserDataItem.provenance["channel_doc_id"].astext
+                    == self.channel_doc_id,
+                    UserDataItem.purged_at.is_(None),
+                )
+            )
+        ).one_or_none()
+        return (_material(found[0]), _version(found[1])) if found else None
+
+    async def insert(
+        self, material: Material, version: ContentVersion, holding: Holding
+    ) -> Material:
+        return await insert_material(self.session, material, version, holding)
+
+    async def append(
+        self, version: ContentVersion, description: Description
+    ) -> Material:
+        return await _append_version(self.session, version, description=description)
 
 
 class SqlCollectedBatch:
@@ -290,26 +362,20 @@ class SqlUserLibraryRepository:
         self, version: ContentVersion, *, uses: Sequence[Use] = ()
     ) -> Material:
         """记下一个内容版本：锁住资料，版本号必须正好是当前的下一个；缓存跟着换。"""
-        key = uuid.UUID(version.material_id)
-        async with self._sessions()() as session:
-            row = await session.get(UserDataItem, key, with_for_update=True)
-            if row is None or row.deleted_at is not None or row.disabled_at is not None:
-                raise not_found()
-            if version.version_no != row.current_version + 1:
-                raise conflict("version_conflict", "another version was added first")
-            session.add(_version_row(version))
-            row.current_version = version.version_no
-            row.sha256 = version.sha256
-            row.size_bytes = version.size_bytes
-            row.media_type = version.media_type
-            row.object_key = version.object_key
-            for use in uses:
-                await _ensure_use(session, use)
-            await session.flush()
-            await session.refresh(row)
-            entity = _material(row)
-            await session.commit()
-            return entity
+        async with self._sessions()() as session, session.begin():
+            return await _append_version(session, version, uses)
+
+    @asynccontextmanager
+    async def public_batch(self, channel: str, channel_doc_id: str):
+        async with self._sessions()() as session, session.begin():
+            await session.execute(
+                select(
+                    func.pg_advisory_xact_lock(
+                        func.hashtextextended(f"public:{channel}:{channel_doc_id}", 0)
+                    )
+                )
+            )
+            yield SqlPublicOriginalBatch(session, channel, channel_doc_id)
 
     @asynccontextmanager
     async def collected_batch(self, channel: str, channel_doc_id: str):
@@ -643,6 +709,33 @@ class SqlUserLibraryRepository:
             await session.commit()
 
     # —— 同意依据（第四版） ——
+
+    async def frozen_uses(
+        self, subject: str, key: str, *, create: Sequence[Use] | None = None
+    ) -> list[Use] | None:
+        async with self._sessions()() as session, session.begin():
+            if create is None:
+                if await session.get(UserDataBindingFreeze, (subject, key)) is None:
+                    return None
+            else:
+                inserted = await session.scalar(
+                    insert(UserDataBindingFreeze)
+                    .values(subject=subject, use=key)
+                    .on_conflict_do_nothing()
+                    .returning(UserDataBindingFreeze.use)
+                )
+                if inserted:
+                    return [await _ensure_use(session, use) for use in create]
+            rows = await session.scalars(
+                select(UserDataUse)
+                .where(
+                    UserDataUse.subject == subject,
+                    UserDataUse.use == key,
+                    UserDataUse.withdrawn_at.is_(None),
+                )
+                .order_by(UserDataUse.item_id)
+            )
+            return [_use(row) for row in rows]
 
     async def add_use(self, use: Use) -> Use:
         """记一条同意依据；同一份资料（或账号级）、同一种用途已有有效的就回已有的那条。"""
@@ -1003,6 +1096,8 @@ def _version_row(version: ContentVersion) -> UserDataVersion:
         object_key=version.object_key,
         created_at=version.created_at,
         created_by=version.created_by,
+        disclosed_on=version.disclosed_on,
+        source_url=version.source_url,
     )
 
 

@@ -181,6 +181,8 @@ class UserDataVersion(Base):
     """资料的一个内容版本：内容的一次替换（SDD 0043 第 2.1 节），只增不改。"""
 
     __tablename__ = "user_data_version"
+    disclosed_on: Mapped[date | None] = mapped_column(Date)
+    source_url: Mapped[str | None] = mapped_column(Text)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     item_id: Mapped[uuid.UUID] = mapped_column(
@@ -353,6 +355,13 @@ class UserDataMaterialLog(Base):
         ),
         Index("ix_user_data_material_log_item", "item_id", "at"),
     )
+
+
+class UserDataBindingFreeze(Base):
+    __tablename__ = "user_data_binding_freeze"
+
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    use: Mapped[str] = mapped_column(String(160), primary_key=True)
 
 
 class UserDataUse(Base):

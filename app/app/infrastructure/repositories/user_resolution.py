@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import date
 
-from sqlalchemy import and_, exists, func, or_, select, text
+from sqlalchemy import and_, case, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import array, insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -86,6 +87,7 @@ class SqlUserResolutionRepository:
         key: DescriptionKey,
         *,
         public_access: bool = False,
+        as_of: date | None = None,
     ) -> list[Candidate]:
         """请的人名下、描述对得上这一条的资料（确认过的描述、当前词表；产出区的不算）。
 
@@ -138,7 +140,9 @@ class SqlUserResolutionRepository:
                     version_no=version.version_no,
                     sha256=version.sha256,
                     content_origin=item.content_origin,
-                    disclosed_on=item.disclosed_on,
+                    disclosed_on=version.disclosed_on
+                    if item.content_origin == "disclosure"
+                    else item.disclosed_on,
                     created_at=item.created_at,
                     shown=bool(is_shown) or reference,
                     data_format=format_of_media(version.media_type),
@@ -155,21 +159,23 @@ class SqlUserResolutionRepository:
             if public_access:
                 # 公开原件层全市场可读（0047 第 2.2 节）：
                 # 他没有引用的也算候选，凭「公开」
-                public = await session.execute(
-                    _matching(
-                        select(UserDataItem, UserDataVersion)
-                        .join(
-                            UserDataVersion,
-                            and_(
-                                UserDataVersion.item_id == UserDataItem.id,
-                                UserDataVersion.version_no
-                                == UserDataItem.current_version,
-                            ),
-                        )
-                        .where(UserDataItem.owner_subject == PUBLIC_OWNER),
-                        key,
-                    )
+                query = _matching(
+                    select(UserDataItem, UserDataVersion)
+                    .join(UserDataVersion, UserDataVersion.item_id == UserDataItem.id)
+                    .where(UserDataItem.owner_subject == PUBLIC_OWNER),
+                    key,
                 )
+                if as_of is None:
+                    query = query.where(
+                        UserDataVersion.version_no == UserDataItem.current_version
+                    )
+                else:
+                    query = (
+                        query.where(UserDataVersion.disclosed_on <= as_of)
+                        .distinct(UserDataItem.id)
+                        .order_by(UserDataItem.id, UserDataVersion.version_no.desc())
+                    )
+                public = await session.execute(query)
                 for item, version in public.all():
                     identity = (str(item.id), version.version_no)
                     if identity in seen:
@@ -179,7 +185,9 @@ class SqlUserResolutionRepository:
                         version_no=version.version_no,
                         sha256=version.sha256,
                         content_origin=item.content_origin,
-                        disclosed_on=item.disclosed_on,
+                        disclosed_on=version.disclosed_on
+                        if item.content_origin == "disclosure"
+                        else item.disclosed_on,
                         created_at=item.created_at,
                         shown=True,
                         data_format=format_of_media(version.media_type),
@@ -256,7 +264,9 @@ class SqlUserResolutionRepository:
                     version_no=version.version_no,
                     sha256=version.sha256,
                     content_origin=item.content_origin,
-                    disclosed_on=item.disclosed_on,
+                    disclosed_on=version.disclosed_on
+                    if item.content_origin == "disclosure"
+                    else item.disclosed_on,
                     created_at=item.created_at,
                     shown=bool(is_shown) or reference,
                     data_format=format_of_media(version.media_type),
@@ -290,7 +300,9 @@ class SqlUserResolutionRepository:
                             version_no=version.version_no,
                             sha256=version.sha256,
                             content_origin=item.content_origin,
-                            disclosed_on=item.disclosed_on,
+                            disclosed_on=version.disclosed_on
+                            if item.content_origin == "disclosure"
+                            else item.disclosed_on,
                             created_at=item.created_at,
                             shown=True,
                             data_format=format_of_media(version.media_type),
@@ -360,7 +372,9 @@ class SqlUserResolutionRepository:
                             layer="standard",
                             ref=f"fact:{fact.id}",
                         ),
-                        item.disclosed_on,
+                        version.disclosed_on
+                        if item.content_origin == "disclosure"
+                        else item.disclosed_on,
                     )
                     for fact in rows
                 ]
@@ -552,9 +566,16 @@ def _key_conditions(key: DescriptionKey) -> list:
                 UserDataItem.period_end == key.period_end,
             ]
         else:
+            stamp = case(
+                (
+                    UserDataItem.content_origin == "disclosure",
+                    UserDataVersion.disclosed_on,
+                ),
+                else_=UserDataItem.disclosed_on,
+            )
             conditions += [
-                UserDataItem.disclosed_on >= key.period_start,
-                UserDataItem.disclosed_on <= key.period_end,
+                stamp >= key.period_start,
+                stamp <= key.period_end,
             ]
     # 定期报告本身披露业绩；采集器按报告期取同一原件，不要求它另挂 results 标签。
     # 仅这一隐含事项可由报告类型满足，其余事项仍按原来的任一命中语义筛选。

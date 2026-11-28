@@ -179,7 +179,16 @@ class UserRunRepository(Protocol):
 
     async def withdraw_all_uses(self, subject: str, at: datetime) -> int: ...
 
-    async def mark_purged(self, material_id: str, at: datetime) -> None: ...
+    async def mark_purged(
+        self,
+        material_id: str,
+        at: datetime,
+        *,
+        deletion_id: str,
+        reason: str,
+        actor: str,
+        pending: list[str],
+    ) -> None: ...
 
     async def add_deletion(
         self,

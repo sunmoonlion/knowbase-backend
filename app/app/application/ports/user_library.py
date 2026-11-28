@@ -32,6 +32,16 @@ class CollectedBatch(Protocol):
     async def renditions(self, version_id: str) -> list[Rendition]: ...
 
 
+class PublicOriginalBatch(Protocol):
+    async def current(self) -> tuple[Material, ContentVersion] | None: ...
+    async def insert(
+        self, material: Material, version: ContentVersion, holding: Holding
+    ) -> Material: ...
+    async def append(
+        self, version: ContentVersion, description: Description
+    ) -> Material: ...
+
+
 class UserLibraryRepository(Protocol):
     async def raise_frozen_license(
         self,
@@ -64,6 +74,10 @@ class UserLibraryRepository(Protocol):
     async def find_public(
         self, channel: str, channel_doc_id: str
     ) -> Material | None: ...
+
+    def public_batch(
+        self, channel: str, channel_doc_id: str
+    ) -> AbstractAsyncContextManager[PublicOriginalBatch]: ...
 
     def collected_batch(
         self, channel: str, channel_doc_id: str
@@ -119,6 +133,10 @@ class UserLibraryRepository(Protocol):
     ) -> None: ...
 
     async def remove(self, material_id: str, subject: str, at: datetime) -> None: ...
+
+    async def frozen_uses(
+        self, subject: str, key: str, *, create: Sequence[Use] | None = None
+    ) -> list[Use] | None: ...
 
     async def add_use(self, use: Use) -> Use:
         """同一份资料、同一种用途已有有效的就回已有的那条。"""

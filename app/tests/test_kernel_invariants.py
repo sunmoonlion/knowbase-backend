@@ -67,6 +67,8 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261119_0022_method_read_consent.py",
         "20261128_0023_read_version.py",
         "20261128_0024_unverified_knowledge_rows.py",
+        "20261128_0025_binding_freeze_receipts.py",
+        "20261128_0026_version_disclosures.py",
     ]
     contents = [path.read_text() for path in revisions]
     assert (

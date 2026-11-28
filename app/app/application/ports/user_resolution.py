@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Protocol
 
 from app.domain.fact_needs import DatedFact, FactKey
@@ -22,6 +23,7 @@ class ResolutionRepository(Protocol):
         key: DescriptionKey,
         *,
         public_access: bool = False,
+        as_of: date | None = None,
     ) -> list[Candidate]: ...
 
     async def fact_candidates(

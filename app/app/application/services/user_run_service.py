@@ -1530,17 +1530,12 @@ class UserRunService:
             return False
         for version in await self.library.versions(material.id):
             await self.objects.delete(version.object_key)
-        await self.runs.mark_purged(material.id, now)
-        ids = await self.runs.grant_ids(material_id=material.id, active_at=now)
-        await self.runs.revoke(ids, now, "purged")
-        await self.runs.add_deletion(
+        await self.runs.mark_purged(
+            material.id,
+            now,
             deletion_id=self.new_id(),
-            subject=material.owner,
-            material_id=material.id,
-            action="purge",
             reason=reason,
             actor=actor,
-            at=now,
             pending=list(PURGE_PENDING),
         )
         return True
