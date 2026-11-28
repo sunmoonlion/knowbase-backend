@@ -164,7 +164,7 @@ def test_ingestion_payload_rejects_legacy_and_unversioned_artifacts() -> None:
         KnowledgeIngestionCreate.model_validate(raw)
 
 
-def test_database_url_uses_asyncpg_without_sslmode() -> None:
+def test_database_url_uses_asyncpg_with_driver_ssl_policy() -> None:
     settings = Settings(
         database_url=(
             "postgresql://knowbase:secret@postgresql:5432/knowbase"
@@ -174,7 +174,7 @@ def test_database_url_uses_asyncpg_without_sslmode() -> None:
 
     assert settings.database_url == (
         "postgresql+asyncpg://knowbase:secret@postgresql:5432/knowbase"
-        "?connect_timeout=10"
+        "?ssl=require&connect_timeout=10"
     )
 
 
