@@ -963,3 +963,33 @@ async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
     # 读数留痕只给所有者看；公开原件不归任何用户
     reads = await client.get(f"{BASE}/materials/{made['material_id']}/reads")
     assert (reads.status_code, reads.json()["code"]) == (404, "item_not_found")
+
+
+async def test_supplier_query_survives_create_read_and_refresh(api):
+    from test_source_query_db import need
+
+    client, _ = api
+    created = await client.post(
+        f"{BASE}/resolutions",
+        json={
+            "consumer": "expert:1",
+            "contract_version": "data-request/v1",
+            "needs": [need().as_dict()],
+            "params": {"task_date": "2026-11-27"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    data = created.json()
+    url = f"{BASE}/resolutions/{data['resolution_id']}"
+    for response in (
+        created,
+        await client.get(url),
+        await client.post(url + "/refresh"),
+    ):
+        assert response.is_success, response.text
+        query = response.json()["items"][0]["key"]["source_query"]
+        assert query == data["items"][0]["key"]["source_query"]
+        assert query["request_id"]
+        assert {
+            key: value for key, value in query.items() if key != "request_id"
+        } == need().as_dict()["source_query"]

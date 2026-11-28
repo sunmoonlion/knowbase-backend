@@ -50,6 +50,7 @@ from app.domain.user_facts import (
     batch_digest,
     check_batch,
     compute_metric,
+    previous_year,
     quality,
 )
 from app.domain.user_library import (
@@ -925,23 +926,9 @@ class UserRunService:
     ) -> list[tuple[str, str, int]]:
         """有加工依据、还没有 knowfeed 读法的那几版（所有者、资料、版本）。"""
         self._processor(caller)
-        pending = []
-        for owner, material_id, version_no in await self.runs.live_processing_uses(
-            max(1, min(limit, 200)) * 2
-        ):
-            version = await self.library.version(material_id, version_no)
-            if version is None:
-                continue
-            done = [
-                r
-                for r in await self.runs.renditions(version.id)
-                if r.processor in PROCESSORS
-            ]
-            if not done:
-                pending.append((owner, material_id, version_no))
-            if len(pending) >= limit:
-                break
-        return pending
+        return await self.runs.pending_processing_uses(
+            PROCESSORS, max(1, min(limit, 200))
+        )
 
     async def issue_processing(
         self, caller: str, owner: str, material_id: str, version_no: int
@@ -1185,7 +1172,7 @@ class UserRunService:
             subjects=query.subjects,
             codes=codes,
             period_from=(
-                query.period_from.replace(year=query.period_from.year - 1)
+                previous_year(query.period_from)
                 if query.period_from and metric.kind == "growth"
                 else query.period_from
             ),
@@ -1205,6 +1192,18 @@ class UserRunService:
         results = compute_metric(metric, rows)
         if query.period_from is not None:
             results = [r for r in results if r.period_end >= query.period_from]
+        if query.value_min is not None:
+            results = [
+                r for r in results if r.value is not None and r.value >= query.value_min
+            ]
+        if query.value_max is not None:
+            results = [
+                r for r in results if r.value is not None and r.value <= query.value_max
+            ]
+        if query.order in ("value_asc", "value_desc"):
+            present = [r for r in results if r.value is not None]
+            present.sort(key=lambda r: r.value, reverse=query.order == "value_desc")
+            results = present + [r for r in results if r.value is None]
         return results[: query.limit]
 
     async def renditions(
@@ -1388,6 +1387,7 @@ class UserRunService:
             raise refused("license_above_upstream", f"upstream allows at most {cap}")
         if license_rank(target) > license_rank("self") and not attest:
             raise refused("attest_required", "raising the license needs an attestation")
+        filename = clean_name(name or source.name)
         old = await self.library.version(source.id, source.current_version)
         if old is None:
             raise not_found("version")
@@ -1411,7 +1411,7 @@ class UserRunService:
         material = Material(
             id=new_id,
             owner=subject,
-            name=clean_name(name or source.name),
+            name=filename,
             content_origin="output",
             license=target,
             description=source.description,

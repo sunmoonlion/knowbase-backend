@@ -344,7 +344,7 @@ class DescriptionKey:
         if self.edition != "full":
             out["edition"] = self.edition
         if self.topics:
-            out["topics"] = list(self.topics)
+            out["topics"] = sorted(self.topics)
         if self.industry is not None:
             out["industry"] = self.industry
         if self.source_query is not None:
@@ -425,6 +425,11 @@ def expand(need: AnyNeed, params: TaskParams) -> list[Wanted]:
                 start, end = report_period(need.doc_type, year)
                 if rule.start <= end <= rule.end:
                     out.append(Wanted(need.key, key(subject, start, end)))
+            if not out:
+                raise refused(
+                    "period_invalid",
+                    f"{need.key}: no report period ends in the requested window",
+                )
         else:
             out.append(Wanted(need.key, key(subject, rule.start, rule.end)))
     else:

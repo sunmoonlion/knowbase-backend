@@ -24,6 +24,7 @@ from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
 from app.domain.user_library import (
     PUBLIC_OWNER,
     ContentVersion,
+    Description,
     Holding,
     Material,
     Rendition,
@@ -58,6 +59,7 @@ from app.infrastructure.models.user_data import (
     UserDataVersion,
 )
 from app.infrastructure.repositories.user_library import (
+    _apply_description,
     _rendition,
     _renditions,
     _version,
@@ -208,19 +210,32 @@ class SqlUserRunRepository:
             subject, scope = rows[0]
             return str(subject), dict(scope or {})
 
-    async def live_processing_uses(self, limit: int) -> list[tuple[str, str, int]]:
-        """还有效的加工依据（所有者、资料、版本），新的在前；knowfeed 来领。"""
+    async def pending_processing_uses(
+        self, processors: tuple[str, ...], limit: int
+    ) -> list[tuple[str, str, int]]:
+        """先剔除已有加工回执的版本，再按申请顺序领取。"""
         async with self._sessions()() as session:
             rows = await session.execute(
                 select(UserDataUse.subject, UserDataUse.item_id, UserDataUse.version_no)
                 .join(UserDataItem, UserDataItem.id == UserDataUse.item_id)
+                .join(
+                    UserDataVersion,
+                    and_(
+                        UserDataVersion.item_id == UserDataUse.item_id,
+                        UserDataVersion.version_no == UserDataUse.version_no,
+                    ),
+                )
                 .where(
+                    ~exists().where(
+                        UserDataRendition.version_id == UserDataVersion.id,
+                        UserDataRendition.processor.in_(processors),
+                    ),
                     UserDataUse.use.startswith("processing:", autoescape=True),
                     UserDataUse.withdrawn_at.is_(None),
                     UserDataItem.disabled_at.is_(None),
                     UserDataItem.purged_at.is_(None),
                 )
-                .order_by(UserDataUse.created_at.desc())
+                .order_by(UserDataUse.created_at.desc(), UserDataUse.id)
                 .limit(limit)
             )
             return [(s, str(i), int(v)) for s, i, v in rows.all()]
@@ -503,6 +518,11 @@ class SqlUserRunRepository:
         if query.layer == "standard":
             if query.codes:
                 stmt = stmt.where(UserDataFact.code.in_(query.codes))
+            if query.labels:
+                label_codes = [
+                    code for code, item in CHART.items() if item.name in query.labels
+                ]
+                stmt = stmt.where(UserDataFact.code.in_(label_codes))
         elif query.labels:
             stmt = stmt.where(UserDataFactRaw.label.in_(query.labels))
         if query.period_from is not None:
@@ -1061,11 +1081,7 @@ class SqlUserRunRepository:
             row.purged_at = at
             row.deleted_at = row.deleted_at or at
             row.name = "(cleared)"
-            row.subject_code = None
-            row.doc_type = None
-            row.period_start = None
-            row.period_end = None
-            row.disclosed_on = None
+            _apply_description(row, Description())
             row.provenance = None
             await session.execute(
                 update(UserDataHolding)

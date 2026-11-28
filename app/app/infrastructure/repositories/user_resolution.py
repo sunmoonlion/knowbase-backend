@@ -25,7 +25,7 @@ from app.domain.user_resolution import (
     need_from,
     params_from,
 )
-from app.domain.vocabulary import VOCAB_VERSION, is_periodic, types_of
+from app.domain.vocabulary import VOCAB_VERSION, format_of_media, is_periodic, types_of
 from app.infrastructure.models.user_data import (
     UserDataConfirmation,
     UserDataFact,
@@ -120,11 +120,16 @@ class SqlUserResolutionRepository:
                 ),
                 *_key_conditions(key),
             )
-            .order_by(UserDataItem.created_at, UserDataItem.id)
+            .order_by(
+                UserDataItem.created_at,
+                UserDataItem.id,
+                UserDataVersion.version_no,
+                UserDataHolding.id,
+            )
         )
         async with self._sessions()() as session:
             rows = await session.execute(query)
-            seen: dict[str, Candidate] = {}
+            seen: dict[tuple[str, int], Candidate] = {}
             for holding, item, version, is_shown in rows.all():
                 # 他名下的公开原件引用：他的应用都能读，不用另外放开
                 reference = holding.basis == "reference"
@@ -136,7 +141,7 @@ class SqlUserResolutionRepository:
                     disclosed_on=item.disclosed_on,
                     created_at=item.created_at,
                     shown=bool(is_shown) or reference,
-                    data_format=item.data_format,
+                    data_format=format_of_media(version.media_type),
                     usable=item.disabled_at is None,
                     basis="reference" if reference else "display",
                     name=item.name,
@@ -144,8 +149,9 @@ class SqlUserResolutionRepository:
                     size_bytes=version.size_bytes,
                 )
                 # 同一份有两条使用权（自己的、买的）时取不限版本的那条
-                if found.material_id not in seen or holding.version_no is None:
-                    seen[found.material_id] = found
+                identity = (found.material_id, found.version_no)
+                if identity not in seen or holding.version_no is None:
+                    seen[identity] = found
             if public_access:
                 # 公开原件层全市场可读（0047 第 2.2 节）：
                 # 他没有引用的也算候选，凭「公开」
@@ -165,9 +171,10 @@ class SqlUserResolutionRepository:
                     )
                 )
                 for item, version in public.all():
-                    if str(item.id) in seen:
+                    identity = (str(item.id), version.version_no)
+                    if identity in seen:
                         continue
-                    seen[str(item.id)] = Candidate(
+                    seen[identity] = Candidate(
                         material_id=str(item.id),
                         version_no=version.version_no,
                         sha256=version.sha256,
@@ -175,7 +182,7 @@ class SqlUserResolutionRepository:
                         disclosed_on=item.disclosed_on,
                         created_at=item.created_at,
                         shown=True,
-                        data_format=item.data_format,
+                        data_format=format_of_media(version.media_type),
                         usable=item.disabled_at is None,
                         basis="public",
                         name=item.name,
@@ -231,10 +238,17 @@ class SqlUserResolutionRepository:
                 ),
                 *visible,
             )
-            .order_by(UserDataItem.created_at, UserDataItem.id)
+            .order_by(
+                UserDataItem.created_at,
+                UserDataItem.id,
+                UserDataVersion.version_no,
+                UserDataHolding.id,
+            )
         )
         async with self._sessions()() as session:
-            seen: dict[str, tuple[Candidate, UserDataItem, UserDataVersion]] = {}
+            seen: dict[
+                tuple[str, int], tuple[Candidate, UserDataItem, UserDataVersion]
+            ] = {}
             for holding, item, version, is_shown in (await session.execute(held)).all():
                 reference = holding.basis == "reference"
                 found = Candidate(
@@ -245,15 +259,16 @@ class SqlUserResolutionRepository:
                     disclosed_on=item.disclosed_on,
                     created_at=item.created_at,
                     shown=bool(is_shown) or reference,
-                    data_format=item.data_format,
+                    data_format=format_of_media(version.media_type),
                     usable=item.disabled_at is None,
                     basis="reference" if reference else "display",
                     name=item.name,
                     media_type=version.media_type,
                     size_bytes=version.size_bytes,
                 )
-                if found.material_id not in seen or holding.version_no is None:
-                    seen[found.material_id] = (found, item, version)
+                identity = (found.material_id, found.version_no)
+                if identity not in seen or holding.version_no is None:
+                    seen[identity] = (found, item, version)
             if public_access:
                 public = select(UserDataItem, UserDataVersion).join(
                     UserDataVersion,
@@ -266,9 +281,10 @@ class SqlUserResolutionRepository:
                     UserDataItem.owner_subject == PUBLIC_OWNER, *visible
                 )
                 for item, version in (await session.execute(public)).all():
-                    if str(item.id) in seen:
+                    identity = (str(item.id), version.version_no)
+                    if identity in seen:
                         continue
-                    seen[str(item.id)] = (
+                    seen[identity] = (
                         Candidate(
                             material_id=str(item.id),
                             version_no=version.version_no,
@@ -277,7 +293,7 @@ class SqlUserResolutionRepository:
                             disclosed_on=item.disclosed_on,
                             created_at=item.created_at,
                             shown=True,
-                            data_format=item.data_format,
+                            data_format=format_of_media(version.media_type),
                             usable=item.disabled_at is None,
                             basis="public",
                             name=item.name,

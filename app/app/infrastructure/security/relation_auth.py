@@ -132,17 +132,15 @@ class RelationServiceVerifier:
             )
         # 受众就是调用方的 client_id：逐个调用方试，签名、签发方、有效期每次都核
         claims: dict[str, Any] | None = None
-        binding = bindings[0]
-        for candidate in bindings:
+        for audience in dict.fromkeys(item.audience for item in bindings):
             try:
                 claims = await self._oidc.verify_access_token(
-                    encoded, audience=candidate.audience
+                    encoded, audience=audience
                 )
             except UnauthorizedError as exc:
                 if exc.code == "audience_mismatch":
                     continue
                 raise
-            binding = candidate
             break
         if claims is None:
             raise UnauthorizedError(
@@ -154,11 +152,17 @@ class RelationServiceVerifier:
             raise UnauthorizedError(
                 "The service identity token is invalid", code="token_invalid"
             )
-        if subject not in binding.subjects:
+        matches = {
+            item
+            for item in bindings
+            if item.audience == audience and subject in item.subjects
+        }
+        if len(matches) != 1:
             raise ForbiddenError(
                 "The service identity is not bound to this relation",
                 code="service_subject_unbound",
             )
+        binding = matches.pop()
         if binding.required_scope not in _scopes(claims):
             raise ForbiddenError(
                 "The service identity scope is not authorized",

@@ -24,6 +24,7 @@ from test_user_data import CSV, Clock, MemoryObjects
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.user_data import UserDataError
+from app.domain.user_library import Description
 from app.domain.user_readings import Page, TextReading, pages_digest, text_digest
 from app.domain.user_runs import GrantRequestItem, InputPin, output_basis
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
@@ -738,6 +739,11 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
         422,
         "license_above_upstream",
     )
+    stored = dict(world.objects.data)
+    await refused(
+        world.runs.convert(ALICE, derived.id, name="bad/name.csv"), 422, "name_invalid"
+    )
+    assert world.objects.data == stored
     converted, _ = await world.runs.convert(ALICE, derived.id)
     assert converted.license == "self" and not converted.in_output_zone
     assert converted.provenance["converted_from"] == derived.id
@@ -1254,3 +1260,65 @@ async def test_purge_ignores_an_unfrozen_binding(world):
         "admin-1", material.id, "清理", personal_info=False
     )
     assert v1.object_key not in world.objects.data
+
+
+async def test_completed_recent_rows_do_not_hide_older_work(world):
+    waiting, _ = await world.upload(ALICE, process=True)
+    for number in (1, 2):
+        world.clock.now += timedelta(seconds=1)
+        material, _ = await world.upload(ALICE, f"done-{number}.csv", process=True)
+        grant = await world.runs.issue_processing("knowfeed", ALICE, material.id, 1)
+        await world.runs.write_rendition("knowfeed", grant.id, "text", "1", b"ready")
+    assert await world.runs.pending_processing("knowfeed", limit=1) == [
+        (ALICE, waiting.id, 1)
+    ]
+
+
+async def test_purge_removes_research_authorship_fields(world):
+    material, _ = await world.upload(
+        ALICE,
+        description=Description(
+            doc_type="research_company", attributes={"analysts": ["Synthetic Author"]}
+        ),
+    )
+    assert await world.runs.purge_material(
+        "operator", material.id, "personal-info", personal_info=True
+    )
+    stored = await world.lib.repo.get_material(material.id)
+    assert not stored.description.attributes
+
+
+async def test_competing_versions_keep_the_registered_object(world, monkeypatch):
+    import asyncio
+
+    material, _ = await world.upload(ALICE)
+    before = set(world.objects.data)
+    put = world.objects.put
+    barrier = asyncio.Barrier(2)
+
+    async def both_started(key, data, media):
+        await put(key, data, media)
+        await barrier.wait()
+
+    monkeypatch.setattr(world.objects, "put", both_started)
+    bodies = [CSV + b"first", CSV + b"second"]
+    outcomes = await asyncio.gather(
+        *(
+            world.lib.add_version(ALICE, material.id, "sample.csv", body)
+            for body in bodies
+        ),
+        return_exceptions=True,
+    )
+    assert (
+        sum(
+            isinstance(outcome, UserDataError) and outcome.code == "version_conflict"
+            for outcome in outcomes
+        )
+        == 1
+    )
+    saved, body = await world.lib.download(ALICE, None, material.id, 2)
+    assert outcomes[bodies.index(body)][1].id == saved.id
+    assert set(world.objects.data) - before == {saved.object_key}
+    await refused(
+        world.lib.download(ALICE, None, material.id, 0), 404, "version_not_found"
+    )

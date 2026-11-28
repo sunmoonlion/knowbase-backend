@@ -53,7 +53,8 @@ class UserTokenVerifier:
         token_type = claims.get("tokenType")
         if token_type is not None and token_type != "access-token":
             raise UnauthorizedError("The user token is invalid", code="token_invalid")
-        app = apps.get(claims.get("azp") or "")
+        client = claims.get("azp")
+        app = apps.get(client) if isinstance(client, str) else None
         if app is None:
             raise ForbiddenError(
                 "The acting application is not allowed", code="user_token_app_denied"

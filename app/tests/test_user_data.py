@@ -101,6 +101,13 @@ async def test_a_user_token_names_the_user_and_the_acting_app():
 @pytest.mark.parametrize(
     ("claims", "settings", "status", "code"),
     [
+        ({"sub": "alice", "azp": ["bench-client"]}, {}, 403, "user_token_app_denied"),
+        (
+            {"sub": "alice", "azp": {"id": "bench-client"}},
+            {},
+            403,
+            "user_token_app_denied",
+        ),
         ({"sub": "alice", "azp": "mart-client"}, {}, 403, "user_token_app_denied"),
         (
             {"sub": "alice", "azp": "bench-client", "tokenType": "id-token"},
@@ -158,6 +165,10 @@ def test_user_token_apps_and_qualified_subjects_are_checked():
     assert apps.user_token_apps == {"feed": "knowfeed"}
     with pytest.raises(ValueError, match="USER_TOKEN_APPS_JSON"):
         _ = Settings(user_token_apps_json=json.dumps({"x": "knowbase"})).user_token_apps
+    with pytest.raises(ValueError, match="duplicate client ids"):
+        _ = Settings(
+            user_token_apps_json='{"lab":"knowlab"," lab ":"knowfeed"}'
+        ).user_token_apps
     listed = Settings(
         public_access_qualification="listed",
         public_access_qualified_subjects_json='["alice", " bob "]',

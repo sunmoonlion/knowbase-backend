@@ -64,7 +64,7 @@ def api(db):
     ):
         app.include_router(module.router, prefix="/api")
     state = {"user": "alice", "admin": "ops-1", "service": "knowmart"}
-    services = SimpleNamespace(library=service, runs=runs)
+    services = SimpleNamespace(library=service, runs=runs, clock=clock)
     overrides = app.dependency_overrides
     overrides[library_web_routes.get_web_current_user] = lambda: SimpleNamespace(
         subject=state["user"]
@@ -278,7 +278,7 @@ async def test_platform_consents_and_subscriptions_can_be_withdrawn_here(api):
 
     scope = {
         "by": "url",
-        "starts_on": "2026-10-27",
+        "starts_on": services.clock().date().isoformat(),
         "ends_on": "2027-04-27",
         "purpose": "看央行公告",
         "urls": ["https://www.pbc.gov.cn/rss"],

@@ -95,6 +95,8 @@ MODELS: tuple[type[BaseModel], ...] = (
     resolution.TaskParamsIn,
     resolution.ResolveIn,
     resolution.AddNeedsIn,
+    resolution.ReviseNeedsIn,
+    resolution.PreferenceIn,
     resolution.DescriptionKeyModel,
     resolution.CandidateRead,
     resolution.ResultItemRead,
@@ -167,3 +169,19 @@ def test_contract_files_are_generated_from_the_models():
         MANIFEST.write_text(manifest_for(schema_text))
     assert SCHEMA.read_text() == schema_text
     assert MANIFEST.read_text() == manifest_for(schema_text)
+
+
+def test_public_contract_contains_every_resolution_request_body():
+    from fastapi import FastAPI
+
+    from app.interfaces.endpoints.user_resolution_routes import router
+
+    api = FastAPI()
+    api.include_router(router)
+    schemas = json.loads(SCHEMA.read_text())["$defs"]
+    for path, operations in api.openapi()["paths"].items():
+        for operation in operations.values():
+            body = operation.get("requestBody")
+            if body is not None:
+                ref = body["content"]["application/json"]["schema"]["$ref"]
+                assert ref.rsplit("/", 1)[-1] in schemas, path

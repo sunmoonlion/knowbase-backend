@@ -163,9 +163,7 @@ def _resolution(r: Resolution) -> ResolutionRead:
                 need_key=i.need_key,
                 key=FactKeyModel.model_validate(i.key.as_dict())
                 if isinstance(i.key, FactKey)
-                else DescriptionKeyModel(
-                    **{**i.key.__dict__, "topics": list(i.key.topics)}
-                ),
+                else DescriptionKeyModel.model_validate(i.key.as_dict()),
                 status=i.status,
                 chosen=[_candidate(c) for c in i.chosen],
                 candidates=[_candidate(c) for c in i.candidates],

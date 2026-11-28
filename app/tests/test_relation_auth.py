@@ -151,3 +151,19 @@ async def test_empty_or_oversized_tokens_are_rejected() -> None:
 async def test_unknown_audience_is_rejected() -> None:
     with pytest.raises(UnauthorizedError):
         await verifier(FakeOidc(aud="someone-else")).verify("token")
+
+
+@pytest.mark.parametrize("order", ["knowbench,knowlab", "knowlab,knowbench"])
+async def test_shared_audience_resolves_the_bound_subject(order):
+    env = ENV | {
+        "SERVICE_AUTH_USER_DATA_READ_CALLERS": order,
+        "SERVICE_AUTH_USER_DATA_READ_KNOWLAB_AUDIENCE": READ_AUD,
+        "SERVICE_AUTH_USER_DATA_READ_KNOWLAB_SUBJECT_ALLOWLIST": "lab-reader",
+        "SERVICE_AUTH_USER_DATA_READ_KNOWLAB_REQUIRED_SCOPE": "knowbase:user-data-read",
+    }
+    oidc = FakeOidc(sub="lab-reader")
+    assert (await verifier(oidc, env).verify("token")).caller == "knowlab"
+    assert oidc.tried == [READ_AUD]
+    env["SERVICE_AUTH_USER_DATA_READ_KNOWBENCH_SUBJECT_ALLOWLIST"] = "lab-reader"
+    with pytest.raises(ForbiddenError, match="not bound"):
+        await verifier(oidc, env).verify("token")

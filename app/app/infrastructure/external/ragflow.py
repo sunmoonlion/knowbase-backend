@@ -120,14 +120,18 @@ class RAGFlowClient:
 
     async def list_datasets(self, page_size: int = 10) -> list[dict[str, Any]]:
         data = await self._request("GET", "/datasets", params={"page_size": page_size})
-        datasets = data.get("data") or []
-        return [item for item in datasets if isinstance(item, dict)]
+        datasets = data.get("data")
+        if not isinstance(datasets, list) or not all(
+            isinstance(item, dict) for item in datasets
+        ):
+            raise RAGFlowProtocolError("invalid dataset listing")
+        return datasets
 
     async def find_datasets(self, name: str) -> list[dict[str, Any]]:
         # v0.25.4 deliberately treats a missing exact name as an authorization
         # error. Enumerate authorized datasets; never reinterpret denial as empty.
         matches = []
-        seen = 0
+        seen: set[str] = set()
         for page in range(1, 101):
             data = await self._request(
                 "GET",
@@ -152,8 +156,18 @@ class RAGFlowClient:
             ):
                 raise RAGFlowProtocolError("invalid dataset lookup response")
             matches.extend(item for item in items if item.get("name") == name)
-            seen += len(items)
-            if seen >= total:
+            for item in items:
+                identifier = item.get("id")
+                if (
+                    not isinstance(identifier, str)
+                    or not identifier
+                    or identifier in seen
+                ):
+                    raise RAGFlowProtocolError("invalid or repeated dataset identity")
+                seen.add(identifier)
+            if len(seen) > total:
+                raise RAGFlowProtocolError("dataset count does not match the lookup")
+            if len(seen) == total:
                 return matches
             if not items:
                 raise RAGFlowProtocolError("dataset lookup was truncated")
@@ -179,7 +193,10 @@ class RAGFlowClient:
         items = result["docs"]
         if not all(isinstance(item, dict) for item in items):
             raise RAGFlowProtocolError("invalid document lookup item")
-        if result.get("total", len(items)) > len(items):
+        total = result.get("total", len(items))
+        if type(total) is not int or total < len(items):
+            raise RAGFlowProtocolError("invalid document lookup total")
+        if total > len(items):
             raise RAGFlowProtocolError("document lookup was truncated")
         return [item for item in items if item.get("name") == filename]
 
@@ -202,6 +219,8 @@ class RAGFlowClient:
                             "remote document exceeds expected size"
                         )
                     digest.update(chunk)
+        except httpx.TimeoutException as exc:
+            raise RAGFlowTimeoutError("remote document verification timed out") from exc
         except httpx.HTTPError as exc:
             raise RAGFlowError("remote document verification failed") from exc
         if received != size or not hmac.compare_digest(digest.hexdigest(), sha256):
@@ -278,13 +297,13 @@ class RAGFlowClient:
         result = data.get("data")
         if not isinstance(result, dict):
             raise RAGFlowProtocolError("RAGFlow retrieval data is not an object")
-        chunks = result.get("chunks") or []
+        chunks = result.get("chunks")
         if not isinstance(chunks, list) or not all(
             isinstance(item, dict) for item in chunks
         ):
             raise RAGFlowProtocolError("RAGFlow retrieval chunks are invalid")
         total = result.get("total", len(chunks))
-        if not isinstance(total, int) or total < 0:
+        if type(total) is not int or total < len(chunks):
             raise RAGFlowProtocolError("RAGFlow retrieval total is invalid")
         return RAGFlowRetrievalResult(chunks=chunks, total=total)
 

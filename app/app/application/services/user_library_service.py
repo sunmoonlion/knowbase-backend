@@ -155,6 +155,7 @@ class UserLibraryService:
             raise refused("attest_required", "raising the license needs an attestation")
         if display_to is not None and display_to not in DIRECT_UPLOAD_APPS:
             raise refused("display_app_invalid", "no column in this app")
+        checked = self._description(description, media_type, confirm)
         # 读 PDF 首页是算力活，放到线程里
         recognition = await asyncio.to_thread(self.recognize, filename, content)
         material_id = self.new_id()
@@ -166,7 +167,7 @@ class UserLibraryService:
             name=filename,
             content_origin="upload",
             license=license_value,
-            description=self._description(description, media_type, confirm),
+            description=checked,
             current_version=1,
             created_at=now,
         )
@@ -247,7 +248,7 @@ class UserLibraryService:
             content,
             self.now(),
         )
-        saved = await self.repo.add_version(version)
+        saved = await self._register_version(version)
         if display_to is not None:
             await self._add_use(
                 subject, material.id, f"app:{display_to}", "direct-upload"
@@ -320,12 +321,13 @@ class UserLibraryService:
 
     async def versions(self, subject: str, material_id: str) -> list[ContentVersion]:
         """所有者看全部版本；买家只看到交易那一版。"""
-        material, holding = await self._held(subject, material_id)
-        return [
-            v
-            for v in await self.repo.versions(material.id)
-            if holding.covers(v.version_no)
-        ]
+        material, holding = await self._held_version(subject, material_id, None)
+        versions = await self.repo.versions(material.id)
+        if holding.version_no is None:
+            return versions
+        holdings = await self.repo.holdings_of(subject, material.id)
+        allowed = {h.version_no for h in holdings}
+        return [v for v in versions if v.version_no in allowed]
 
     async def history(self, subject: str, material_id: str) -> list[dict[str, object]]:
         material = await self._owned(subject, material_id)
@@ -338,8 +340,12 @@ class UserLibraryService:
         material_id: str,
         version_no: int | None = None,
     ) -> tuple[ContentVersion, bytes]:
-        material, holding = await self._held(subject, material_id)
-        number = version_no or holding.version_no or material.current_version
+        material, holding = await self._held_version(subject, material_id, version_no)
+        number = (
+            version_no
+            if version_no is not None
+            else holding.version_no or material.current_version
+        )
         if not holding.covers(number):
             raise not_found("version")
         version = await self.repo.version(material.id, number)
@@ -726,22 +732,17 @@ class UserLibraryService:
         use = subscription_use(subscription_id, revision)
         for found in await self.repo.named(subject, use):
             if found.use == use:
-                ends_on = (
-                    found.scope.get("ends_on")
-                    if isinstance(found.scope, dict)
-                    else None
-                )
-                if ends_on:
-                    if isinstance(ends_on, str):
-                        ends_on_date = date.fromisoformat(ends_on)
-                    elif isinstance(ends_on, date):
-                        ends_on_date = ends_on
-                    else:
-                        ends_on_date = None
-                    if ends_on_date and ends_on_date < self.now().date():
-                        raise UserDataError(
-                            403, "subscription_expired", "subscription has expired"
-                        )
+                scope = found.scope or {}
+                today = self.now().date()
+                starts_on, ends_on = scope.get("starts_on"), scope.get("ends_on")
+                if starts_on and today < date.fromisoformat(str(starts_on)):
+                    raise UserDataError(
+                        403, "subscription_not_started", "subscription has not started"
+                    )
+                if ends_on and today > date.fromisoformat(str(ends_on)):
+                    raise UserDataError(
+                        403, "subscription_expired", "subscription has expired"
+                    )
                 return found
         raise not_found("subscription")
 
@@ -1170,7 +1171,7 @@ class UserLibraryService:
                     content,
                     now,
                 )
-                material = await self.repo.add_version(version)
+                material = await self._register_version(version)
         made = await self.add_public_references(
             caller, material.id, version.version_no, references or []
         )
@@ -1323,6 +1324,14 @@ class UserLibraryService:
             )
         )
 
+    async def _register_version(self, version: ContentVersion) -> Material:
+        try:
+            return await self.repo.add_version(version)
+        except UserDataError as exc:
+            if exc.code == "version_conflict":
+                await self.objects.delete(version.object_key)
+            raise
+
     async def _store(
         self,
         subject: str,
@@ -1333,10 +1342,13 @@ class UserLibraryService:
         now: datetime,
     ) -> ContentVersion:
         key = version_object_key(self.prefix, subject, material_id, version_no)
-        # 先存对象再记：记没写上，只多一个没人引用的对象
+        version_id = self.new_id()
+        if version_no > 1:
+            # 两个写者可竞争同一版号，但只能各自写入和回收自己的对象。
+            key = f"{key}/{version_id}"
         await self.objects.put(key, content, media_type)
         return ContentVersion(
-            id=self.new_id(),
+            id=version_id,
             material_id=material_id,
             version_no=version_no,
             sha256=hashlib.sha256(content).hexdigest(),

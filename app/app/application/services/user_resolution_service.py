@@ -367,8 +367,8 @@ class UserResolutionService:
             if c.data_format in need.formats
             and (not need.sources or c.content_origin in need.sources)
         ]
-        if wanted.tentative:
-            # 还没到法定截止的一期：只用任务日期前已经披露、已经拿到的
+        if need.period.disclosed_by_task_date:
+            # 法定截止日用于展开报告期，实际披露日用于核定时点。
             found = [
                 c
                 for c in found
@@ -432,12 +432,14 @@ class UserResolutionService:
                 reason="several_reports",
             )
         if not picked.missing:
-            used = {row.material_id for row in picked.facts.values()}
+            used = {(row.material_id, row.version_no) for row in picked.facts.values()}
             return ResultItem(
                 need.key,
                 key,
                 "resolved",
-                chosen=tuple(c for c, _ in shown if c.material_id in used),
+                chosen=tuple(
+                    c for c, _ in shown if (c.material_id, c.version_no) in used
+                ),
                 reason=key.disclosure,
             )
         hidden = [(c, facts) for c, facts in usable if not c.shown]
@@ -612,7 +614,7 @@ class UserResolutionService:
         picked = pick(need, [f for _, facts in found for f in facts])
         if picked.missing or picked.undecided:
             return "supply"
-        used = {row.material_id for row in picked.facts.values()}
+        used = {(row.material_id, row.version_no) for row in picked.facts.values()}
         for candidate, _ in found:
             if candidate.material_id in used and candidate.basis == "public":
                 await self.library.add_holding(
@@ -727,19 +729,18 @@ def _choose(
     shown: list[Candidate], need: NeedSpec, preference: Preference | None
 ) -> tuple[list[Candidate] | None, str | None]:
     """挑：偏好优先，其次按优先策略分档；挑不出来（同档多于空位）就是有歧义。"""
-    if preference is not None:
-        preferred = [c for c in shown if c.material_id in preference.material_ids]
-        if preferred:
-            return preferred[: need.max_count], "preference"
+    preferred_ids = preference.material_ids if preference else ()
+    preferred = [c for c in shown if c.material_id in preferred_ids]
+    remaining = [c for c in shown if c.material_id not in preferred_ids]
     chosen: list[Candidate] = []
-    for tier in rank(shown, need.priority):
+    for tier in rank(preferred, need.priority) + rank(remaining, need.priority):
         room = need.max_count - len(chosen)
         if room <= 0:
             break
         if len(tier) > room:
             return None, "several_candidates"
         chosen.extend(tier)
-    return chosen, need.priority
+    return chosen, "preference" if preferred else need.priority
 
 
 def _settle_tentative(

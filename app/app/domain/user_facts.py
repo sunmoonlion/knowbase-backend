@@ -300,6 +300,14 @@ class MetricRow:
     inputs: tuple[FactRow, ...]
 
 
+def previous_year(day: date) -> date | None:
+    if day.year == 1:
+        return None
+    if day.month == 2 and day.day == 29:
+        return day.replace(year=day.year - 1, day=28)
+    return day.replace(year=day.year - 1)
+
+
 def compute_metric(metric, rows: list[FactRow]) -> list[MetricRow]:
     """按指标定义算：ratio 是分子之和 / 分母之和；growth 是本期 / 上年同期 − 1。
     缺项或分母为零的给 None，照实不补。"""
@@ -333,10 +341,7 @@ def compute_metric(metric, rows: list[FactRow]) -> list[MetricRow]:
                 if t[1:] in values
             )
         else:
-            try:
-                earlier = period_end.replace(year=period_end.year - 1)
-            except ValueError:  # 2 月 29 日
-                earlier = period_end.replace(year=period_end.year - 1, day=28)
+            earlier = previous_year(period_end)
             prior = groups.get((subject, earlier, duration, consolidation), {})
             now, before = (
                 signed(metric.numerator, values),

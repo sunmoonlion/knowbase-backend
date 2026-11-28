@@ -110,6 +110,7 @@ class FactRowRead(BaseModel):
     rendition_no: int
     page: int | None
     layer: Literal["standard", "raw"]
+    ref: str = ""
 
 
 class MetricRowRead(BaseModel):
@@ -128,6 +129,7 @@ class ChartItemRead(BaseModel):
     company_types: list[str]
     aliases: list[str]
     cas_element: str | None
+    cas_note: str | None = None
 
 
 class MetricDefinitionRead(BaseModel):
@@ -138,6 +140,7 @@ class MetricDefinitionRead(BaseModel):
 
 
 class ChartRead(BaseModel):
+    cas_taxonomy: str | None = None
     version: int
     company_types: list[str]
     items: list[ChartItemRead]

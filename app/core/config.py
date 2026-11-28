@@ -685,14 +685,20 @@ class Settings(BaseSettings):
         except json.JSONDecodeError as exc:
             raise ValueError("USER_TOKEN_APPS_JSON must be valid JSON") from exc
         if not isinstance(raw, dict) or any(
-            not isinstance(k, str) or not k.strip() or v not in USER_TOKEN_APPS
+            not isinstance(k, str)
+            or not k.strip()
+            or not isinstance(v, str)
+            or v not in USER_TOKEN_APPS
             for k, v in raw.items()
         ):
             raise ValueError(
                 "USER_TOKEN_APPS_JSON maps client ids to"
                 " knowbench/knowlab/knowmart/knowfeed"
             )
-        return {k.strip(): v for k, v in raw.items()}
+        apps = {k.strip(): v for k, v in raw.items()}
+        if len(apps) != len(raw):
+            raise ValueError("USER_TOKEN_APPS_JSON contains duplicate client ids")
+        return apps
 
     @property
     def public_access_qualified_subjects(self) -> frozenset[str]:

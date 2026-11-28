@@ -216,6 +216,10 @@ async def test_market_screening_ranking_and_metrics(world):
     by_subject = {m.subject: m.value for m in margins}
     assert by_subject["600519.SH"] == Decimal("0.8")
     assert by_subject["000568.SZ"] == Decimal("0.75")
+    leap = await world.runs.query_metric(
+        "revenue_growth", FactQuery(period_from=date(2024, 2, 29)), subject=ALICE
+    )
+    assert any(row.period_end == Y2025 and row.value is not None for row in leap)
     growth = await world.runs.query_metric(
         "revenue_growth",
         FactQuery(subjects=("000858.SZ",), period_from=Y2025),
