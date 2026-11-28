@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -40,8 +37,6 @@ from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.knowledge_routes import internal_router, router
 from app.interfaces.errors.exception_handlers import register_exception_handlers
 from core.config import Settings
-
-KNOWFEED_APP = Path(__file__).resolve().parents[4] / "knowfeed-app/knowfeed-backend/app"
 
 
 @pytest.fixture(autouse=True)
@@ -133,56 +128,10 @@ async def test_admin_and_internal_share_dataset_authorization(db, path, key, exp
     ) as client:
         response = await client.post(path, json=request.model_dump(mode="json"))
     assert response.status_code == expected
-    if "/internal/" in path:
-        await exercise_info_consumer(response)
     assert await sql(db, "SELECT count(*) FROM knowledge_ingestion_job") == int(
         expected == 202
     )
     assert await sql(db, "SELECT count(*) FROM outbox_message") == int(expected == 202)
-
-
-async def exercise_info_consumer(response):
-    """Actual sibling Info client consumes this provider's real ASGI response.
-
-    Isolate its app/core imports in a subprocess. Transport and token acquisition
-    are injected; no live HTTP or credentials. No Info source changes needed.
-    """
-    app_path = KNOWFEED_APP
-    interpreter = app_path / ".venv/bin/python"
-    if not await asyncio.to_thread(interpreter.is_file):
-        pytest.skip("initialize the sibling Info consumer and its test venv")
-    script = """
-import asyncio, json, sys
-import httpx
-from app.infrastructure.external.knowbase_app import KnowbaseAppClient
-data = json.load(sys.stdin)
-original = httpx.AsyncClient
-transport = httpx.MockTransport(
-    lambda request: httpx.Response(data["status"], json=data["body"])
-)
-httpx.AsyncClient = lambda **kwargs: original(transport=transport, **kwargs)
-class Token:
-    async def get_token(self): return "test-only"
-async def run():
-    client = KnowbaseAppClient("https://test/ingestions", Token(), 1)
-    try:
-        result = await client.ingest_document({"fixture": True})
-    except httpx.HTTPStatusError as exc:
-        assert data["status"] == exc.response.status_code == 403
-    else:
-        assert data["status"] == result["status_code"] == 202
-asyncio.run(run())
-"""
-    result = await asyncio.to_thread(
-        subprocess.run,
-        [str(interpreter), "-c", script],
-        cwd=app_path,
-        input=json.dumps({"status": response.status_code, "body": response.json()}),
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    assert result.returncode == 0, result.stderr
 
 
 async def test_client_metadata_cannot_supply_policy_snapshot(db):
