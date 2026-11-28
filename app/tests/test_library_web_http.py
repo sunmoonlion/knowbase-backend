@@ -610,6 +610,7 @@ async def test_knowlab_voids_a_freeze_and_raises_a_frozen_license_over_http(api)
 @pytest.mark.parametrize("append", [False, True])
 async def test_processing_consent_and_content_roll_back_together(api, append):
     from sqlalchemy import event
+
     from app.infrastructure.models.user_data import UserDataUse
 
     client, _, services = api

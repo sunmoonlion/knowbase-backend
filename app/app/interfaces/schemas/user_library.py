@@ -216,6 +216,7 @@ class PurchaseIn(BaseModel):
 
 
 class PurchaseRead(BaseModel):
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     material_id: str
     buyer: str
     version_no: int | None

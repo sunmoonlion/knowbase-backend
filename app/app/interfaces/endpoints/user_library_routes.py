@@ -1008,7 +1008,9 @@ async def purchase(
             resale_allowed=payload.resale_allowed,
         )
     )
+    version = await _call(lambda: service.purchased_version(holding))
     return PurchaseRead(
+        sha256=version.sha256,
         material_id=holding.material_id,
         buyer=holding.subject,
         version_no=holding.version_no,

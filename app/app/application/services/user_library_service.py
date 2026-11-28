@@ -1264,6 +1264,16 @@ class UserLibraryService:
             )
         )
 
+    async def purchased_version(self, holding: Holding) -> ContentVersion:
+        if holding.basis != "purchase" or holding.version_no is None:
+            raise conflict(
+                "purchase_conflict", "purchase has no pinned content version"
+            )
+        version = await self.repo.version(holding.material_id, holding.version_no)
+        if version is None:
+            raise conflict("purchase_conflict", "purchased version is unavailable")
+        return version
+
     # —— 管理端（0044 第四节）：用户资料用量、词表、禁用资料 ——
 
     async def usage_overview(self, limit: int = 100) -> list[dict[str, object]]:

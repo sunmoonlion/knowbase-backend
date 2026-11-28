@@ -375,6 +375,7 @@ async def test_purchase_and_expert_directory(api):
     bought = await client.post(f"{BASE}/purchases", json=deal)
     assert bought.status_code == 201, bought.text
     assert bought.json() == {
+        "sha256": hashlib.sha256(CSV).hexdigest(),
         "material_id": material_id,
         "buyer": "bob",
         "version_no": 1,
@@ -403,6 +404,15 @@ async def test_purchase_and_expert_directory(api):
     assert (await client.get(first_format.replace("/1/", "/2/"))).status_code == 404
 
     state["service"] = "knowmart"
+    replay = await client.post(f"{BASE}/purchases", json=deal)
+    assert replay.json() == bought.json()
+    fresh = await client.post(
+        f"{BASE}/purchases", json={**deal, "transaction_ref": "T-2"}
+    )
+    assert (fresh.json()["version_no"], fresh.json()["sha256"]) == (
+        2,
+        hashlib.sha256(CSV + b"2024,20\n").hexdigest(),
+    )
     wrong = await client.put(
         f"{BASE}/experts/e1", json={"owner": "bob", "name": "茅台分析"}
     )
