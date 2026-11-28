@@ -187,7 +187,8 @@ async def test_forward_repair_only_marks_missing_ready_content(at_0018):
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "UPDATE user_data_rendition SET status='ready' WHERE kind IN ('text','pages')"
+                "UPDATE user_data_rendition SET status='ready' "
+                "WHERE kind IN ('text','pages')"
             )
         )
         await conn.execute(

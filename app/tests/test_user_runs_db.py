@@ -1342,17 +1342,32 @@ async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes
         ALICE, ref="version-evidence", session_window=None
     ) == [(material.id, 2)]
 
-async def test_existing_run_loses_purchased_input_only_after_last_entitlement_is_revoked(world):
+
+async def test_run_loses_purchased_input_only_after_last_entitlement_is_revoked(
+    world,
+):
     material, version = await world.upload(ALICE)
     await world.lib.set_license(ALICE, material.id, "sale", attest=True)
-    for ref in ("trade-a","trade-b"):
-        await world.lib.purchase(ALICE,material.id,BOB,ref)
-    await world.lib.show(BOB,material.id,"app:knowbench")
-    grant=await world.runs.grant_by_user(BOB,"knowbench","delegation","task-purchase",[item(version,"display","app:knowbench")])
-    await world.lib.revoke_purchase(ALICE,material.id,BOB,"trade-b")
-    assert (await world.runs.read("knowbench","runner",grant.id,material.id,None,"content")).content==CSV
-    await world.lib.revoke_purchase(ALICE,material.id,BOB,"trade-a")
-    stored=await world.runs.runs.get_grant(grant.id)
-    assert stored.revoke_reason=="violation_taken_down"
+    for ref in ("trade-a", "trade-b"):
+        await world.lib.purchase(ALICE, material.id, BOB, ref)
+    await world.lib.show(BOB, material.id, "app:knowbench")
+    grant = await world.runs.grant_by_user(
+        BOB,
+        "knowbench",
+        "delegation",
+        "task-purchase",
+        [item(version, "display", "app:knowbench")],
+    )
+    await world.lib.revoke_purchase(ALICE, material.id, BOB, "trade-b")
+    assert (
+        await world.runs.read(
+            "knowbench", "runner", grant.id, material.id, None, "content"
+        )
+    ).content == CSV
+    await world.lib.revoke_purchase(ALICE, material.id, BOB, "trade-a")
+    stored = await world.runs.runs.get_grant(grant.id)
+    assert stored.revoke_reason == "violation_taken_down"
     with pytest.raises(UserDataError):
-        await world.runs.read("knowbench","runner",grant.id,material.id,None,"content")
+        await world.runs.read(
+            "knowbench", "runner", grant.id, material.id, None, "content"
+        )

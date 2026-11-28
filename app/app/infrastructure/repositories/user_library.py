@@ -1068,11 +1068,13 @@ class SqlUserLibraryRepository:
 
             await session.flush()
             for version in {h.version_no for h in matches if h.version_no is not None}:
-                if await retained_holding(session,buyer,key,version):
+                if await retained_holding(session, buyer, key, version):
                     continue
-                grants=select(UserDataRunGrantItem.grant_id).where(
-                    UserDataRunGrantItem.item_id==key, UserDataRunGrantItem.version_no==version,
-                    UserDataRunGrantItem.basis.in_(("display","platform")))
+                grants = select(UserDataRunGrantItem.grant_id).where(
+                    UserDataRunGrantItem.item_id == key,
+                    UserDataRunGrantItem.version_no == version,
+                    UserDataRunGrantItem.basis.in_(("display", "platform")),
+                )
                 await session.execute(update(UserDataRunGrant).where(
                     UserDataRunGrant.beneficiary==buyer,UserDataRunGrant.revoked_at.is_(None),
                     UserDataRunGrant.id.in_(grants)).values(revoked_at=at,revoke_reason="violation_taken_down"))
