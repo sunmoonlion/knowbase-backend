@@ -6,13 +6,18 @@ from typing import Annotated
 from fastapi import Cookie, Depends, Header, Request
 from starlette.concurrency import run_in_threadpool
 
-from app.application.audit_context import set_actor
+from app.application.audit_context import get_context, set_actor
 from app.application.errors.exceptions import ForbiddenError, UnauthorizedError
 from app.application.services.auth_service import AuthService
 from app.bootstrap.auth import build_auth_service
 from app.domain.security import BrowserSession, Principal
 from app.infrastructure.security import ServiceIdentityVerifier
-from app.infrastructure.security.staff import authorize_action, live_staff
+from app.infrastructure.security.staff import (
+    authorize_action,
+    live_staff,
+    selected_staff,
+)
+from app.infrastructure.storage.staff_session import store_selection
 from core.config import get_settings
 
 _settings = get_settings()
@@ -40,6 +45,7 @@ async def _session(
         csrf_token=csrf_token,
     )
     set_actor(str(session.principal.actor_id))
+    request.state.audit_context = get_context()
     return session
 
 
@@ -56,13 +62,20 @@ async def get_admin_browser_session(
         session_id=session_id,
         csrf_token=csrf_token,
     )
-    if getattr(request.scope.get("endpoint"), "__name__", "") == "logout":
+    if request.url.path == "/api/auth/admin/logout" and request.method == "POST":
         return session
-    if _settings.casdoor_organization == "built-in":
-        if session.staff_org not in (None, "built-in"):
-            raise ForbiddenError("Staff organization changed")
-        return session
-    return await live_staff(session, _settings)
+    roles = await live_staff(
+        session, _settings, authority=admin_auth_service, session_id=session_id
+    )
+    request.state.staff_roles = roles
+    current = selected_staff(session, roles)
+    if session.selected_job and not current.principal.roles:
+        # Once observed, revocation must survive reassignment to the same role.
+        cleared = await store_selection(session_id, session, None)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            raise ForbiddenError(code="assignment_revoked")
+        current = selected_staff(cleared, roles)
+    return current
 
 
 async def get_web_browser_session(
@@ -92,45 +105,16 @@ async def get_web_current_user(
     return session.principal
 
 
-# 部署只给角色、不发权限（账 134），所以管理角色换算成权限（待办 98，
-# 所有者 2026-10-18 采纳审读第 4 条）：admin 什么都能做；白名单里别的角色
-# （operator）只拿到管理端的基本权限（看、发起测试、答跑法问题）。交付、退回
-# 这类接口在基本权限之外再要一项，只有 admin 有。
-FULL_ADMIN_ROLE = "admin"
-
-
-def granted_scopes(principal: Principal) -> frozenset[str] | None:
-    """这个人在管理端有哪些权限；None 是全部。"""
-    roles = set(principal.roles) & _admin_profile.role_allowlist
-    if FULL_ADMIN_ROLE in roles:
-        return None
-    base = frozenset(_admin_profile.required_scopes) if roles else frozenset()
-    return frozenset(principal.scopes) | base
-
-
-def require_admin_scopes(*required: str) -> Callable[..., Awaitable[Principal]]:
-    required_set = frozenset(required)
-
-    async def dependency(
-        session: Annotated[BrowserSession, Depends(get_admin_browser_session)],
-        request: Request,
-    ) -> Principal:
-        principal = session.principal
-        if _settings.casdoor_organization != "built-in":
-            await run_in_threadpool(authorize_action, request, principal)
-            return principal
-        granted = granted_scopes(principal)
-        if granted is not None and not required_set <= granted:
-            raise ForbiddenError("Required scope missing")
-        return principal
-
-    return dependency
-
-
-require_knowbase_admin = require_admin_scopes(*_admin_profile.required_scopes)
+async def require_knowbase_admin(
+    session: Annotated[BrowserSession, Depends(get_admin_browser_session)],
+    request: Request,
+) -> Principal:
+    await run_in_threadpool(authorize_action, request, session.principal)
+    return session.principal
 
 
 async def get_internal_service_principal(
+    request: Request,
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> Principal:
     scheme, _, encoded = (authorization or "").partition(" ")
@@ -142,6 +126,7 @@ async def get_internal_service_principal(
         encoded, required_scopes=frozenset()
     )
     set_actor(principal.subject)
+    request.state.audit_context = get_context()
     return principal
 
 
@@ -149,6 +134,7 @@ def require_internal_scopes(*required: str) -> Callable[..., Awaitable[Principal
     required_set = frozenset(required)
 
     async def dependency(
+        request: Request,
         authorization: str | None = Header(default=None, alias="Authorization"),
     ) -> Principal:
         scheme, _, encoded = (authorization or "").partition(" ")
@@ -161,6 +147,7 @@ def require_internal_scopes(*required: str) -> Callable[..., Awaitable[Principal
             encoded, required_scopes=required_set
         )
         set_actor(principal.subject)
+        request.state.audit_context = get_context()
         return principal
 
     return dependency

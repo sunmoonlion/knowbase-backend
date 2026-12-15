@@ -75,9 +75,6 @@ def api(db):
     overrides[user_data_admin_routes.require_knowbase_admin] = lambda: SimpleNamespace(
         subject=state["admin"]
     )
-    overrides[user_data_admin_routes.require_dispose] = lambda: SimpleNamespace(
-        subject=state["admin"]
-    )
     overrides[user_library_routes.internal_host_only] = lambda: None
     overrides[user_library_routes.get_user_library_service] = lambda: service
     overrides[user_run_routes.get_user_run_service] = lambda: runs

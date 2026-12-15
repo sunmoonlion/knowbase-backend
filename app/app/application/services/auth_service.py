@@ -167,7 +167,7 @@ class AuthService:
             raise self._transaction_error()
 
         access_token: str | None = None
-        if self.surface == "web" and isinstance(self._oidc, TokenExchange):
+        if isinstance(self._oidc, TokenExchange):
             claims, access_token = await self._oidc.exchange_authorization_code_tokens(
                 code=code,
                 code_verifier=code_verifier,
@@ -366,6 +366,17 @@ class AuthService:
             key = f"{self._profile.session_key_prefix}{session_id}"
             await self._sessions.delete(key)
             await self._sessions.delete(key + ACCESS_TOKEN_SUFFIX)
+
+    async def staff_token(self, session_id: str | None) -> str:
+        """Used only after validating the admin session, for Casdoor self lookup."""
+        if self.surface != "admin" or not session_id:
+            raise UnauthorizedError()
+        token = await self._sessions.read(
+            f"{self._profile.session_key_prefix}{session_id}{ACCESS_TOKEN_SUFFIX}"
+        )
+        if not token:
+            raise UnauthorizedError("Sign in again to continue", code="reauth_required")
+        return token
 
     async def user_token(self, session_id: str | None, *, audience: str) -> str:
         """A token for `audience` on behalf of this session's user (SDD 0042).

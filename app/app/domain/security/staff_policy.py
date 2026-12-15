@@ -7,6 +7,7 @@ ROLES = {
     "knowbase.audit": "审计人员",
     "knowbase.support": "客服人员",
     "knowbase.manager": "业务管理员",
+    "knowbase.disposal": "数据处置人员",
     "knowbase.materials": "资料管理",
     "knowbase.quality": "资料质量审核"
 }
@@ -27,23 +28,19 @@ ACTIONS = {
         "knowbase.materials"
     ],
     "disable": [
-        "knowbase.materials"
+        "knowbase.disposal"
     ],
     "purge": [
-        "knowbase.materials"
+        "knowbase.disposal"
     ],
     "deletions": [
-        "knowbase.materials"
+        "knowbase.disposal"
     ],
     "list_ingestions": [
         "knowbase.materials",
         "knowbase.quality"
     ],
     "get_ingestion": [
-        "knowbase.materials",
-        "knowbase.quality"
-    ],
-    "materials": [
         "knowbase.materials",
         "knowbase.quality"
     ],
@@ -58,6 +55,11 @@ ACTIONS = {
     "usage": [
         "knowbase.materials",
         "knowbase.quality"
+    ],
+    "materials": [
+        "knowbase.materials",
+        "knowbase.quality",
+        "knowbase.disposal"
     ],
     "update_ingestion_status": [
         "knowbase.quality"
@@ -126,7 +128,8 @@ PAGES = {
     ],
     "user-data-materials": [
         "knowbase.materials",
-        "knowbase.quality"
+        "knowbase.quality",
+        "knowbase.disposal"
     ]
 }
-VERSION = "a34f320d295311e732d5fa59f13dab6554ffb8165d9de135384eea2ed5751798"
+VERSION = "3b86a2f4e08624ec6a7d4792e40d271f54f1172547afa90d7b51f2781462a437"

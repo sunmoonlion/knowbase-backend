@@ -1,10 +1,4 @@
-"""管理端看用户资料（SDD 0044 第四节）：用户资料的用量、词表、被禁用资料的处理。
-
-通常的管理职能（所有者 10-26）。身份是管理端的会话；看用 knowbase 管理的基本
-权限（admin、operator 都有）。禁用、依法清除动的是用户的资料，再要一项
-`knowbase:user-data:dispose`（只有 admin 有，和别的应用「交付、退回」一样），
-并写明原因、留删除事件（0043 第 2.8 节）。
-"""
+"""资料查询与处置分岗核验。禁用、清除还须记录原因与删除事件。"""
 
 from __future__ import annotations
 
@@ -24,22 +18,14 @@ from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import get_user_library_service
 from app.interfaces.endpoints.user_run_routes import get_user_run_service
 from app.interfaces.http.middleware.auth import (
-    require_admin_scopes,
     require_knowbase_admin,
 )
 from app.interfaces.schemas.user_library import VocabularyRead
-from core.config import get_settings
-
-DISPOSE_SCOPE = f"{get_settings().app_slug}:user-data:dispose"
 
 router = APIRouter(prefix="/admin/v1/user-data", tags=["管理-用户资料"])
 
-require_dispose = require_admin_scopes(
-    f"{get_settings().app_slug}:admin", DISPOSE_SCOPE
-)
-
 Viewer = Annotated[Principal, Depends(require_knowbase_admin)]
-Disposer = Annotated[Principal, Depends(require_dispose)]
+Disposer = Annotated[Principal, Depends(require_knowbase_admin)]
 Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
 Runs = Annotated[UserRunService, Depends(get_user_run_service)]
 
