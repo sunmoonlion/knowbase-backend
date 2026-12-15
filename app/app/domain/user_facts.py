@@ -354,7 +354,7 @@ def compute_metric(
     periods = set()
     required = {term[1:] for term in metric.numerator + metric.denominator}
     for row in rows:
-        if row.code not in required or row.period_end is None:
+        if row.code is None or row.code not in required or row.period_end is None:
             continue
         key = (row.subject, row.period_end, row.duration, row.consolidation)
         if row.code in metric.period_end_codes:

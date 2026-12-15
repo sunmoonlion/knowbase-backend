@@ -17,6 +17,15 @@ OPS = f"{APP}.operations"
 OTHER = f"{APP}.audit"
 
 
+@pytest.fixture(autouse=True)
+def isolate_case_storage(monkeypatch):
+    # These HTTP tests use synthetic sessions without a database identity.
+    # The case repository and real revocation are tested against PostgreSQL.
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(auth_middleware, "release_revoked", AsyncMock())
+
+
 class FakeAuthService:
     def __init__(
         self, sessions: dict[str, BrowserSession], logout_url: str | None = None

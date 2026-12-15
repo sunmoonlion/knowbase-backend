@@ -1218,9 +1218,9 @@ class UserRunService:
                 r for r in results if r.value is not None and r.value <= query.value_max
             ]
         if query.order in ("value_asc", "value_desc"):
-            present = [r for r in results if r.value is not None]
-            present.sort(key=lambda r: r.value, reverse=query.order == "value_desc")
-            results = present + [r for r in results if r.value is None]
+            present = [(r.value, r) for r in results if r.value is not None]
+            present.sort(key=lambda pair: pair[0], reverse=query.order == "value_desc")
+            results = [r for _, r in present] + [r for r in results if r.value is None]
         return results[: query.limit]
 
     async def renditions(

@@ -112,6 +112,43 @@ async def admin_me(
     )
 
 
+@app.get("/api/auth/admin/data-desk/entry", response_model=None)
+async def desk_identity(request: Request):
+    if request.cookies.get(f"sunmoonai_{APP}_admin_sid") not in {
+        "no-job-session",
+        "e2e-session",
+    }:
+        return _error(401, "auth_required")
+    user = _principal("admin")
+    assert user.actor_id is not None
+    return {"actor": str(user.actor_id), "name": user.display_name, "csrf": _csrf}
+
+
+@app.post("/api/auth/admin/data-desk/{domain}", response_model=None)
+async def desk_context(domain: str, request: Request):
+    sid = request.cookies.get(f"sunmoonai_{APP}_admin_sid")
+    if sid not in {"no-job-session", "e2e-session"}:
+        return _error(401, "auth_required")
+    if not _csrf_allowed(request, request.headers.get("X-CSRF-Token")):
+        return _error(403, "invalid_csrf")
+    if domain != "governance" or await request.json() != {"action": "context"}:
+        return _error(503, "unavailable")
+    job = f"{APP}.operations" if sid == "e2e-session" else None
+    from app.application.dto.data_desk import DeskResult
+
+    user = _principal("admin")
+    assert user.actor_id is not None
+    return DeskResult(
+        app="knowbase",
+        policy=VERSION,
+        assigned=(job,) if job else (),
+        current=job,
+        nonce=_csrf,
+        operator=user.actor_id,
+        at=datetime.now(UTC),
+    )
+
+
 @app.get("/api/auth/admin/staff", response_model=None)
 async def admin_staff(request: Request):
     sid = request.cookies.get(f"sunmoonai_{APP}_admin_sid")

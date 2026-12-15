@@ -395,6 +395,17 @@ class AuthService:
             raise UnauthorizedError("Sign in again to continue", code="reauth_required")
         return token
 
+    async def supply_desk_token(self, session_id: str) -> str:
+        """Exchange the current staff token for the registered supply desk."""
+        audience = self._settings.supply_desk_audience.strip()
+        if self.surface != "admin" or not await self.get_browser_session(session_id):
+            raise UnauthorizedError()
+        if not audience or not isinstance(self._oidc, TokenExchange):
+            raise ServiceUnavailableError(code="supply_desk_unavailable")
+        return await self._oidc.exchange_token(
+            subject_token=await self.staff_token(session_id), audience=audience
+        )
+
     async def user_token(self, session_id: str | None, *, audience: str) -> str:
         """A token for `audience` on behalf of this session's user (SDD 0042).
 

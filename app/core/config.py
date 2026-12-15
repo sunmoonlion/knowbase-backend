@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     service_name: str = "knowbase-backend"
     deployment_id: str = "local"
+    supply_desk_url: str = ""
+    supply_desk_audience: str = ""
     app_slug: str = "knowbase"
     knowservice_internal_url: str = ""
     knowservice_user_audience: str = ""

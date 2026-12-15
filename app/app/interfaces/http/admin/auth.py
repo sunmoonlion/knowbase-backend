@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Annotated
 
@@ -9,6 +10,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from app.application.errors.exceptions import AppException
 from app.bootstrap.auth import build_auth_service
 from app.domain.security import BrowserSession
+from app.infrastructure.external.supply_desk import supply_request
 from app.interfaces.http.auth_common import (
     frontend_redirect,
     set_browser_cookie,
@@ -88,6 +90,13 @@ async def logout(
     _: Annotated[BrowserSession, Depends(get_admin_browser_session)],
     session_id: str | None = Cookie(default=None, alias=profile.session_cookie_name),
 ) -> Response:
+    if session_id and settings.supply_desk_url and settings.supply_desk_audience:
+        try:
+            async with asyncio.timeout(4):
+                token = await auth_service.supply_desk_token(session_id)
+                await supply_request(None, _.principal, session_id, token)
+        except (AppException, TimeoutError):
+            logger.warning("supply_logout_unavailable")
     logout_url = await auth_service.end_session(session_id)
     response: Response = (
         JSONResponse({"logout_url": logout_url})
