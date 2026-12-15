@@ -32,6 +32,7 @@ from app.interfaces.http.middleware.auth import require_knowbase_admin
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
+from app.interfaces.http.web.platform_preferences import router as preferences_router
 from core.config import get_settings
 
 router = APIRouter()
@@ -58,3 +59,4 @@ router.include_router(user_data_admin_router)
 router.include_router(public_materials_admin_router)
 data_functions = build_data_functions(get_settings())
 router.include_router(build_function_router(get_settings(), data_functions))
+router.include_router(preferences_router)
