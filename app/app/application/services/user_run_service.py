@@ -901,12 +901,31 @@ class UserRunService:
             raise not_found("input_set")
         return grant, input_set
 
-    async def reads(self, subject: str, material_id: str) -> list[dict[str, object]]:
-        """谁读过：这份资料的读数留痕；只给所有者看。"""
-        material = await self.library.get_material(material_id)
-        if material is None or material.owner != subject or material.purged_at:
-            raise not_found()
-        return await self.runs.reads_of(material.id)
+    async def reads(
+        self,
+        subject: str,
+        material_id: str | None,
+        *,
+        as_owner: bool,
+        before: str | None = None,
+        limit: int = 40,
+    ) -> dict[str, object]:
+        """Owner audit and the user's own receipts have separate visibility rules."""
+        if as_owner:
+            if not material_id:
+                raise not_found()
+            material = await self.library.get_material(material_id)
+            if material is None or material.owner != subject or material.purged_at:
+                raise not_found()
+        if not 1 <= limit <= 100:
+            raise refused("page_size_invalid", "request 1 to 100 receipts")
+        rows = await self.runs.reads_of(
+            subject, material_id, as_owner=as_owner, before=before, limit=limit + 1
+        )
+        return {
+            "items": rows[:limit],
+            "next_before": rows[limit - 1]["receipt_id"] if len(rows) > limit else None,
+        }
 
     async def impact(self, subject: str, material_id: str) -> dict[str, object]:
         """删、改低许可之前列出受影响的（0044 第 2.2 节、0043 第 2.8 节）。

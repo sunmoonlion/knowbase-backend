@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import cast
 
-from sqlalchemy import and_, delete, exists, func, or_, select, text, update
+from sqlalchemy import and_, delete, exists, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
@@ -1077,28 +1077,101 @@ class SqlUserRunRepository:
             )
             await session.commit()
 
-    async def reads_of(self, material_id: str) -> list[dict[str, object]]:
-        """这份资料的读数留痕（谁、凭哪条授权、哪一版的摘要、什么时候），新的在前。"""
+    async def reads_of(
+        self,
+        subject: str,
+        material_id: str | None,
+        *,
+        as_owner: bool,
+        before: str | None,
+        limit: int,
+    ) -> list[dict[str, object]]:
+        # The cursor must belong to this same viewer and material filter.
+        event, grant, access, path = (
+            UserDataRead,
+            UserDataRunGrant,
+            UserDataMethodAccess,
+            UserDataMethodRead,
+        )
+        # Direct downloads identify the reader. Delegated access identifies its
+        # beneficiary, and must never treat an executor name as a customer.
+        mine = or_(
+            event.beneficiary == subject,
+            and_(
+                event.grant_id.is_(None),
+                event.reader == subject,
+                event.operation.in_(("owner-download", "format")),
+            ),
+        )
+        filters = [event.owner_subject == subject if as_owner else mine]
+        if material_id:
+            filters.append(event.item_id == uuid.UUID(material_id))
         async with self._sessions()() as session:
+            if before:
+                cursor = await session.scalar(
+                    select(event).where(*filters, event.id == uuid.UUID(before))
+                )
+                if cursor is None:
+                    raise not_found("receipt")
+                filters.append(tuple_(event.at, event.id) < (cursor.at, cursor.id))
             rows = await session.execute(
-                select(UserDataRead)
-                .where(UserDataRead.item_id == uuid.UUID(material_id))
-                .order_by(UserDataRead.at.desc())
-                .limit(500)
+                select(event, grant, path.binding, mine.is_(True))
+                .outerjoin(grant, event.grant_id == grant.id)
+                .outerjoin(access, access.operation_id == event.id)
+                .outerjoin(
+                    path,
+                    and_(
+                        path.beneficiary == access.beneficiary,
+                        path.call_id == access.call_id,
+                        path.grant_id == event.grant_id,
+                    ),
+                )
+                .where(*filters)
+                .order_by(event.at.desc(), event.id.desc())
+                .limit(limit)
             )
-            return [
-                {
-                    "at": r.at,
-                    "reader": r.reader,
-                    "operation": r.operation,
-                    "app": r.app,
-                    "grant_id": str(r.grant_id) if r.grant_id else None,
-                    "sha256": r.sha256,
-                    "beneficiary": r.beneficiary,
-                    "reader_role": r.reader_role,
-                }
-                for r in rows.scalars()
-            ]
+            out = []
+            for row, source, binding, own in rows:
+                # An owner can see use of their version without learning another
+                # customer's identity, request, purpose, or grant identifiers.
+                if not own or (source and source.beneficiary != subject):
+                    source = None
+                method = (
+                    MethodRead.model_validate(binding) if source and binding else None
+                )
+                out.append(
+                    {
+                        "receipt_id": str(row.id),
+                        "at": row.at,
+                        "material_id": str(row.item_id),
+                        "function_call_id": (
+                            str(row.id)
+                            if method
+                            else row.reader.removeprefix("function:")
+                            if own and row.reader.startswith("function:")
+                            else None
+                        ),
+                        "version_no": row.version_no,
+                        "operation": row.operation,
+                        "app": row.app,
+                        "sha256": row.sha256,
+                        "reader_role": row.reader_role,
+                        "mine": own,
+                        "grant_id": str(row.grant_id) if source else None,
+                        "revision": source.revision if source else None,
+                        "reference": str(method.task_id)
+                        if method
+                        else source.ref
+                        if source
+                        else None,
+                        "purpose": method.purpose if method else None,
+                        "method_call_id": str(method.path[-1].call_id)
+                        if method
+                        else None,
+                        "process": source.process if source else None,
+                    }
+                )
+            return out
 
     # —— 会话 ——
 

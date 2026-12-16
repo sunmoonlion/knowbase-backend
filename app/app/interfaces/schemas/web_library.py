@@ -79,3 +79,27 @@ class PlatformConsentRead(BaseModel):
     until: datetime | None
     operator_reads: int
     items: list[PlatformItemRead]
+
+
+class ReadReceipt(BaseModel):
+    receipt_id: str
+    at: datetime
+    material_id: str
+    version_no: int | None
+    operation: str
+    app: str | None
+    sha256: str
+    reader_role: str | None
+    mine: bool
+    grant_id: str | None
+    revision: int | None
+    reference: str | None
+    purpose: str | None
+    method_call_id: str | None
+    function_call_id: str | None
+    process: str | None
+
+
+class ReadPage(BaseModel):
+    items: list[ReadReceipt]
+    next_before: str | None

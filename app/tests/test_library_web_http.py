@@ -233,7 +233,11 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     assert added.json()["version"]["version_no"] == 2
     got = await client.get(f"{WEB}/materials/{material_id}/versions/1/content")
     assert got.content == CSV and got.headers["Content-Disposition"] == "attachment"
-    reads = (await client.get(f"{WEB}/materials/{material_id}/reads")).json()
+    history = (await client.get(f"{WEB}/materials/{material_id}/reads")).json()
+    assert history["next_before"] is None
+    reads = history["items"]
+    assert reads[0]["version_no"] == 1 and reads[0]["mine"]
+    assert (await client.get(f"{WEB}/my-reads")).json() == history
     assert [(r["operation"], r["app"]) for r in reads] == [
         ("owner-download", "knowbase")
     ]
@@ -638,3 +642,59 @@ async def test_processing_consent_and_content_roll_back_together(api, append):
     if append:
         assert len((await client.get(path)).json()) == 2
     assert len(await services.library.shelf("alice")) == 1
+
+
+async def test_audit_pages_bind_equal_times_to_item_and_viewer(api, db):
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    from app.infrastructure.models.user_data import UserDataRead
+
+    client, state, _ = api
+    material = (await _upload(client))["material"]["material_id"]
+    at = datetime(2026, 12, 15, 10, tzinfo=UTC)
+    async with db() as session, session.begin():
+        session.add_all(
+            [
+                UserDataRead(
+                    id=UUID(int=i),
+                    at=at,
+                    item_id=UUID(material),
+                    owner_subject="alice",
+                    app="knowbench",
+                    version_no=i % 2 + 1,
+                    sha256="1" * 64,
+                    reader="private-actor",
+                    beneficiary="bob" if i % 2 else "carol",
+                    operation="content",
+                    reader_role="app",
+                )
+                for i in range(1, 508)
+            ]
+        )
+    url = f"{WEB}/materials/{material}/reads"
+    receipts = []
+    params = {"limit": 100}
+    while True:
+        response = await client.get(url, params=params)
+        assert response.status_code == 200, response.text[:120]
+        page = response.json()
+        assert "private-actor" not in response.text and "bob" not in response.text
+        receipts.extend(r["receipt_id"] for r in page["items"])
+        if page["next_before"] is None:
+            break
+        assert page["next_before"] == receipts[-1] and len(receipts) < 508
+        params["before"] = page["next_before"]
+    assert receipts == [str(UUID(int=i)) for i in range(507, 0, -1)]
+    assert (await client.get(f"{WEB}/my-reads")).json()["items"] == []
+    state["user"] = "bob"
+    assert (await client.get(url)).status_code == 404
+    mine = (
+        await client.get(f"{WEB}/my-reads", params={"material_id": material})
+    ).json()
+    assert len(mine["items"]) == 40 and all(
+        item["mine"] and item["version_no"] == 2 for item in mine["items"]
+    )
+    assert (
+        await client.get(f"{WEB}/my-reads", params={"before": receipts[1]})
+    ).status_code == 404

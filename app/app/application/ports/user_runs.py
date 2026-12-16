@@ -164,7 +164,15 @@ class UserRunRepository(Protocol):
         reader_role: str,
     ) -> None: ...
 
-    async def reads_of(self, material_id: str) -> list[dict[str, object]]: ...
+    async def reads_of(
+        self,
+        subject: str,
+        material_id: str | None,
+        *,
+        as_owner: bool,
+        before: str | None,
+        limit: int,
+    ) -> list[dict[str, object]]: ...
 
     async def add_session(self, session: Session) -> Session: ...
 

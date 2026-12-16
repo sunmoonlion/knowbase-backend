@@ -91,7 +91,6 @@ MODELS: tuple[type[BaseModel], ...] = (
     runs.PlatformEndIn,
     runs.PlatformProcessRead,
     runs.ConvertIn,
-    runs.ReadEventRead,
     runs.RenditionRead,
     runs.GrantedFormatRead,
     runs.OutputWritten,

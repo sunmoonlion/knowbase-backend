@@ -149,17 +149,6 @@ class ConvertIn(BaseModel):
     attest: bool = False
 
 
-class ReadEventRead(BaseModel):
-    at: datetime
-    reader: str
-    operation: str
-    app: str | None
-    grant_id: str | None
-    sha256: str
-    beneficiary: str | None
-    reader_role: str | None
-
-
 class RenditionRead(BaseModel):
     kind: str
     rendition_no: int

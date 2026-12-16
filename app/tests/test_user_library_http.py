@@ -63,8 +63,7 @@ async def test_format_requires_display_holding_and_exact_version_and_logs(api):
     state["owner"] = Owner("alice", "knowbench")
     assert (await client.get(path)).status_code == 404
     state["owner"] = Owner("alice", "knowlab")
-    reads = (await client.get(f"{BASE}/materials/{mid}/reads")).json()
-    assert any(r["operation"] == "format" and r["app"] == "knowlab" for r in reads)
+    assert (await client.get(f"{BASE}/materials/{mid}/reads")).status_code == 404
     await client.delete(f"{BASE}/materials/{mid}/uses", params={"use": "app:knowlab"})
     assert (await client.get(path)).status_code == 404
 
@@ -586,9 +585,6 @@ async def test_run_grants_reads_outputs_and_processing(api):
         f"{BASE}/run-grants/{grant_id}/materials/{material_id}/content"
     )
     assert (gone.status_code, gone.json()["code"]) == (403, "grant_inactive")
-    reads = (await client.get(f"{BASE}/materials/{material_id}/reads")).json()
-    assert [(r["operation"], r["beneficiary"]) for r in reads] == [("content", "alice")]
-
     written = await client.post(
         f"{BASE}/outputs",
         params={
@@ -1000,9 +996,6 @@ async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
     assert [(r["value"], r["rendition_no"]) for r in run.json()] == [
         ("15000000.000000", 1)
     ]
-    # 读数留痕只给所有者看；公开原件不归任何用户
-    reads = await client.get(f"{BASE}/materials/{made['material_id']}/reads")
-    assert (reads.status_code, reads.json()["code"]) == (404, "item_not_found")
 
 
 async def test_supplier_query_survives_create_read_and_refresh(api):

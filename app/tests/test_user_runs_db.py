@@ -160,9 +160,9 @@ async def test_delegation_needs_display_and_append_is_a_new_grant(world):
         409,
         "sha256_mismatch",
     )
-    reads = await world.runs.reads(ALICE, material.id)
-    assert [(r["operation"], r["beneficiary"], r["reader_role"]) for r in reads] == [
-        ("content", ALICE, "app")
+    reads = (await world.runs.reads(ALICE, material.id, as_owner=True))["items"]
+    assert [(r["operation"], r["mine"], r["reader_role"]) for r in reads] == [
+        ("content", True, "app")
     ]
 
 
@@ -273,8 +273,21 @@ async def test_frozen_binding_reads_the_authors_version_for_the_beneficiary(worl
     assert (grant.beneficiary, grant.items[0].content_owner) == (BOB, ALICE)
     got = await world.runs.read("knowbench", "r", grant.id, material.id, 1, "content")
     assert got.content == CSV
-    reads = await world.runs.reads(ALICE, material.id)
-    assert reads[0]["beneficiary"] == BOB
+    reads = (await world.runs.reads(ALICE, material.id, as_owner=True))["items"]
+    assert (
+        not reads[0]["mine"]
+        and reads[0]["reference"] is None
+        and reads[0]["grant_id"] is None
+    )
+    assert not {"reader", "beneficiary"}.intersection(reads[0])
+    await world.runs.revoke_by_user(BOB, grant.id)
+    mine = (await world.runs.reads(BOB, material.id, as_owner=False))["items"]
+    assert len(mine) == 1 and mine[0]["receipt_id"] == reads[0]["receipt_id"]
+    assert mine[0]["reference"] == "task-9" and mine[0]["revision"] == grant.revision
+    assert mine[0]["version_no"] == 1
+    await refused(
+        world.runs.reads(BOB, material.id, as_owner=True), 404, "item_not_found"
+    )
     v2 = await world.lib.versions(ALICE, material.id)
     await refused(
         world.runs.grant_by_user(
@@ -487,7 +500,7 @@ async def test_platform_grants_follow_the_consent_and_die_with_it(world):
         403,
         "grant_inactive",
     )
-    reads = await world.runs.reads(ALICE, material.id)
+    reads = (await world.runs.reads(ALICE, material.id, as_owner=True))["items"]
     assert reads[0]["reader_role"] == "operator"
 
 
@@ -542,7 +555,7 @@ async def test_processing_reads_one_version_and_writes_renditions(world):
     assert kinds == [("table", "failed"), ("text", "ready")]
     # 读法内容在库里，不往对象存储写（0043 第五节）
     assert world.objects.data == stored
-    reads = await world.runs.reads(ALICE, material.id)
+    reads = (await world.runs.reads(ALICE, material.id, as_owner=True))["items"]
     assert reads[0]["operation"] == "process"
 
     # 钉住读法：读的就是那一个读法版本

@@ -87,8 +87,8 @@ async def test_query_facts_ticket_and_live_grant(db):
             reply.json()["output"]["facts"][0]["source"]["material_id"] == material.id
         )
         assert reply.json()["output"]["facts"][0]["value"] == "15000000.000000"
-        reads = await world.runs.reads(PUBLIC_OWNER, material.id)
-        assert any(r["reader"] == "function:" + request["call_id"] for r in reads)
+        reads = (await world.runs.reads("alice", material.id, as_owner=False))["items"]
+        assert any(r["function_call_id"] == request["call_id"] for r in reads)
         market = request | {"arguments": {"scope": "market", "codes": ["IS.REVENUE"]}}
         assert (await send(market)).json()["output"]["facts"]
         assert (await send(market, sub="bob")).status_code == 403

@@ -14,6 +14,7 @@ import asyncio
 import json
 from datetime import date
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
@@ -53,10 +54,11 @@ from app.interfaces.schemas.user_library import (
     VersionRead,
     VocabularyRead,
 )
-from app.interfaces.schemas.user_runs import ConvertIn, ReadEventRead, RenditionRead
+from app.interfaces.schemas.user_runs import ConvertIn, RenditionRead
 from app.interfaces.schemas.web_library import (
     ImpactRead,
     PlatformConsentRead,
+    ReadPage,
     RecognitionRead,
     RecognizedDescription,
     UsageRead,
@@ -299,24 +301,44 @@ async def history(material_id: str, user: WebUser, service: Library):
     ]
 
 
-@router.get("/materials/{material_id}/reads", response_model=list[ReadEventRead])
-async def reads(material_id: str, user: WebUser, runs: Runs):
-    """谁读过：只给所有者看。
+@router.get("/materials/{material_id}/reads", response_model=ReadPage)
+async def reads(
+    material_id: UUID,
+    user: WebUser,
+    runs: Runs,
+    before: UUID | None = None,
+    limit: int = Query(40, ge=1, le=100),
+):
+    """Material detail, for the owner only."""
+    return await _call(
+        lambda: runs.reads(
+            user.subject,
+            str(material_id),
+            as_owner=True,
+            before=str(before) if before else None,
+            limit=limit,
+        )
+    )
 
-    平台运营、系统加工读的带 reader_role；脱敏不泄露买家具体编号。
-    """
-    raw_events = await _call(lambda: runs.reads(user.subject, material_id))
-    sanitized = []
-    for e in raw_events:
-        item = dict(e)
-        if item.get("beneficiary") and item.get("beneficiary") != user.subject:
-            item["beneficiary"] = None
-        if item.get("reader") and item.get("reader") != user.subject:
-            item["reader"] = (
-                item.get("reader_role") or item.get("app") or "authorized_reader"
-            )
-        sanitized.append(item)
-    return [ReadEventRead(**e) for e in sanitized]  # type: ignore[arg-type]
+
+@router.get("/my-reads", response_model=ReadPage)
+async def my_reads(
+    user: WebUser,
+    runs: Runs,
+    material_id: UUID | None = None,
+    before: UUID | None = None,
+    limit: int = Query(40, ge=1, le=100),
+):
+    """My history in the library and in the detail of an acquired material."""
+    return await _call(
+        lambda: runs.reads(
+            user.subject,
+            str(material_id) if material_id else None,
+            as_owner=False,
+            before=str(before) if before else None,
+            limit=limit,
+        )
+    )
 
 
 # —— 内容版本与读法 ——

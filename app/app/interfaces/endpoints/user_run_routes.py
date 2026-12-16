@@ -72,7 +72,6 @@ from app.interfaces.schemas.user_runs import (
     PlatformEndIn,
     PlatformProcessRead,
     ProcessingGrantIn,
-    ReadEventRead,
     RenditionRead,
     RunGrantIn,
     RunGrantRead,
@@ -286,17 +285,6 @@ async def convert(
     )
     entry = await _call(lambda: library.get(owner.subject, material.id))
     return _entry(entry, owner.subject)
-
-
-@router.get("/materials/{material_id}/reads", response_model=list[ReadEventRead])
-async def reads(
-    material_id: str,
-    owner: Owner = Depends(require_user_owner),
-    service: UserRunService = Depends(get_user_run_service),
-):
-    """谁读过：只给所有者看；平台运营、系统加工读的带 `reader_role`。"""
-    events = await _call(lambda: service.reads(owner.subject, material_id))
-    return [ReadEventRead(**e) for e in events]  # type: ignore[arg-type]
 
 
 @router.get(
