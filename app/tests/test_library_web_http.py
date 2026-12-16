@@ -7,6 +7,7 @@ web端凭本人会话、管理端凭管理会话，复用 `user-data/v2` 的同�
 from __future__ import annotations
 
 import json
+import uuid
 from types import SimpleNamespace
 
 import httpx
@@ -273,9 +274,42 @@ async def test_platform_consents_and_subscriptions_can_be_withdrawn_here(api):
     )
     assert consent["items"] == [{"material_id": material_id, "version_no": 1}]
     assert consent["operator_reads"] == 0 and consent["until"] is None
-    gone = await client.delete(f"{WEB}/platform-consents/knowlab/incubate/i-7")
-    assert gone.status_code == 204
+    path = f"{WEB}/platform-consents/knowlab/incubate/i-7"
+    assert (await client.delete(path)).status_code in (404, 405)
+    before = (await client.get(path + "/preview")).json()
+    assert before["items"] == consent["items"] and before["stop"] == []
+    action = {
+        "operation_id": str(uuid.uuid4()),
+        "preview_id": before["preview_id"],
+        "revision": before["revision"],
+    }
+    assert (
+        await client.post(
+            path + "/withdraw", json={**action, "revision": str(uuid.uuid4())}
+        )
+    ).status_code == 409
+    assert (
+        await client.post(path + "/withdraw", json={**action, "override": True})
+    ).status_code == 422
+    assert (await client.get(f"{WEB}/platform-consents")).json() == listed
+    state["user"] = "bob"
+    assert (await client.get(path + "/preview")).status_code == 404
+    assert (await client.post(path + "/withdraw", json=action)).status_code == 404
+    state["user"] = "alice"
+    gone = await client.post(path + "/withdraw", json=action)
+    assert gone.status_code == 200 and gone.json()["preview"] == before
     assert (await client.get(f"{WEB}/platform-consents")).json() == []
+    assert (await client.post(path + "/withdraw", json=action)).json() == gone.json()
+    assert (
+        await client.post(
+            path + "/withdraw", json={**action, "operation_id": str(uuid.uuid4())}
+        )
+    ).status_code == 409
+    lookup = f"{WEB}/platform-withdrawals?operation_id=" + action["operation_id"]
+    assert (await client.get(lookup)).json() == [gone.json()]
+    state["user"] = "bob"
+    assert (await client.get(lookup)).status_code == 404
+    state["user"] = "alice"
 
     scope = {
         "by": "url",
@@ -572,10 +606,33 @@ async def test_knowlab_reads_whether_the_review_consent_is_still_there(api):
     url = f"{INTERNAL}/service/platform-processes/review/d-7"
     got = await client.get(url, params={"subject": "alice"})
     assert got.json() == {"kind": "review", "ref": "d-7", "live": 1}
-    withdrawn = await client.delete(f"{WEB}/platform-consents/knowlab/review/d-7")
-    assert withdrawn.status_code == 204, withdrawn.text
-    got = await client.get(url, params={"subject": "alice"})
-    assert got.json()["live"] == 0
+    path = f"{WEB}/platform-consents/knowlab/review/d-7"
+    preview = (await client.get(path + "/preview")).json()
+    action = {
+        "operation_id": str(uuid.uuid4()),
+        "preview_id": preview["preview_id"],
+        "revision": preview["revision"],
+    }
+    withdrawn = await client.post(path + "/withdraw", json=action)
+    assert withdrawn.status_code == 200 and not withdrawn.json()["synced_at"]
+    pending = f"{WEB}/platform-withdrawals"
+    for _ in range(2):
+        assert (await client.get(url, params={"subject": "alice"})).json()["live"] == 0
+        assert (await client.get(pending)).json() == [withdrawn.json()]
+    for _ in range(2):
+        ack = await client.post(
+            url + "/end", json={"subject": "alice", "reason": "cancelled"}
+        )
+        assert ack.status_code == 204
+    assert (await client.get(pending)).json() == []
+    recovered = (
+        await client.get(pending, params={"operation_id": action["operation_id"]})
+    ).json()[0]
+    assert (
+        recovered["synced_at"]
+        and recovered["effective_at"] == withdrawn.json()["effective_at"]
+    )
+    assert (await client.post(path + "/withdraw", json=action)).json() == recovered
     state["service"] = "knowmart"
     denied = await client.get(url, params={"subject": "alice"})
     assert denied.status_code == 403

@@ -20,6 +20,7 @@ import hashlib
 import re
 import uuid
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Literal
@@ -35,6 +36,7 @@ from app.domain.method_reads import (
     MethodReadReceipt,
     MethodWithdrawal,
 )
+from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.public_access import PublicGate
 from app.domain.user_data import (
     FormatView,
@@ -650,27 +652,38 @@ class UserRunService:
         ids = await self.runs.grant_ids(executor_app=executor_app, ref=ref)
         return await self.runs.revoke(ids, now, "released")
 
-    async def withdraw_platform(
+    async def preview_platform(
         self, subject: str, app: str, kind: str, ref: str
-    ) -> int:
-        """本人撤回平台过程的依据：依据与凭它签的全部授权立即撤。"""
-        use = platform_use(app, kind, ref)
-        withdrawn = await self.library.withdraw_named(subject, use, self.now())
-        await self._revoke_platform(subject, use, "withdrawn")
-        return withdrawn
+    ) -> PlatformPreview:
+        return await self.runs.preview_platform(
+            subject, platform_use(app, kind, ref), self.now()
+        )
+
+    async def withdraw_platform(
+        self, subject: str, app: str, kind: str, ref: str, action: PlatformAction
+    ) -> PlatformReceipt:
+        return await self.runs.close_platform(
+            subject, platform_use(app, kind, ref), self.now(), "withdrawn", action
+        )
+
+    async def platform_receipts(
+        self, subject: str, operation_id: uuid.UUID | None = None
+    ) -> list[PlatformReceipt]:
+        receipts = await self.runs.platform_receipts(subject, operation_id)
+        if operation_id and not receipts:
+            raise not_found("decision")
+        return receipts
 
     async def end_platform(
         self, caller: str, subject: str, kind: str, ref: str, reason: str
-    ) -> int:
+    ) -> None:
         """knowlab 报过程结束、不受理：依据与授权立即撤。"""
         if caller != "knowlab":
             raise denied("service_scope_denied", "only knowlab ends platform processes")
         if reason not in ("finished", "rejected", "cancelled"):
             raise refused("reason_invalid", "reason is invalid")
         use = platform_use(caller, kind, ref)
-        withdrawn = await self.library.withdraw_named(subject, use, self.now())
-        await self._revoke_platform(subject, use, reason)
-        return withdrawn
+        await self.runs.close_platform(subject, use, self.now(), reason, None)
 
     async def void_frozen(
         self, caller: str, author: str, expert_id: str, version: str
@@ -719,7 +732,22 @@ class UserRunService:
         grant = await self.runs.get_grant(grant_id)
         if grant is None or grant.executor_app != executor_app or grant.method_only:
             raise not_found("grant")
-        return await self._read_granted(grant, reader, material_id, version_no, what)
+        async with self._platform_access(grant) as access_id:
+            return await self._read_granted(
+                grant, reader, material_id, version_no, what, access_id
+            )
+
+    @asynccontextmanager
+    async def _platform_access(self, grant: RunGrant):
+        if not grant.platform_use:
+            yield None
+            return
+        access_id = await self.runs.begin_platform_access(grant, self.now())
+        try:
+            yield access_id
+        except BaseException:
+            await self.runs.fail_platform_access(access_id, self.now())
+            raise
 
     async def _read_granted(
         self,
@@ -728,6 +756,7 @@ class UserRunService:
         material_id: str,
         version_no: int | None,
         what: str,
+        access_id: uuid.UUID | None = None,
     ) -> ReadResult:
         if not grant.active(self.now()):
             raise denied("grant_inactive", "the grant is revoked or expired")
@@ -766,20 +795,21 @@ class UserRunService:
                 media_type, content = "application/json", pages_bytes(pages)
             else:
                 raise refused("kind_invalid", "read a table reading as facts")
-            await self._log(grant, item, version, reader, operation)
+            await self._log(grant, item, version, reader, operation, access_id)
             return ReadResult(item, version, media_type, content, rendition=rendition)
         content = await self._fetch(version.object_key, version.sha256)
+        result = ReadResult(
+            item,
+            version,
+            version.media_type,
+            None if what == "format" else content,
+            format=format_view(version.media_type, content)
+            if what == "format"
+            else None,
+        )
         if not grant.method_only:
-            await self._log(grant, item, version, reader, operation)
-        if what == "format":
-            return ReadResult(
-                item,
-                version,
-                version.media_type,
-                None,
-                format=format_view(version.media_type, content),
-            )
-        return ReadResult(item, version, version.media_type, content)
+            await self._log(grant, item, version, reader, operation, access_id)
+        return result
 
     async def read_reading(
         self,
@@ -808,17 +838,20 @@ class UserRunService:
         item = grant.item(material_id, version_no)
         if item is None:
             raise not_found()
-        version, rendition = await self._reading_of(grant, item, kind)
-        if kind == "text":
-            text = await self.runs.reading_text(rendition.id)
-            if text is None:
-                raise not_found("rendition")
-            await self._log(grant, item, version, reader, "rendition")
-            return Reading(item, version, rendition, text=text)
-        pages = await self.runs.reading_pages(rendition.id, page_from, page_to)
-        total = await self.runs.page_count(rendition.id)
-        await self._log(grant, item, version, reader, "rendition")
-        return Reading(item, version, rendition, pages=tuple(pages), total_pages=total)
+        async with self._platform_access(grant) as access_id:
+            version, rendition = await self._reading_of(grant, item, kind)
+            if kind == "text":
+                text = await self.runs.reading_text(rendition.id)
+                if text is None:
+                    raise not_found("rendition")
+                await self._log(grant, item, version, reader, "rendition", access_id)
+                return Reading(item, version, rendition, text=text)
+            pages = await self.runs.reading_pages(rendition.id, page_from, page_to)
+            total = await self.runs.page_count(rendition.id)
+            await self._log(grant, item, version, reader, "rendition", access_id)
+            return Reading(
+                item, version, rendition, pages=tuple(pages), total_pages=total
+            )
 
     async def search_pages(
         self,
@@ -1858,12 +1891,6 @@ class UserRunService:
             raise not_found()
         return sorted(pins, key=lambda p: p.rendition_kind is not None)
 
-    async def _revoke_platform(self, subject: str, use: str, reason: str) -> None:
-        ids = await self.runs.grant_ids(
-            beneficiary=subject, platform_use=use, active_at=self.now()
-        )
-        await self.runs.revoke(ids, self.now(), reason)
-
     async def _fetch(self, key: str, sha256: str | None) -> bytes:
         content = await self.objects.get(key)
         if hashlib.sha256(content).hexdigest() != sha256:
@@ -1879,8 +1906,10 @@ class UserRunService:
         version: ContentVersion,
         reader: str,
         operation: str,
+        access_id: uuid.UUID | None = None,
     ) -> None:
         await self.runs.record_read(
+            access_id=access_id,
             owner=item.content_owner,
             material_id=item.material_id,
             version_no=version.version_no,

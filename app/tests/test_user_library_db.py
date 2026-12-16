@@ -19,6 +19,7 @@ from test_user_data import CSV, Clock, MemoryObjects
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
+from app.domain.platform_consent import PlatformAction
 from app.domain.user_data import UserDataError
 from app.domain.user_library import Description
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
@@ -469,7 +470,25 @@ async def test_platform_consent_is_per_process_and_pins_versions(db):
         prefix="user-data",
         clock=Clock(),
     )
-    assert await runner.withdraw_platform(ALICE, "knowlab", "rerun", "d-1") == 1
+    scope = (ALICE, "knowlab", "rerun", "d-1")
+    current = await runner.preview_platform(*scope)
+    action = PlatformAction(
+        operation_id=uuid.uuid4(),
+        revision=current.revision,
+        preview_id=current.preview_id,
+    )
+    assert (await runner.withdraw_platform(*scope, action)).preview == current
+    await refused(
+        runner.withdraw_platform(ALICE, "knowlab", "rerun", "d-10", action),
+        409,
+        "decision_conflict",
+    )
+    await refused(lib.consent_platform(*scope, [(mine.id, 1)]), 409, "process_closed")
+    await refused(
+        lib.consent_platform(ALICE, "knowlab", "rerun", "d-10", [(mine.id, 1)]),
+        409,
+        "scope_conflict",
+    )
     assert await lib.platform_consents(ALICE, "knowlab", "rerun", "d-1") == []
     assert len(await lib.platform_consents(ALICE, "knowlab", "rerun", "d-10")) == 1
     await refused(

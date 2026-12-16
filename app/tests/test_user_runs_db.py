@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -23,6 +24,7 @@ from test_user_data import CSV, Clock, MemoryObjects
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
+from app.domain.platform_consent import PlatformAction
 from app.domain.user_data import UserDataError
 from app.domain.user_library import Description
 from app.domain.user_readings import Page, TextReading, pages_digest, text_digest
@@ -494,14 +496,148 @@ async def test_platform_grants_follow_the_consent_and_die_with_it(world):
         "knowlab", "op-7", operator.id, material.id, 1, "content"
     )
     assert got.content == CSV
-    assert await world.runs.withdraw_platform(ALICE, "knowlab", "review", "d-1") == 1
+    scope = (ALICE, "knowlab", "review", "d-1")
+    current = await world.runs.preview_platform(*scope)
+    assert current.released == 1 and current.in_flight == 0
+    assert [str(g.grant_id) for g in current.stop] == [operator.id]
+    assert [str(g.grant_id) for g in current.independent] == [machine.id]
+    action = PlatformAction(
+        operation_id=uuid.uuid4(),
+        revision=current.revision,
+        preview_id=current.preview_id,
+    )
+    result = await world.runs.withdraw_platform(*scope, action)
+    assert result.preview == current and result.synced_at is None
+    assert await world.runs.withdraw_platform(*scope, action) == result
+    assert (
+        await world.runs.read(
+            "knowbench", "worker", machine.id, material.id, 1, "content"
+        )
+    ).content == CSV
     await refused(
         world.runs.read("knowlab", "op-7", operator.id, material.id, 1, "content"),
         403,
         "grant_inactive",
     )
     reads = (await world.runs.reads(ALICE, material.id, as_owner=True))["items"]
-    assert reads[0]["reader_role"] == "operator"
+    assert {r["reader_role"] for r in reads} == {"operator", "machine"}
+
+
+async def test_platform_scope_serializes_preview_failure_release_and_replay(
+    world, monkeypatch
+):
+    from sqlalchemy import event
+
+    from app.infrastructure.models.user_data import UserDataPlatformDecision
+
+    material, v = await world.upload(ALICE)
+    scope = (ALICE, "knowlab", "review", "race")
+    uses = await world.lib.consent_platform(*scope, [(material.id, 1)])
+    assert await world.lib.consent_platform(*scope, [(material.id, 1)]) == uses
+    assert await world.runs.preview_platform(
+        *scope
+    ) == await world.runs.preview_platform(*scope)
+
+    def action(preview):
+        return PlatformAction(
+            operation_id=uuid.uuid4(),
+            revision=preview.revision,
+            preview_id=preview.preview_id,
+        )
+
+    before = action(await world.runs.preview_platform(*scope))
+    operator = await world.runs.grant_by_service(
+        "knowlab",
+        "platform",
+        ALICE,
+        "race/op",
+        [item(v, "platform", uses[0].use)],
+        reader_role="operator",
+    )
+    await refused(world.runs.withdraw_platform(*scope, before), 409, "preview_changed")
+    latest = await world.runs.preview_platform(*scope)
+    old = action(latest)
+
+    def fail_insert(*args):
+        raise RuntimeError("decision not recorded")
+
+    event.listen(UserDataPlatformDecision, "before_insert", fail_insert)
+    try:
+        with pytest.raises(RuntimeError, match="decision not recorded"):
+            await world.runs.withdraw_platform(*scope, old)
+    finally:
+        event.remove(UserDataPlatformDecision, "before_insert", fail_insert)
+    assert await world.runs.preview_platform(*scope) == latest
+    assert await world.runs.platform_receipts(ALICE) == []
+    # Withdraw between the object store accepting the request and returning bytes.
+    fetch = world.objects.get
+
+    async def during(key):
+        data = await fetch(key)
+        preview = await world.runs.preview_platform(*scope)
+        assert preview.in_flight == 1 and preview.released == 0
+        await refused(world.runs.withdraw_platform(*scope, old), 409, "preview_changed")
+        decision = action(preview)
+        first, retry = await asyncio.gather(
+            *(world.runs.withdraw_platform(*scope, decision) for _ in range(2))
+        )
+        assert first == retry and first.preview == preview
+        return data
+
+    monkeypatch.setattr(world.objects, "get", during)
+    await refused(
+        world.runs.read("knowlab", "op", operator.id, material.id, 1, "content"),
+        403,
+        "grant_inactive",
+    )
+    assert (
+        await sql(world.db, "select released from user_data_platform_access") is False
+    )
+    assert not await sql(world.db, "select count(*) from user_data_read")
+    assert len(await world.runs.platform_receipts(ALICE)) == 1
+    assert not await world.runs.platform_process("knowlab", ALICE, "review", "race")
+
+
+async def test_platform_orphan_stops_and_issuance_rechecks_consent(world, monkeypatch):
+    material, v = await world.upload(ALICE)
+    scope = (ALICE, "knowlab", "review", "revoked")
+    [source] = await world.lib.consent_platform(*scope, [(material.id, 1)])
+
+    def issue(ref):
+        return world.runs.grant_by_service(
+            "knowlab",
+            "platform",
+            ALICE,
+            ref,
+            [item(v, "platform", source.use)],
+            reader_role="operator",
+        )
+
+    existing = await issue("orphan")
+    add = world.runs.runs.add_grant
+
+    async def disappear(*args, **kwargs):
+        await sql(
+            world.db,
+            "update user_data_use set withdrawn_at=now() where id=:id",
+            id=uuid.UUID(source.id),
+        )
+        return await add(*args, **kwargs)
+
+    monkeypatch.setattr(world.runs.runs, "add_grant", disappear)
+    await refused(issue("stale"), 403, "outside_consent")
+    await refused(
+        world.lib.consent_platform(*scope, [(material.id, 1)]), 409, "process_closed"
+    )
+    await refused(
+        world.runs.read("knowlab", "op", existing.id, material.id, 1, "content"),
+        403,
+        "grant_inactive",
+    )
+    await refused(
+        world.runs.preview_platform(*scope), 404, "platform_consent_not_found"
+    )
+    assert not await sql(world.db, "select count(*) from user_data_read")
 
 
 async def test_processing_reads_one_version_and_writes_renditions(world):

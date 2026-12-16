@@ -24,7 +24,8 @@ from app.domain.method_reads import (
     MethodReadReceipt,
     MethodWithdrawal,
 )
-from app.domain.user_data import conflict, not_found
+from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
+from app.domain.user_data import UserDataError, conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
 from app.domain.user_library import (
     PUBLIC_OWNER,
@@ -42,6 +43,7 @@ from app.domain.user_runs import (
     Output,
     RunGrant,
     Session,
+    denied,
 )
 from app.infrastructure.models.user_data import (
     UserDataDeletion,
@@ -54,6 +56,8 @@ from app.infrastructure.models.user_data import (
     UserDataMethodRead,
     UserDataOutput,
     UserDataPage,
+    UserDataPlatformAccess,
+    UserDataPlatformDecision,
     UserDataRead,
     UserDataReleasedRef,
     UserDataRendition,
@@ -64,6 +68,7 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
+from app.infrastructure.repositories import platform_consent
 from app.infrastructure.repositories.user_library import (
     _apply_description,
     _rendition,
@@ -640,6 +645,8 @@ class SqlUserRunRepository:
                 raise conflict(
                     "append_not_allowed", "this run does not take more data midway"
                 )
+            await platform_consent.lock_scope(session, grant.beneficiary)
+            await platform_consent.require_source(session, grant)
             # Serialize a personal grant with takedown of the purchase it relies on.
             personal = sorted(
                 {
@@ -714,7 +721,15 @@ class SqlUserRunRepository:
             items = await session.execute(
                 select(UserDataRunGrantItem).where(UserDataRunGrantItem.grant_id == key)
             )
-            return _grant(row, list(items.scalars()))
+            result = _grant(row, list(items.scalars()))
+            if result.platform_use and not result.revoked_at:
+                try:
+                    await platform_consent.require_source(session, result)
+                except UserDataError as exc:
+                    raise denied(
+                        "grant_inactive", "platform consent is no longer valid"
+                    ) from exc
+            return result
 
     @staticmethod
     async def _lock_read(session, subject, grant_id, call_id):
@@ -997,7 +1012,6 @@ class SqlUserRunRepository:
         executor_app: str | None = None,
         ref: str | None = None,
         beneficiary: str | None = None,
-        platform_use: str | None = None,
         material_id: str | None = None,
         active_at: datetime | None = None,
     ) -> list[str]:
@@ -1009,8 +1023,6 @@ class SqlUserRunRepository:
                 query = query.where(UserDataRunGrant.ref == ref)
             if beneficiary is not None:
                 query = query.where(UserDataRunGrant.beneficiary == beneficiary)
-            if platform_use is not None:
-                query = query.where(UserDataRunGrant.platform_use == platform_use)
             if material_id is not None:
                 query = query.where(
                     exists().where(
@@ -1058,10 +1070,24 @@ class SqlUserRunRepository:
         grant_id: str,
         beneficiary: str,
         reader_role: str,
+        access_id: uuid.UUID | None = None,
     ) -> None:
         async with self._sessions()() as session:
+            key = uuid.UUID(grant_id)
+            await platform_consent.check_release(session, key, beneficiary, at)
+            if access_id is not None:
+                attempt = await session.get(
+                    UserDataPlatformAccess, access_id, with_for_update=True
+                )
+                if not attempt or attempt.grant_id != key or attempt.finished_at:
+                    raise conflict(
+                        "attempt_changed", "platform access was already resolved"
+                    )
+                attempt.released = True
+                attempt.finished_at = at
             session.add(
                 UserDataRead(
+                    id=access_id or uuid.uuid4(),
                     at=at,
                     owner_subject=owner,
                     app=acting_app,
@@ -1331,6 +1357,64 @@ class SqlUserRunRepository:
                 .limit(1)
             )
             return found is not None
+
+    async def preview_platform(
+        self, subject: str, use: str, at: datetime
+    ) -> PlatformPreview:
+        async with self._sessions()() as session:
+            await platform_consent.lock_scope(session, subject)
+            return await platform_consent.snapshot(session, subject, use, at)
+
+    async def close_platform(
+        self,
+        subject: str,
+        use: str,
+        at: datetime,
+        reason: str,
+        action: PlatformAction | None,
+    ) -> PlatformReceipt:
+        async with self._sessions()() as session, session.begin():
+            return await platform_consent.close(
+                session, subject, use, at, reason, action
+            )
+
+    async def platform_receipts(
+        self, subject: str, operation_id: uuid.UUID | None = None
+    ) -> list[PlatformReceipt]:
+        row = UserDataPlatformDecision
+        stmt = select(row).where(row.subject == subject, row.reason == "withdrawn")
+        if operation_id is not None:
+            stmt = stmt.where(row.operation_id == operation_id)
+        else:
+            stmt = stmt.where(row.synced_at.is_(None))
+        async with self._sessions()() as session:
+            return [
+                platform_consent.receipt(r)
+                for r in await session.scalars(
+                    stmt.order_by(row.effective_at.desc(), row.operation_id)
+                )
+            ]
+
+    async def begin_platform_access(self, grant: RunGrant, at: datetime) -> uuid.UUID:
+        async with self._sessions()() as session, session.begin():
+            key = uuid.UUID(grant.id)
+            await platform_consent.check_release(session, key, grant.beneficiary, at)
+            access_id = uuid.uuid4()
+            session.add(
+                UserDataPlatformAccess(id=access_id, grant_id=key, started_at=at)
+            )
+            return access_id
+
+    async def fail_platform_access(self, access_id: uuid.UUID, at: datetime) -> None:
+        async with self._sessions()() as session, session.begin():
+            await session.execute(
+                update(UserDataPlatformAccess)
+                .where(
+                    UserDataPlatformAccess.id == access_id,
+                    UserDataPlatformAccess.finished_at.is_(None),
+                )
+                .values(finished_at=at, released=False)
+            )
 
     async def platform_summary(
         self, subject: str, use: str

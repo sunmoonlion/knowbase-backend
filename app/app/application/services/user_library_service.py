@@ -641,46 +641,42 @@ class UserLibraryService:
         use = platform_use(app, kind, ref)
         if len(items) > 200:
             raise refused("items_invalid", "give at most 200 items")
-        if not items:
-            # 没有要看的资料也记一条（账号级）：这次过程本人同意过，撤了就没了；
-            # 只带公开原件、引用的平台重跑凭它签机器授权
-            return [
-                await self.repo.add_use(
-                    Use(
-                        id=self.new_id(),
-                        subject=subject,
-                        use=use,
-                        created_at=self.now(),
-                        created_via=f"user:{app}",
-                        scope={"kind": kind, "ref": ref},
-                    )
-                )
-            ]
         made: list[Use] = []
         for material_id, version_no in dict.fromkeys(items):
             material, holding = await self._held_version(
                 subject, material_id, version_no
             )
             wanted = version_no or holding.version_no or material.current_version
-            if not holding.covers(wanted) or (
-                await self.repo.version(material.id, wanted) is None
+            if (
+                not holding.covers(wanted)
+                or await self.repo.version(material.id, wanted) is None
             ):
                 raise not_found("version")
             made.append(
-                await self.repo.add_use(
-                    Use(
-                        id=self.new_id(),
-                        subject=subject,
-                        use=use,
-                        created_at=self.now(),
-                        created_via=f"user:{app}",
-                        material_id=material.id,
-                        version_no=wanted,
-                        scope={"kind": kind, "ref": ref},
-                    )
+                Use(
+                    id=self.new_id(),
+                    subject=subject,
+                    use=use,
+                    created_at=self.now(),
+                    created_via=f"user:{app}",
+                    material_id=material.id,
+                    version_no=wanted,
+                    scope={"kind": kind, "ref": ref},
                 )
             )
-        return made
+        if not made:
+            # 只带公开原件、引用的机器重跑也必须有本次过程的本人决定。
+            made.append(
+                Use(
+                    id=self.new_id(),
+                    subject=subject,
+                    use=use,
+                    created_at=self.now(),
+                    created_via=f"user:{app}",
+                    scope={"kind": kind, "ref": ref},
+                )
+            )
+        return await self.repo.add_platform_scope(made)
 
     async def platform_consents(
         self, subject: str, app: str, kind: str, ref: str

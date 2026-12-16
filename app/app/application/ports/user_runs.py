@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Protocol
 
@@ -10,6 +11,7 @@ from app.domain.method_reads import (
     MethodReadReceipt,
     MethodWithdrawal,
 )
+from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
 from app.domain.user_library import ContentVersion, Holding, Material, Rendition
 from app.domain.user_readings import Page, TextReading
@@ -126,7 +128,6 @@ class UserRunRepository(Protocol):
         executor_app: str | None = None,
         ref: str | None = None,
         beneficiary: str | None = None,
-        platform_use: str | None = None,
         material_id: str | None = None,
         active_at: datetime | None = None,
     ) -> list[str]: ...
@@ -162,6 +163,7 @@ class UserRunRepository(Protocol):
         grant_id: str,
         beneficiary: str,
         reader_role: str,
+        access_id: uuid.UUID | None = None,
     ) -> None: ...
 
     async def reads_of(
@@ -197,6 +199,31 @@ class UserRunRepository(Protocol):
     async def disable(self, material_id: str, at: datetime) -> bool: ...
 
     async def other_holders(self, material_id: str, owner: str) -> int: ...
+
+    async def preview_platform(
+        self, subject: str, use: str, at: datetime
+    ) -> PlatformPreview: ...
+
+    async def close_platform(
+        self,
+        subject: str,
+        use: str,
+        at: datetime,
+        reason: str,
+        action: PlatformAction | None,
+    ) -> PlatformReceipt: ...
+
+    async def platform_receipts(
+        self, subject: str, operation_id: uuid.UUID | None = None
+    ) -> list[PlatformReceipt]: ...
+
+    async def begin_platform_access(
+        self, grant: RunGrant, at: datetime
+    ) -> uuid.UUID: ...
+
+    async def fail_platform_access(
+        self, access_id: uuid.UUID, at: datetime
+    ) -> None: ...
 
     async def platform_summary(
         self, subject: str, use: str

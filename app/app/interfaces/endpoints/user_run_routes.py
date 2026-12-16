@@ -248,19 +248,6 @@ async def revoke_by_user(
     await _call(lambda: service.revoke_by_user(owner.subject, grant_id))
 
 
-@router.delete(
-    "/platform-consents/{kind}/{ref}", status_code=status.HTTP_204_NO_CONTENT
-)
-async def withdraw_platform(
-    kind: str,
-    ref: str,
-    owner: Owner = Depends(require_user_owner),
-    service: UserRunService = Depends(get_user_run_service),
-):
-    """本人撤回平台过程的依据：依据与凭它签的授权立即撤。"""
-    await _call(lambda: service.withdraw_platform(owner.subject, owner.app, kind, ref))
-
-
 @router.post(
     "/materials/{material_id}/convert",
     response_model=ShelfEntryRead,

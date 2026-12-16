@@ -566,6 +566,42 @@ class UserDataRunGrant(Base):
     )
 
 
+class UserDataPlatformDecision(Base):
+    __tablename__ = "user_data_platform_decision"
+
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    use: Mapped[str] = mapped_column(String(160), primary_key=True)
+    operation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    preview: Mapped[dict] = mapped_column(JSONB)
+    reason: Mapped[str] = mapped_column(String(40))
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("subject", "operation_id"),
+        CheckConstraint("reason IN ('withdrawn','finished','rejected','cancelled')"),
+        CheckConstraint("reason='withdrawn' OR synced_at IS NOT NULL"),
+    )
+
+
+class UserDataPlatformAccess(Base):
+    __tablename__ = "user_data_platform_access"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    grant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("user_data_run_grant.id"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    released: Mapped[bool | None] = mapped_column(Boolean)
+
+    __table_args__ = (
+        CheckConstraint("(finished_at IS NULL) = (released IS NULL)"),
+        Index(
+            "platform_access_pending",
+            "grant_id",
+            postgresql_where=text("finished_at IS NULL"),
+        ),
+    )
+
+
 class UserDataMethodRead(Base):
     __tablename__ = "user_data_method_read"
 

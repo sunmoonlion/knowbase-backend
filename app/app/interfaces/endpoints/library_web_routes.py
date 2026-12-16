@@ -22,6 +22,7 @@ from app.application.errors.exceptions import AppException
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.cross_app import clean_origin, known_apps
+from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.recognition import Recognition
 from app.domain.security import Principal
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES
@@ -531,12 +532,30 @@ async def platform_consents(user: WebUser, runs: Runs):
     ]
 
 
-@router.delete(
-    "/platform-consents/{app}/{kind}/{ref}", status_code=status.HTTP_204_NO_CONTENT
+@router.get(
+    "/platform-consents/{app}/{kind}/{ref}/preview", response_model=PlatformPreview
 )
-async def withdraw_platform(app: str, kind: str, ref: str, user: WebUser, runs: Runs):
-    """本人撤回：依据与凭它签的全部授权立即撤。"""
-    await _call(lambda: runs.withdraw_platform(user.subject, app, kind, ref))
+async def preview_platform(app: str, kind: str, ref: str, user: WebUser, runs: Runs):
+    return await _call(lambda: runs.preview_platform(user.subject, app, kind, ref))
+
+
+@router.post(
+    "/platform-consents/{app}/{kind}/{ref}/withdraw", response_model=PlatformReceipt
+)
+async def withdraw_platform(
+    app: str, kind: str, ref: str, payload: PlatformAction, user: WebUser, runs: Runs
+):
+    return await _call(
+        lambda: runs.withdraw_platform(user.subject, app, kind, ref, payload)
+    )
+
+
+@router.get("/platform-withdrawals", response_model=list[PlatformReceipt])
+async def platform_withdrawals(
+    user: WebUser, runs: Runs, operation_id: UUID | None = None
+):
+    """默认列本人待同步决定。断线时按原操作号查回，包括已同步的决定。"""
+    return await _call(lambda: runs.platform_receipts(user.subject, operation_id))
 
 
 @router.get("/subscriptions", response_model=list[SubscriptionRead])

@@ -73,6 +73,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261215_0028_identity_binding.py",
         "20261215_0029_data_desk.py",
         "20261216_0030_method_access.py",
+        "20261216_0031_platform_decisions.py",
     ]
     contents = [path.read_text() for path in revisions]
     assert (

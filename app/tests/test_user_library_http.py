@@ -495,8 +495,10 @@ async def test_platform_subscription_and_processing(api):
     listed = await client.get(f"{BASE}/platform-consents/incubate/i-1")
     assert len(listed.json()) == 1
     gone = await client.delete(f"{BASE}/platform-consents/incubate/i-1")
-    assert gone.status_code == 204
-    assert (await client.get(f"{BASE}/platform-consents/incubate/i-1")).json() == []
+    assert gone.status_code == 405
+    assert (
+        await client.get(f"{BASE}/platform-consents/incubate/i-1")
+    ).json() == listed.json()
     state["owner"] = Owner("alice", "knowbench")
     wrong = await client.post(
         f"{BASE}/platform-consents",

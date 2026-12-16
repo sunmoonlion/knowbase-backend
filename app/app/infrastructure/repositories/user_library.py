@@ -40,6 +40,7 @@ from app.infrastructure.models.user_data import (
     UserDataHolding,
     UserDataItem,
     UserDataMaterialLog,
+    UserDataPlatformDecision,
     UserDataRead,
     UserDataRendition,
     UserDataRunGrant,
@@ -47,6 +48,7 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
+from app.infrastructure.repositories import platform_consent
 
 
 def _rendition(row: UserDataRendition) -> Rendition:
@@ -739,6 +741,45 @@ class SqlUserLibraryRepository:
             )
             return [_use(row) for row in rows]
 
+    async def add_platform_scope(self, uses: list[Use]) -> list[Use]:
+        subject, name = uses[0].subject, uses[0].use
+        async with self._sessions()() as session, session.begin():
+            await platform_consent.lock_scope(session, subject)
+            if await session.get(
+                UserDataPlatformDecision, (subject, name)
+            ) or await session.scalar(
+                select(
+                    exists().where(
+                        UserDataUse.subject == subject,
+                        UserDataUse.use == name,
+                        UserDataUse.withdrawn_at.is_not(None),
+                    )
+                )
+            ):
+                raise conflict(
+                    "process_closed", "a new decision needs a new process reference"
+                )
+            wanted = {u.material_id: u for u in uses}
+            if any(wanted[u.material_id].version_no != u.version_no for u in uses):
+                raise conflict("scope_conflict", "choose one version per material")
+            existing = await platform_consent.sources(session, subject, name)
+            if existing:
+                if {(r.item_id, r.version_no) for r in existing} != {
+                    (uuid.UUID(u.material_id) if u.material_id else None, u.version_no)
+                    for u in uses
+                }:
+                    raise conflict("scope_conflict", "the confirmed scope has changed")
+                return [_use(r) for r in existing]
+            for u in sorted(wanted.values(), key=lambda u: u.material_id or ""):
+                if u.material_id is not None:
+                    key = uuid.UUID(u.material_id)
+                    await session.get(UserDataItem, key, with_for_update=True)
+                    if not await session.scalar(
+                        covering_holding(subject, key, u.version_no).limit(1)
+                    ):
+                        raise not_found("version")
+            return [await _ensure_use(session, u) for u in wanted.values()]
+
     async def add_use(self, use: Use) -> Use:
         """记一条同意依据；同一份资料（或账号级）、同一种用途已有有效的就回已有的那条。"""
         async with self._sessions()() as session:
@@ -805,7 +846,7 @@ class SqlUserLibraryRepository:
             return _use(row)
 
     async def withdraw_named(self, subject: str, use: str, at: datetime) -> int:
-        """撤这个用户这种用途的全部有效依据（平台过程每份一行、订阅账号级一行）。"""
+        """撤订阅或冻结绑定的有效依据。"""
         async with self._sessions()() as session:
             await session.execute(
                 delete(UserDataBindingFreeze).where(
