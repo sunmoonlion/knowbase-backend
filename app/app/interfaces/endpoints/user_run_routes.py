@@ -19,7 +19,12 @@ from app.application.errors.exceptions import AppException
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_resolution_service import UserResolutionService
 from app.application.services.user_run_service import UserRunService
-from app.domain.method_reads import MethodParentRequest, MethodReadConsent
+from app.domain.method_reads import (
+    MethodParentRequest,
+    MethodReadLookup,
+    MethodReadReceipt,
+    MethodWithdrawal,
+)
 from app.domain.user_data import Owner
 from app.domain.user_library import Rendition
 from app.domain.user_runs import (
@@ -443,44 +448,48 @@ async def grant_by_confirmation(
     return _grant(grant)
 
 
-@router.post("/method-parent-grants", response_model=RunGrantRead)
-async def create_method_parent(
+@router.get("/method-read-consents/{call_id}", response_model=MethodReadLookup)
+async def method_receipt(
+    call_id: UUID,
+    owner: Owner = Depends(require_user_owner),
+    service: UserRunService = Depends(get_user_run_service),
+):
+    """KnowBench reads the owner's original path after reload or a lost reply."""
+    receipt = await _call(
+        lambda: service.method_receipt(owner.subject, owner.app, str(call_id))
+    )
+    return MethodReadLookup(receipt=receipt)
+
+
+@router.post("/method-read-consents", response_model=MethodReadReceipt)
+async def approve_method_read(
     request: MethodParentRequest,
     owner: Owner = Depends(require_user_owner),
     service: UserRunService = Depends(get_user_run_service),
 ):
-    grant = await _call(
-        lambda: service.method_parent_grant(owner.subject, owner.app, request)
+    """The KnowBench material card submits a single pinned path."""
+    return await _call(
+        lambda: service.approve_method_read(owner.subject, owner.app, request)
     )
-    return _grant(grant)
 
 
-@router.post("/run-grants/{grant_id}/method-read-consents", status_code=204)
-async def consent_method_read(
-    grant_id: str,
-    consent: MethodReadConsent,
-    owner: Owner = Depends(require_user_owner),
-    service: UserRunService = Depends(get_user_run_service),
-) -> Response:
-    await _call(
-        lambda: service.consent_method_read(owner.subject, owner.app, grant_id, consent)
-    )
-    return Response(status_code=204)
-
-
-@router.delete("/run-grants/{grant_id}/method-read-consents/{call_id}", status_code=204)
+@router.post(
+    "/run-grants/{grant_id}/method-read-consents/{call_id}/withdraw",
+    response_model=MethodReadReceipt,
+)
 async def revoke_method_read(
     grant_id: UUID,
     call_id: UUID,
+    withdrawal: MethodWithdrawal,
     owner: Owner = Depends(require_user_owner),
     service: UserRunService = Depends(get_user_run_service),
-) -> Response:
-    await _call(
+):
+    """Withdraw one previewed path from the KnowBench material card."""
+    return await _call(
         lambda: service.revoke_method_read(
-            owner.subject, owner.app, str(grant_id), str(call_id)
+            owner.subject, owner.app, str(grant_id), str(call_id), withdrawal
         )
     )
-    return Response(status_code=204)
 
 
 @router.get("/run-grants/{grant_id}", response_model=RunGrantView)

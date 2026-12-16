@@ -304,7 +304,9 @@ class DataFunctions:
             or args["version_no"] != read.version_no
         ):
             raise DataFunctionError("method read differs from its signed invocation")
-        got, grant_id = await self.runs().read_for_method(token.user, read)
+        got, grant_id = await self.runs().read_for_method(
+            token.user, read, token.function_call_id
+        )
         try:
             content = (got.content or b"").decode("utf-8")
         except UnicodeDecodeError as exc:

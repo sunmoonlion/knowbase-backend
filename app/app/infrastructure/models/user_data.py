@@ -11,6 +11,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -576,9 +577,39 @@ class UserDataMethodRead(Base):
         nullable=False,
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    withdrawal_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    withdrawal_preview: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     binding: Mapped[dict] = mapped_column(JSONB, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("beneficiary", "withdrawal_id"),
+        CheckConstraint("(withdrawal_id IS NULL)=(withdrawal_preview IS NULL)"),
+        CheckConstraint("withdrawal_id IS NULL OR revoked_at IS NOT NULL"),
+    )
+
+
+class UserDataMethodAccess(Base):
+    __tablename__ = "user_data_method_access"
+
+    operation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    beneficiary: Mapped[str] = mapped_column(String(255))
+    call_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    released: Mapped[bool | None] = mapped_column(Boolean)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["beneficiary", "call_id"],
+            ["user_data_method_read.beneficiary", "user_data_method_read.call_id"],
+        ),
+        CheckConstraint("(finished_at IS NULL)=(released IS NULL)"),
+        Index("method_access_path", "beneficiary", "call_id"),
     )
 
 

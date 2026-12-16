@@ -18,7 +18,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
-from app.domain.method_reads import MethodReadConsent
+from app.domain.method_reads import (
+    MethodRead,
+    MethodReadConsent,
+    MethodReadReceipt,
+    MethodWithdrawal,
+)
 from app.domain.user_data import conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
 from app.domain.user_library import (
@@ -45,6 +50,7 @@ from app.infrastructure.models.user_data import (
     UserDataHolding,
     UserDataInputSet,
     UserDataItem,
+    UserDataMethodAccess,
     UserDataMethodRead,
     UserDataOutput,
     UserDataPage,
@@ -120,23 +126,28 @@ class SqlUserRunRepository:
 
     # —— 依据与读法 ——
 
+    @staticmethod
+    def _active_use(subject: str, item: uuid.UUID, use: str, version_no: int | None):
+        query = select(UserDataUse.id).where(
+            UserDataUse.subject == subject,
+            UserDataUse.item_id == item,
+            UserDataUse.use == use,
+            UserDataUse.withdrawn_at.is_(None),
+        )
+        if version_no is not None:
+            query = query.where(
+                UserDataUse.version_no.is_(None)
+                | (UserDataUse.version_no == version_no)
+            )
+        return query.limit(1)
+
     async def has_use(
         self, subject: str, material_id: str, use: str, version_no: int | None = None
     ) -> bool:
         """这个人对这份资料有没有这条有效的同意依据；给了版本号的，依据要不限版本或正是这一版。"""
         async with self._sessions()() as session:
-            query = select(UserDataUse.id).where(
-                UserDataUse.subject == subject,
-                UserDataUse.item_id == uuid.UUID(material_id),
-                UserDataUse.use == use,
-                UserDataUse.withdrawn_at.is_(None),
-            )
-            if version_no is not None:
-                query = query.where(
-                    (UserDataUse.version_no.is_(None))
-                    | (UserDataUse.version_no == version_no)
-                )
-            return await session.scalar(query.limit(1)) is not None
+            query = self._active_use(subject, uuid.UUID(material_id), use, version_no)
+            return await session.scalar(query) is not None
 
     async def items_read(
         self,
@@ -643,6 +654,19 @@ class SqlUserRunRepository:
                     covering_holding(grant.beneficiary, key, version).limit(1)
                 ):
                     raise not_found("version")
+            # A hide and a new grant must serialize on the same display record.
+            for entry in grant.items:
+                if entry.basis == "display" and not await session.scalar(
+                    self._active_use(
+                        grant.beneficiary,
+                        uuid.UUID(entry.material_id),
+                        entry.basis_ref,
+                        entry.version_no,
+                    ).with_for_update(read=True)
+                ):
+                    raise conflict(
+                        "not_shown", "the selected version is no longer displayed"
+                    )
             row = UserDataRunGrant(
                 id=uuid.UUID(grant.id),
                 process=grant.process,
@@ -692,40 +716,189 @@ class SqlUserRunRepository:
             )
             return _grant(row, list(items.scalars()))
 
-    async def revoke_method_read(
-        self, grant_id: str, call_id: str, now: datetime
+    @staticmethod
+    async def _lock_read(session, subject, grant_id, call_id):
+        parent = await session.get(UserDataRunGrant, grant_id, with_for_update=True)
+        if (
+            parent is None
+            or parent.beneficiary != subject
+            or parent.issued_by != subject
+            or not parent.method_only
+            or parent.executor_app != "knowbench"
+        ):
+            raise not_found("grant")
+        row = await session.get(
+            UserDataMethodRead, (subject, call_id), with_for_update=True
+        )
+        if row is None or row.grant_id != grant_id:
+            raise not_found("grant")
+        return parent, row
+
+    async def begin_method_access(
+        self, subject: str, receipt: MethodReadReceipt, operation_id: str, now: datetime
     ) -> None:
         async with self._sessions()() as session, session.begin():
-            await session.execute(
-                update(UserDataMethodRead)
-                .where(
-                    UserDataMethodRead.grant_id == uuid.UUID(grant_id),
-                    UserDataMethodRead.call_id == uuid.UUID(call_id),
-                    UserDataMethodRead.revoked_at.is_(None),
+            parent, row = await self._lock_read(
+                session, subject, receipt.grant_id, receipt.method_call_id
+            )
+            if not self._active_path(parent, row, now):
+                raise conflict("grant_inactive", "the original grant is unavailable")
+            recorded = await session.scalar(
+                insert(UserDataMethodAccess)
+                .values(
+                    operation_id=uuid.UUID(operation_id),
+                    beneficiary=subject,
+                    call_id=row.call_id,
+                    started_at=now,
                 )
-                .values(revoked_at=now)
+                .on_conflict_do_nothing()
+                .returning(UserDataMethodAccess.operation_id)
+            )
+            if recorded is None:
+                raise conflict(
+                    "read_already_started", "check the original read receipt"
+                )
+
+    @staticmethod
+    def _active_path(parent, row, now):
+        return (
+            row.revoked_at is None
+            and parent.revoked_at is None
+            and now < min(parent.expires_at, row.expires_at)
+        )
+
+    async def finish_method_access(
+        self,
+        subject: str,
+        receipt: MethodReadReceipt,
+        operation_id: str,
+        now: datetime,
+        *,
+        success: bool,
+    ) -> bool:
+        async with self._sessions()() as session, session.begin():
+            parent, row = await self._lock_read(
+                session, subject, receipt.grant_id, receipt.method_call_id
+            )
+            attempt = await session.get(
+                UserDataMethodAccess, uuid.UUID(operation_id), with_for_update=True
+            )
+            if (
+                attempt is None
+                or attempt.beneficiary != subject
+                or attempt.call_id != row.call_id
+                or attempt.finished_at is not None
+            ):
+                raise conflict("read_mismatch", "check the original read receipt")
+            allowed = success and self._active_path(parent, row, now)
+            attempt.finished_at = now
+            attempt.released = allowed
+            if allowed:
+                session.add(
+                    UserDataRead(
+                        id=attempt.operation_id,
+                        at=now,
+                        owner_subject=subject,
+                        app=parent.executor_app,
+                        item_id=receipt.read.material_id,
+                        sha256=receipt.sha256,
+                        version_no=receipt.read.version_no,
+                        reader="method:" + str(row.call_id),
+                        operation="content",
+                        grant_id=parent.id,
+                        beneficiary=subject,
+                        reader_role=parent.reader_role,
+                    )
+                )
+            return allowed
+
+    async def revoke_method_read(
+        self,
+        subject: str,
+        grant_id: str,
+        call_id: str,
+        withdrawal: MethodWithdrawal,
+        now: datetime,
+    ) -> MethodReadReceipt:
+        async with self._sessions()() as session, session.begin():
+            _, row = await self._lock_read(
+                session, subject, uuid.UUID(grant_id), uuid.UUID(call_id)
+            )
+            receipt = await self._method_receipt(session, subject, call_id, now)
+            if receipt is None:
+                raise not_found("grant")
+            if (
+                receipt.preview_id != withdrawal.preview_id
+                or receipt.revision != withdrawal.revision
+            ):
+                raise conflict("preview_changed", "review the current read activity")
+            if row.withdrawal_id == withdrawal.operation_id:
+                return receipt
+            if receipt.state != "active":
+                raise conflict("grant_inactive", "the original grant is unavailable")
+            row.withdrawal_id = withdrawal.operation_id
+            row.withdrawal_preview = withdrawal.preview_id
+            row.revoked_at = now
+            try:
+                await session.flush()
+            except IntegrityError as exc:
+                raise conflict("withdrawal_conflict", "operation already used") from exc
+            return receipt.model_copy(
+                update={
+                    "withdrawal_id": withdrawal.operation_id,
+                    "revoked_at": now,
+                    "state": "revoked",
+                }
             )
 
     async def store_method_read(
         self, subject: str, grant_id: str, consent: MethodReadConsent
     ) -> None:
-        from sqlalchemy.dialects.postgresql import insert
-
         call_id = consent.read.path[-1].call_id
         values = consent.read.model_dump(mode="json")
         async with self._sessions()() as session, session.begin():
-            await session.execute(
-                insert(UserDataMethodRead)
-                .values(
-                    beneficiary=subject,
-                    call_id=call_id,
-                    grant_id=uuid.UUID(grant_id),
-                    binding=values,
-                    expires_at=consent.expires_at,
-                )
-                .on_conflict_do_nothing(index_elements=["beneficiary", "call_id"])
+            parent = await session.get(
+                UserDataRunGrant, uuid.UUID(grant_id), with_for_update=True
             )
-            stored = await session.get(UserDataMethodRead, (subject, call_id))
+            if (
+                parent is None
+                or parent.revoked_at is not None
+                or not parent.method_only
+                or parent.beneficiary != subject
+                or parent.ref != consent.read.parent_ref
+                or parent.expires_at < consent.expires_at
+            ):
+                raise conflict("grant_inactive", "the original grant is unavailable")
+            # Re-reading the same signed record does not issue a new permission.
+            stored = await session.get(
+                UserDataMethodRead, (subject, call_id), with_for_update=True
+            )
+            if stored is None:
+                if not await session.scalar(
+                    self._active_use(
+                        subject,
+                        consent.read.material_id,
+                        "app:knowbench",
+                        consent.read.version_no,
+                    ).with_for_update(read=True)
+                ):
+                    raise conflict(
+                        "not_shown", "the selected version is no longer displayed"
+                    )
+                await session.execute(
+                    insert(UserDataMethodRead)
+                    .values(
+                        beneficiary=subject,
+                        call_id=call_id,
+                        grant_id=uuid.UUID(grant_id),
+                        binding=values,
+                        expires_at=consent.expires_at,
+                    )
+                    .on_conflict_do_nothing(index_elements=["beneficiary", "call_id"])
+                )
+                stored = await session.get(
+                    UserDataMethodRead, (subject, call_id), with_for_update=True
+                )
             if (
                 stored is None
                 or stored.revoked_at is not None
@@ -739,15 +912,84 @@ class SqlUserRunRepository:
                 )
 
     async def method_read(
-        self, subject: str, call_id: str
-    ) -> tuple[str, MethodReadConsent] | None:
+        self, subject: str, call_id: str, now: datetime
+    ) -> MethodReadReceipt | None:
         async with self._sessions()() as session:
-            row = await session.get(UserDataMethodRead, (subject, uuid.UUID(call_id)))
-            if row is None or row.revoked_at is not None:
-                return None
-            return str(row.grant_id), MethodReadConsent.model_validate(
-                {"read": row.binding, "expires_at": row.expires_at}
+            return await self._method_receipt(session, subject, call_id, now)
+
+    @staticmethod
+    async def _method_receipt(
+        session: AsyncSession, subject: str, call_id: str, now: datetime
+    ) -> MethodReadReceipt | None:
+        access = UserDataMethodAccess
+        counts = (
+            select(
+                func.count().label("attempts"),
+                func.count(access.finished_at).label("finished"),
+                func.count().filter(access.released.is_(True)).label("released"),
             )
+            .where(access.beneficiary == subject, access.call_id == uuid.UUID(call_id))
+            .subquery()
+        )
+        # Inspect both decisions in the same snapshot, including a withdrawal.
+        path, parent = UserDataMethodRead, UserDataRunGrant
+        result = (
+            await session.execute(
+                select(
+                    path,
+                    parent,
+                    UserDataInputSet.pins,
+                    counts.c.attempts,
+                    counts.c.finished,
+                    counts.c.released,
+                )
+                .join_from(path, counts, text("true"))
+                .join(parent, path.grant_id == parent.id)
+                .join(UserDataInputSet, parent.input_set_id == UserDataInputSet.id)
+                .where(
+                    path.beneficiary == subject,
+                    path.call_id == uuid.UUID(call_id),
+                    parent.beneficiary == subject,
+                    parent.issued_by == subject,
+                    parent.method_only.is_(True),
+                    parent.executor_app == "knowbench",
+                )
+            )
+        ).one_or_none()
+        if result is None:
+            return None
+        row, grant, pins, attempts, finished, released = result
+        read = MethodRead.model_validate(row.binding)
+        if (
+            len(pins) != 1
+            or pins[0]["material_id"] != str(read.material_id)
+            or pins[0]["version_no"] != read.version_no
+            or read.path[-1].call_id != row.call_id
+            or read.parent_ref != grant.ref
+        ):
+            raise conflict(
+                "method_read_conflict", "the grant does not match its original path"
+            )
+        expiry = min(row.expires_at, grant.expires_at)
+        revoked = row.revoked_at or grant.revoked_at
+        return MethodReadReceipt(
+            read=read,
+            sha256=pins[0]["sha256"],
+            grant_id=grant.id,
+            revision=grant.revision,
+            withdrawal_id=row.withdrawal_id,
+            preview_id=row.withdrawal_preview
+            or uuid.uuid5(
+                grant.id,
+                f"{row.call_id}:{grant.revision}:{attempts}:{finished}:{released}",
+            ),
+            in_flight=attempts - finished,
+            released=released,
+            method_call_id=row.call_id,
+            expires_at=expiry,
+            revoked_at=revoked,
+            state="revoked" if revoked else "expired" if expiry <= now else "active",
+        )
 
     async def grant_ids(
         self,

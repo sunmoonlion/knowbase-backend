@@ -499,7 +499,11 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
     from datetime import timedelta
     from uuid import uuid4
 
-    from app.domain.method_reads import MethodReadConsent
+    from app.domain.method_reads import (
+        MethodParentRequest,
+        MethodReadConsent,
+        MethodWithdrawal,
+    )
     from app.domain.user_data import UserDataError
 
     material, version = await world.lib.upload(
@@ -507,19 +511,6 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
     )
     await world.lib.show("alice", material.id, "app:knowbench")
     task_id = str(uuid4())
-    parent = await world.runs.grant_by_user(
-        "alice",
-        "knowbench",
-        "delegation",
-        "formal-task:" + task_id,
-        [
-            GrantRequestItem(
-                InputPin(material.id, version.version_no, version.sha256),
-                "display",
-                "app:knowbench",
-            )
-        ],
-    )
     args = {
         "material_id": material.id,
         "version_no": version.version_no,
@@ -539,6 +530,17 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
             for i in range(3)
         ],
     }
+    parent = await world.runs.method_parent_grant(
+        "alice",
+        "knowbench",
+        MethodParentRequest.model_validate(
+            {
+                "read": scope,
+                "expires_at": world.runs.now() + timedelta(minutes=5),
+                "sha256": version.sha256,
+            }
+        ),
+    )
     consent = MethodReadConsent.model_validate(
         {"read": scope, "expires_at": parent.expires_at}
     )
@@ -609,9 +611,13 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
     ):
         assert "error" in await read({**scope, **changed})
     leaf = scope["path"][-1]["call_id"]
+    original = await world.runs.method_receipt("alice", "knowbench", leaf)
+    action = MethodWithdrawal(
+        operation_id=uuid4(), revision=parent.revision, preview_id=original.preview_id
+    )
     with pytest.raises(UserDataError):
-        await world.runs.revoke_method_read("bob", "knowbench", parent.id, leaf)
-    await world.runs.revoke_method_read("alice", "knowbench", parent.id, leaf)
+        await world.runs.revoke_method_read("bob", "knowbench", parent.id, leaf, action)
+    await world.runs.revoke_method_read("alice", "knowbench", parent.id, leaf, action)
     assert "error" in await read(scope)
     with pytest.raises(UserDataError):
         await world.runs.consent_method_read("alice", "knowbench", parent.id, consent)
@@ -727,7 +733,7 @@ async def test_exact_method_parent_is_idempotent_and_stays_revoked(world):
         what="original",
     )
     await world.runs.consent_method_read("alice", "knowbench", first.id, request)
-    assert (await world.runs.read_for_method("alice", request.read))[
+    assert (await world.runs.read_for_method("alice", request.read, str(uuid4())))[
         0
     ].content == b"approved"
     await world.runs.runs.revoke([first.id], world.runs.now(), "test")

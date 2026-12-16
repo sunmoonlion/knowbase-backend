@@ -28,7 +28,13 @@ from app.application.ports.user_data import UserObjects
 from app.application.ports.user_library import UserLibraryRepository
 from app.application.ports.user_runs import UserRunRepository
 from app.domain.chart_of_accounts import CHART_VERSION, METRICS
-from app.domain.method_reads import MethodParentRequest, MethodRead, MethodReadConsent
+from app.domain.method_reads import (
+    MethodParentRequest,
+    MethodRead,
+    MethodReadConsent,
+    MethodReadReceipt,
+    MethodWithdrawal,
+)
 from app.domain.public_access import PublicGate
 from app.domain.user_data import (
     FormatView,
@@ -201,6 +207,39 @@ class UserRunService:
             appendable=True,
         )
 
+    async def method_receipt(
+        self, subject: str, app: str, call_id: str
+    ) -> MethodReadReceipt | None:
+        if app != "knowbench":
+            raise not_found("grant")
+        return await self.runs.method_read(subject, call_id, self.now())
+
+    async def approve_method_read(
+        self, subject: str, app: str, request: MethodParentRequest
+    ) -> MethodReadReceipt:
+        call_id = str(request.read.path[-1].call_id)
+        original = await self.method_receipt(subject, app, call_id)
+        if original is not None:
+            if (
+                original.read != request.read
+                or original.sha256 != request.sha256
+                or original.expires_at != request.expires_at
+                or original.state != "active"
+            ):
+                raise conflict(
+                    "method_read_conflict", "check the original method read receipt"
+                )
+            return original
+        parent = await self.method_parent_grant(subject, app, request)
+        consent = MethodReadConsent(
+            read=request.read, expires_at=min(request.expires_at, parent.expires_at)
+        )
+        await self.consent_method_read(subject, app, parent.id, consent)
+        receipt = await self.method_receipt(subject, app, call_id)
+        if receipt is None or receipt.state != "active":
+            raise conflict("grant_inactive", "the original grant is unavailable")
+        return receipt
+
     async def method_parent_grant(
         self, subject: str, app: str, request: MethodParentRequest
     ) -> RunGrant:
@@ -249,7 +288,8 @@ class UserRunService:
             or grant.process != "delegation"
             or grant.beneficiary != subject
             or grant.issued_by != subject
-            or grant.ref not in ("formal-task:" + str(read.task_id), read.parent_ref)
+            or not grant.method_only
+            or grant.ref != read.parent_ref
         ):
             raise not_found("grant")
         if not grant.active(self.now()):
@@ -260,9 +300,7 @@ class UserRunService:
             or item.basis != "display"
             or item.content_owner != subject
             or grant.scope != "content"
-            or not await self.runs.has_use(
-                subject, str(read.material_id), "app:knowbench"
-            )
+            or item.basis_ref != "app:knowbench"
         ):
             raise denied("method_read_denied", "this material has no owner delegation")
         return grant
@@ -282,27 +320,28 @@ class UserRunService:
         await self.runs.store_method_read(subject, grant.id, consent)
 
     async def revoke_method_read(
-        self, subject: str, app: str, grant_id: str, call_id: str
-    ) -> None:
-        grant = await self.runs.get_grant(grant_id)
-        if (
-            app != "knowbench"
-            or grant is None
-            or grant.executor_app != app
-            or grant.issued_by != subject
-        ):
+        self,
+        subject: str,
+        app: str,
+        grant_id: str,
+        call_id: str,
+        withdrawal: MethodWithdrawal,
+    ) -> MethodReadReceipt:
+        if app != "knowbench":
             raise not_found("grant")
-        await self.runs.revoke_method_read(grant.id, call_id, self.now())
+        return await self.runs.revoke_method_read(
+            subject, grant_id, call_id, withdrawal, self.now()
+        )
 
     async def read_for_method(
-        self, subject: str, read: MethodRead
+        self, subject: str, read: MethodRead, operation_id: str
     ) -> tuple[ReadResult, str]:
         call_id = str(read.path[-1].call_id)
-        record = await self.runs.method_read(subject, call_id)
+        record = await self.runs.method_read(subject, call_id, self.now())
         if record is None:
             raise denied("method_read_denied", "no consent for this invocation")
-        grant_id, consent = record
-        if consent.read != read or consent.expires_at <= self.now():
+        grant_id = str(record.grant_id)
+        if record.read != read or record.state != "active":
             raise denied(
                 "method_read_denied", "method read is outside the approved scope"
             )
@@ -316,21 +355,24 @@ class UserRunService:
             raise refused(
                 "method_read_format", "select a text original up to 16000 bytes"
             )
-        result = await self._read_granted(
-            grant,
-            "method:" + call_id,
-            str(read.material_id),
-            read.version_no,
-            "content",
-        )
-
-        # Object retrieval may outlive a revocation. Check again before releasing bytes.
-        if (
-            await self.runs.method_read(subject, call_id) != record
-            or consent.expires_at <= self.now()
-        ):
+        await self.runs.begin_method_access(subject, record, operation_id, self.now())
+        success = False
+        try:
+            result = await self._read_granted(
+                grant,
+                "method:" + call_id,
+                str(read.material_id),
+                read.version_no,
+                "content",
+            )
+            success = True
+        finally:
+            # Serialize release with withdrawal after the object store responds.
+            released = await self.runs.finish_method_access(
+                subject, record, operation_id, self.now(), success=success
+            )
+        if not released:
             raise denied("method_read_denied", "the method read consent ended")
-        await self._method_read_grant(subject, grant_id, read)
         return result, grant_id
 
     async def grant_by_confirmation(
@@ -727,7 +769,8 @@ class UserRunService:
             await self._log(grant, item, version, reader, operation)
             return ReadResult(item, version, media_type, content, rendition=rendition)
         content = await self._fetch(version.object_key, version.sha256)
-        await self._log(grant, item, version, reader, operation)
+        if not grant.method_only:
+            await self._log(grant, item, version, reader, operation)
         if what == "format":
             return ReadResult(
                 item,
@@ -1664,7 +1707,9 @@ class UserRunService:
             # 展示给执行的那个应用；买来的也行（使用权要覆盖这一版）
             if ref != f"app:{DISPLAY_APP_OF[process]}":
                 raise refused("basis_ref_invalid", "display basis names the app")
-            if not await self.runs.has_use(beneficiary, material.id, ref):
+            if not await self.runs.has_use(
+                beneficiary, material.id, ref, pin.version_no
+            ):
                 raise denied("not_shown", f"not shown to {DISPLAY_APP_OF[process]}")
             await self._covers(beneficiary, material.id, pin.version_no)
         elif basis == "frozen_binding":
