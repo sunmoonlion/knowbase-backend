@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from app.application.errors.exceptions import AppException
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
+from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.cross_app import clean_origin, known_apps
 from app.domain.display import (
     DisplayDecision,
@@ -62,7 +63,6 @@ from app.interfaces.schemas.user_library import (
 from app.interfaces.schemas.user_runs import ConvertIn, RenditionRead
 from app.interfaces.schemas.web_library import (
     ImpactRead,
-    PlatformConsentRead,
     ReadPage,
     RecognitionRead,
     RecognizedDescription,
@@ -332,6 +332,7 @@ async def my_reads(
     user: WebUser,
     runs: Runs,
     material_id: UUID | None = None,
+    version_no: int | None = Query(None, ge=1),
     before: UUID | None = None,
     limit: int = Query(40, ge=1, le=100),
 ):
@@ -341,6 +342,7 @@ async def my_reads(
             user.subject,
             str(material_id) if material_id else None,
             as_owner=False,
+            version_no=version_no,
             before=str(before) if before else None,
             limit=limit,
         )
@@ -534,12 +536,12 @@ async def my_experts(user: WebUser, service: Library):
 # —— 给平台的授权、订阅范围同意（0044 第 2.6 节） ——
 
 
-@router.get("/platform-consents", response_model=list[PlatformConsentRead])
-async def platform_consents(user: WebUser, runs: Runs):
-    return [
-        PlatformConsentRead(**c)  # type: ignore[arg-type]
-        for c in await _call(lambda: runs.platform_overview(user.subject))
-    ]
+@router.get("/authorizations", response_model=AuthorizationPage)
+async def authorizations(
+    user: WebUser, runs: Runs, query: Annotated[AuthorizationQuery, Query()]
+):
+    """KnowBase 本人授权页分查授出与取得，可从资料详情预选版本。"""
+    return await _call(lambda: runs.authorizations(user.subject, query))
 
 
 @router.get(
@@ -574,14 +576,3 @@ async def subscriptions(user: WebUser, service: Library):
         _subscription(u)
         for u in await _call(lambda: service.subscriptions(user.subject))
     ]
-
-
-@router.delete(
-    "/subscriptions/{subscription_id}/revisions/{revision}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
-async def unsubscribe(
-    subscription_id: str, revision: int, user: WebUser, service: Library
-):
-    """撤订阅范围同意：knowfeed 生成新需求前核这条依据，撤了就不再生成。"""
-    await _call(lambda: service.unsubscribe(user.subject, subscription_id, revision))

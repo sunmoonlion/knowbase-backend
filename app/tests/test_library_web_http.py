@@ -239,6 +239,8 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     reads = history["items"]
     assert reads[0]["version_no"] == 1 and reads[0]["mine"]
     assert (await client.get(f"{WEB}/my-reads")).json() == history
+    assert (await client.get(f"{WEB}/my-reads?version_no=1")).json() == history
+    assert (await client.get(f"{WEB}/my-reads?version_no=2")).json()["items"] == []
     assert [(r["operation"], r["app"]) for r in reads] == [
         ("owner-download", "knowbase")
     ]
@@ -257,27 +259,32 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     assert (await client.get(f"{WEB}/materials")).json() == []
 
 
-async def test_platform_consents_and_subscriptions_can_be_withdrawn_here(api):
+async def test_platform_withdrawals_and_subscription_read_scope(api):
     client, state, services = api
     material_id = (await _upload(client))["material"]["material_id"]
     # knowlab 凭本人令牌留下平台孵化的依据（这里直接走服务）
     await services.library.consent_platform(
         "alice", "knowlab", "incubate", "i-7", [(material_id, None)]
     )
-    listed = (await client.get(f"{WEB}/platform-consents")).json()
+    assert (await client.get(f"{WEB}/platform-consents")).status_code == 404
+    index = f"{WEB}/authorizations?kind=platform&state=active"
+    listed = (await client.get(index)).json()["items"]
     assert len(listed) == 1
     consent = listed[0]
-    assert (consent["app"], consent["kind"], consent["ref"]) == (
+    assert (consent["app"], consent["purpose"], consent["reference"]) == (
         "knowlab",
         "incubate",
         "i-7",
     )
-    assert consent["items"] == [{"material_id": material_id, "version_no": 1}]
-    assert consent["operator_reads"] == 0 and consent["until"] is None
+    assert (consent["material_id"], consent["version_no"]) == (material_id, 1)
+    assert consent["operator_reads"] == 0 and consent["expires_at"] is None
     path = f"{WEB}/platform-consents/knowlab/incubate/i-7"
     assert (await client.delete(path)).status_code in (404, 405)
     before = (await client.get(path + "/preview")).json()
-    assert before["items"] == consent["items"] and before["stop"] == []
+    assert (
+        before["items"] == [{"material_id": material_id, "version_no": 1}]
+        and before["stop"] == []
+    )
     action = {
         "operation_id": str(uuid.uuid4()),
         "preview_id": before["preview_id"],
@@ -291,14 +298,14 @@ async def test_platform_consents_and_subscriptions_can_be_withdrawn_here(api):
     assert (
         await client.post(path + "/withdraw", json={**action, "override": True})
     ).status_code == 422
-    assert (await client.get(f"{WEB}/platform-consents")).json() == listed
+    assert (await client.get(index)).json()["items"] == listed
     state["user"] = "bob"
     assert (await client.get(path + "/preview")).status_code == 404
     assert (await client.post(path + "/withdraw", json=action)).status_code == 404
     state["user"] = "alice"
     gone = await client.post(path + "/withdraw", json=action)
     assert gone.status_code == 200 and gone.json()["preview"] == before
-    assert (await client.get(f"{WEB}/platform-consents")).json() == []
+    assert (await client.get(index)).json()["items"] == []
     assert (await client.post(path + "/withdraw", json=action)).json() == gone.json()
     assert (
         await client.post(
@@ -327,8 +334,19 @@ async def test_platform_consents_and_subscriptions_can_be_withdrawn_here(api):
     check = f"{INTERNAL}/service/subscriptions/s-1/revisions/1"
     live = await client.get(check, params={"subject": "alice"})
     assert live.status_code == 200 and live.json()["purpose"] == "看央行公告"
-    # 本人在 knowbase 撤了，knowfeed 再核就是 404，不再生成新需求
-    gone = await client.delete(f"{WEB}/subscriptions/s-1/revisions/1")
+    # 总览只读。回原订阅由 KnowFeed 凭本人令牌按修订结束对应的依据。
+    assert (
+        await client.delete(f"{WEB}/subscriptions/s-1/revisions/1")
+    ).status_code in (404, 405)
+    [row] = (await client.get(f"{WEB}/authorizations?kind=subscription")).json()[
+        "items"
+    ]
+    assert (row["reference"], row["revision"], row["purpose"]) == (
+        "s-1",
+        1,
+        scope["purpose"],
+    )
+    gone = await client.delete(f"{INTERNAL}/subscriptions/s-1/revisions/1")
     assert gone.status_code == 204
     assert (await client.get(f"{WEB}/subscriptions")).json() == []
     after = await client.get(check, params={"subject": "alice"})

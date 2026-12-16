@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Protocol
 
+from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.method_reads import (
     MethodReadConsent,
     MethodReadReceipt,
@@ -172,6 +173,7 @@ class UserRunRepository(Protocol):
         material_id: str | None,
         *,
         as_owner: bool,
+        version_no: int | None = None,
         before: str | None,
         limit: int,
     ) -> list[dict[str, object]]: ...
@@ -225,9 +227,9 @@ class UserRunRepository(Protocol):
         self, access_id: uuid.UUID, at: datetime
     ) -> None: ...
 
-    async def platform_summary(
-        self, subject: str, use: str
-    ) -> tuple[datetime | None, int]: ...
+    async def authorizations(
+        self, subject: str, query: AuthorizationQuery, at: datetime
+    ) -> AuthorizationPage: ...
 
     async def frozen_used_by_others(self, author: str, use: str) -> bool: ...
 

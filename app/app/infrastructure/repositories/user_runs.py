@@ -17,6 +17,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
 from app.domain.method_reads import (
     MethodRead,
@@ -68,7 +69,7 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
-from app.infrastructure.repositories import platform_consent
+from app.infrastructure.repositories import authorizations, platform_consent
 from app.infrastructure.repositories.user_library import (
     _apply_description,
     _rendition,
@@ -1106,6 +1107,7 @@ class SqlUserRunRepository:
         material_id: str | None,
         *,
         as_owner: bool,
+        version_no: int | None = None,
         before: str | None,
         limit: int,
     ) -> list[dict[str, object]]:
@@ -1129,6 +1131,8 @@ class SqlUserRunRepository:
         filters = [event.owner_subject == subject if as_owner else mine]
         if material_id:
             filters.append(event.item_id == uuid.UUID(material_id))
+        if version_no is not None:
+            filters.append(event.version_no == version_no)
         async with self._sessions()() as session:
             if before:
                 cursor = await session.scalar(
@@ -1413,29 +1417,11 @@ class SqlUserRunRepository:
                 .values(finished_at=at, released=False)
             )
 
-    async def platform_summary(
-        self, subject: str, use: str
-    ) -> tuple[datetime | None, int]:
-        """凭这条平台过程依据签的授权最晚到什么时候、运营读过几次（0044 第 2.6 节）。"""
-        grants = select(UserDataRunGrant.id).where(
-            UserDataRunGrant.beneficiary == subject,
-            UserDataRunGrant.platform_use == use,
-        )
+    async def authorizations(
+        self, subject: str, query: AuthorizationQuery, at: datetime
+    ) -> AuthorizationPage:
         async with self._sessions()() as session:
-            until = await session.scalar(
-                select(func.max(UserDataRunGrant.expires_at)).where(
-                    UserDataRunGrant.beneficiary == subject,
-                    UserDataRunGrant.platform_use == use,
-                    UserDataRunGrant.revoked_at.is_(None),
-                )
-            )
-            reads = await session.scalar(
-                select(func.count()).where(
-                    UserDataRead.grant_id.in_(grants),
-                    UserDataRead.reader_role == "operator",
-                )
-            )
-            return until, int(reads or 0)
+            return await authorizations.list_authorizations(session, subject, query, at)
 
     async def owned_material_ids(self, subject: str) -> list[str]:
         async with self._sessions()() as session:

@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
+from display_support import set_display
 from test_user_resolution_db import ALICE, BOB, CSV, annual
 from test_user_resolution_db import db as db
 from test_user_resolution_db import world as world
@@ -61,14 +62,35 @@ async def test_failed_upload_leaves_no_unreferenced_bytes(world):
 
 
 async def test_revised_format_matches_selected_payload(world):
-    material, _ = await world.report(ALICE, 2025)
+    material, original = await world.report(ALICE, 2025)
     _, version = await world.lib.add_version(
         ALICE, material.id, "correction.pdf", b"%PDF-1.4\nexample"
     )
     assert version.media_type == "application/pdf"
     only_csv = replace(annual(count=1), formats=("csv",))
+    only_pdf = replace(annual(count=1), formats=("pdf",))
     result = await world.resolve([only_csv])
-    assert not result.items[0].chosen
+    assert [(c.version_no, c.sha256) for c in result.items[0].chosen] == [
+        (original.version_no, original.sha256)
+    ]
+    assert (await world.resolve([only_pdf])).items[0].status == "not_shown"
+
+    await set_display(
+        world.lib, ALICE, material.id, "knowbench", version_no=version.version_no
+    )
+    await set_display(
+        world.lib,
+        ALICE,
+        material.id,
+        "knowbench",
+        visible=False,
+        version_no=original.version_no,
+    )
+    assert not (await world.resolve([only_csv])).items[0].chosen
+    current = await world.resolve([only_pdf])
+    assert [(c.version_no, c.sha256) for c in current.items[0].chosen] == [
+        (version.version_no, version.sha256)
+    ]
 
 
 async def test_purchased_versions_remain_downloadable(world):

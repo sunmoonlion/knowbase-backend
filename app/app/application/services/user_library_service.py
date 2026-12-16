@@ -747,8 +747,8 @@ class UserLibraryService:
     ) -> Use:
         """knowfeed 生成新需求前核：这一修订的订阅范围同意还在不在。
 
-        本人可以在 knowbase web端撤（0044 第 2.6 节），knowfeed 后台跑订阅时没有本人的
-        令牌，只能凭服务身份来问；撤了回 404，knowfeed 就不再生成新需求。
+        原订阅办理结束后由 KnowFeed 凭本人授权按修订撤回。后台跑订阅时用服务身份
+        查此依据，撤回后返回 404 并停止生成新需求。
         """
         if caller != "knowfeed":
             raise denied_scope()

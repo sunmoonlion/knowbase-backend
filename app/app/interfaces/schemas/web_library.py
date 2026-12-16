@@ -64,23 +64,6 @@ class ImpactRead(BaseModel):
     active_grants: int
 
 
-class PlatformItemRead(BaseModel):
-    material_id: str | None
-    version_no: int | None
-
-
-class PlatformConsentRead(BaseModel):
-    """我给平台的一次过程授权（0044 第 2.6 节）。"""
-
-    app: str
-    kind: str
-    ref: str
-    created_at: datetime
-    until: datetime | None
-    operator_reads: int
-    items: list[PlatformItemRead]
-
-
 class ReadReceipt(BaseModel):
     receipt_id: str
     at: datetime

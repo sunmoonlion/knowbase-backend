@@ -1,0 +1,155 @@
+"""The authorization register projects rights, not actual reads or task approvals."""
+
+from datetime import timedelta
+
+import pytest
+from display_support import set_display
+from test_durable_delivery_db import db as db
+from test_method_path_grants_db import siblings, withdraw
+from test_user_runs_db import ALICE, BOB, CSV, item
+from test_user_runs_db import world as world
+
+from app.domain.authorizations import AuthorizationQuery
+from app.domain.user_data import UserDataError
+from app.domain.user_library import SubscriptionScope
+
+
+async def page(world, user=ALICE, **kw):
+    return await world.runs.authorizations(user, AuthorizationQuery(**kw))
+
+
+async def test_buyer_sees_only_the_purchased_version_and_their_own_work(world):
+    asset, v1 = await world.upload(ALICE)
+    await world.lib.set_license(ALICE, asset.id, "sale", attest=True)
+    await world.lib.purchase(ALICE, asset.id, BOB, "order-original")
+    await world.lib.add_version(ALICE, asset.id, None, CSV + b"7,7\n")
+    await set_display(world.lib, BOB, asset.id, "knowbench", version_no=1)
+    grant = await world.runs.grant_by_user(
+        BOB,
+        "knowbench",
+        "delegation",
+        "buyer-task",
+        [item(v1, "display", "app:knowbench")],
+    )
+    owner = await page(world, view="received")
+    assert {i.version_no for i in owner.items} == {1, 2}
+    assert all(i.basis == "upload" for i in owner.items)
+    buyer = await page(world, BOB, view="received", material_id=asset.id)
+    [held] = buyer.items
+    assert (held.version_no, held.basis, held.reference) == (
+        1,
+        "purchase",
+        "order-original",
+    )
+    assert not (await page(world, BOB, view="received", version_no=2)).items
+    assert not (await page(world, authorization_id=grant.id)).items
+    assert not (await page(world, search="buyer-task")).items
+    [run] = (await page(world, BOB, search="BUYER-TASK")).items
+    assert (
+        run.kind == "run" and run.reference == "buyer-task" and run.scope == "content"
+    )
+    assert not (await world.runs.reads(BOB, None, as_owner=False))["items"]
+    await world.lib.revoke_purchase(ALICE, asset.id, BOB, "order-original")
+    [ended] = (await page(world, BOB, view="received", state="ended")).items
+    assert ended.authorization_id == held.authorization_id and ended.name is None
+    assert not (await page(world, BOB, kind="run", state="active")).items
+
+
+async def test_cursor_stays_in_subject_and_breaks_ties_with_item_and_version(world):
+    pins = []
+    for name in ("first.csv", "second.csv"):
+        asset, version = await world.upload(ALICE, name, CSV + name.encode())
+        await set_display(world.lib, ALICE, asset.id, "knowbench")
+        pins.append(item(version, "display", "app:knowbench"))
+    for index, ttl in enumerate([900, 600, 600, 600, 600]):
+        await world.runs.grant_by_user(
+            ALICE, "knowbench", "delegation", f"batch-{index}", pins, ttl_seconds=ttl
+        )
+    seen = []
+    token = None
+    while True:
+        rows = await page(world, kind="run", limit=3, after=token)
+        seen.extend(rows.items)
+        token = rows.next_after
+        if not token:
+            break
+        with pytest.raises(UserDataError):
+            await page(world, BOB, after=token)
+        with pytest.raises(UserDataError):
+            await page(world, kind="display", after=token)
+    assert len({r.key for r in seen}) == len(seen) == 10
+    assert seen == sorted(seen, key=lambda r: (r.expires_at, r.authorization_id, r.key))
+    assert len((await page(world, days=1)).items) == 10
+    assert len((await page(world, kind="display", search="kNowBench")).items) == 2
+    world.clock.now += timedelta(seconds=650)
+    mixed = (await page(world)).items
+    assert [r.state for r in mixed] == ["active"] * 4 + ["expired"] * 8
+    assert [r.kind for r in mixed[:4]] == ["run", "run", "display", "display"]
+    assert not (await page(world, kind="run", search="%")).items
+
+
+async def test_path_rows_share_parent_but_do_not_share_revocation(world):
+    parent, first, second = await siblings(world)
+    leaf = str(first.read.path[-1].call_id)
+    paths = await page(world, kind="method", search="同一版")
+    assert len(paths.items) == 2 and len({r.key for r in paths.items}) == 2
+    assert not (await page(world, kind="run")).items
+    assert not (await page(world, BOB, search="同一版")).items
+    receipt = await world.runs.method_receipt(ALICE, "knowbench", leaf)
+    await world.runs.revoke_method_read(
+        ALICE, "knowbench", parent.id, leaf, withdraw(receipt)
+    )
+    current, ended = (await page(world, authorization_id=parent.id)).items
+    assert current.method == second.read and current.state == "active"
+    assert ended.method == first.read and ended.state == "ended"
+
+
+async def test_subscription_state_matches_original_scope_days(world):
+    start = world.clock.now.date() + timedelta(days=1)
+    scope = SubscriptionScope("topic", start, start, "single day", topic="results")
+    await world.lib.subscribe(ALICE, "daily", 1, scope, "user")
+    [future] = (await page(world)).items
+    assert future.state == "scheduled" and future.starts_at.date() == start
+    assert future.reference == "daily" and future.revision == 1
+    world.clock.now += timedelta(days=1, hours=11, minutes=59)
+    assert (
+        await world.lib.live_subscription("knowfeed", ALICE, "daily", 1)
+    ).scope == scope.as_dict()
+    assert (await page(world)).items[0].state == "active"
+    world.clock.now += timedelta(minutes=1)
+    with pytest.raises(UserDataError, match="expired"):
+        await world.lib.live_subscription("knowfeed", ALICE, "daily", 1)
+    assert (await page(world)).items[0].state == "expired"
+
+
+async def test_authorization_reports_only_pinned_readings_for_this_version(world):
+    source, version = await world.upload(ALICE, "scan.csv", process=True)
+    other, plain = await world.upload(ALICE, "extra.csv", CSV + b"2,3")
+    processing = await world.runs.issue_processing("knowfeed", ALICE, source.id, 1)
+    text = await world.runs.write_rendition(
+        "knowfeed", processing.id, "text", "0.1", b"first"
+    )
+    for asset in (source, other):
+        await set_display(world.lib, ALICE, asset.id, "knowbench")
+    grant = await world.runs.grant_by_user(
+        ALICE,
+        "knowbench",
+        "delegation",
+        "only-one",
+        [
+            item(
+                version,
+                "display",
+                "app:knowbench",
+                rendition_kind="text",
+                rendition_no=1,
+                rendition_sha256=text.sha256,
+            ),
+            item(plain, "display", "app:knowbench"),
+        ],
+    )
+    await world.runs.write_rendition("knowfeed", processing.id, "text", "0.2", b"new")
+    rights = (await page(world, authorization_id=grant.id)).items
+    assert {
+        str(r.material_id): [(v.kind, v.revision) for v in r.renditions] for r in rights
+    } == {source.id: [("text", 1)], other.id: []}

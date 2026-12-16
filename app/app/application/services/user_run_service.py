@@ -28,6 +28,7 @@ from typing import Literal
 from app.application.ports.user_data import UserObjects
 from app.application.ports.user_library import UserLibraryRepository
 from app.application.ports.user_runs import UserRunRepository
+from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.chart_of_accounts import CHART_VERSION, METRICS
 from app.domain.method_reads import (
     MethodParentRequest,
@@ -950,6 +951,7 @@ class UserRunService:
         material_id: str | None,
         *,
         as_owner: bool,
+        version_no: int | None = None,
         before: str | None = None,
         limit: int = 40,
     ) -> dict[str, object]:
@@ -963,7 +965,12 @@ class UserRunService:
         if not 1 <= limit <= 100:
             raise refused("page_size_invalid", "request 1 to 100 receipts")
         rows = await self.runs.reads_of(
-            subject, material_id, as_owner=as_owner, before=before, limit=limit + 1
+            subject,
+            material_id,
+            as_owner=as_owner,
+            version_no=version_no,
+            before=before,
+            limit=limit + 1,
         )
         return {
             "items": rows[:limit],
@@ -999,31 +1006,11 @@ class UserRunService:
             "active_grants": len(grants),
         }
 
-    async def platform_overview(self, subject: str) -> list[dict[str, object]]:
-        """我给平台的授权（0044 第 2.6 节）：每次过程一条，哪几份、到什么时候、运营
-        读过几次。只列还有效的；撤回、过程结束的不再列。"""
-        grouped: dict[str, list] = {}
-        for use in await self.library.named(subject, "platform:"):
-            grouped.setdefault(use.use, []).append(use)
-        found: list[dict[str, object]] = []
-        for name, uses in grouped.items():
-            _, app, kind, ref = name.split(":", 3)
-            until, reads = await self.runs.platform_summary(subject, name)
-            found.append(
-                {
-                    "app": app,
-                    "kind": kind,
-                    "ref": ref,
-                    "created_at": min(u.created_at for u in uses),
-                    "until": until,
-                    "operator_reads": reads,
-                    "items": [
-                        {"material_id": u.material_id, "version_no": u.version_no}
-                        for u in uses
-                    ],
-                }
-            )
-        return found
+    async def authorizations(
+        self, subject: str, query: AuthorizationQuery
+    ) -> AuthorizationPage:
+        """KnowBase 本人授权与取得依据逐版查阅，实际访问仍由原调用核验。"""
+        return await self.runs.authorizations(subject, query, self.now())
 
     # —— 加工：knowfeed 领授权、读、写回读法 ——
 

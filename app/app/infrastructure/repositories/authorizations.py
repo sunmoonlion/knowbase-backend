@@ -1,0 +1,177 @@
+"""Scope each source to the viewer before joining display data."""
+
+from datetime import datetime, timedelta
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.authorizations import (
+    Authorization,
+    AuthorizationPage,
+    AuthorizationQuery,
+)
+from app.domain.user_data import not_found
+
+# Project individual version pins. In particular, a sale does not reveal the buyer's
+# tasks to the owner and the worker's service identity does not acquire a holding.
+_ROWS = text("""
+WITH sources AS (
+  SELECT h.id AS authorization_id,'holding' AS kind,h.item_id AS material_id,
+         coalesce(h.version_no,v.version_no) AS version_no,
+         NULL::text AS app,h.basis AS purpose,h.ref AS reference,h.basis,
+         NULL::int AS revision,h.license AS scope,NULL::text AS reader_role,
+         h.created_at,NULL::timestamptz AS expires_at,h.ended_at,
+         NULL::text AS process_key,NULL::jsonb AS method,false AS missing,
+         NULL::timestamptz AS starts_at,NULL::text AS input_set_id
+    FROM user_data_holding h
+    LEFT JOIN user_data_version v ON h.item_id=v.item_id AND h.version_no IS NULL
+   WHERE :view='received' AND h.subject=:subject
+  UNION ALL
+  SELECT u.id,
+         CASE split_part(u.use,':',1)
+           WHEN 'app' THEN 'display'
+           WHEN 'expert' THEN CASE WHEN strpos(u.use,'@')>0 THEN 'frozen' ELSE 'expert'
+               END
+           ELSE split_part(u.use,':',1)
+         END,u.item_id,u.version_no,
+         CASE split_part(u.use,':',1)
+           WHEN 'app' THEN split_part(u.use,':',2)
+           WHEN 'platform' THEN split_part(u.use,':',2)
+           WHEN 'subscription' THEN 'knowfeed'
+           WHEN 'processing' THEN 'knowfeed'
+           WHEN 'market' THEN 'knowmart'
+           WHEN 'expert' THEN 'knowlab' END,
+         CASE WHEN u.use LIKE 'platform:%' THEN split_part(u.use,':',3)
+              WHEN u.use LIKE 'subscription:%' THEN u.scope->>'purpose' END,
+         CASE WHEN u.use LIKE 'platform:%' THEN split_part(u.use,':',4)
+              WHEN u.use LIKE 'subscription:%' THEN
+                  split_part(split_part(u.use,':',2),'@',1)
+              WHEN u.use LIKE 'expert:%' OR u.use LIKE 'processing:%' THEN
+                  split_part(u.use,':',2) END,
+         NULL,CASE WHEN u.use LIKE 'subscription:%' THEN cast(split_part(u.use,'@',2)
+             as int) END,
+         u.scope->>'license',NULL,u.created_at,
+         CASE WHEN u.use LIKE 'subscription:%' THEN
+           (cast(u.scope->>'ends_on' as date)+1)::timestamp AT TIME ZONE
+               'UTC' END,
+         u.withdrawn_at,CASE WHEN u.use LIKE 'platform:%' THEN u.use END,NULL,
+         (u.use LIKE 'app:%' AND (u.version_no IS NULL OR NOT EXISTS (
+            SELECT 1 FROM user_data_holding h WHERE h.subject=:subject
+             AND h.item_id=u.item_id AND h.ended_at IS NULL
+             AND (h.version_no IS NULL OR h.version_no=u.version_no)
+         ))),
+         CASE WHEN u.use LIKE 'subscription:%' THEN
+           cast(u.scope->>'starts_on' as date)::timestamp AT TIME ZONE 'UTC' END,NULL
+    FROM user_data_use u
+   WHERE :view='issued' AND u.subject=:subject
+     AND split_part(u.use,':',1) IN
+         ('app','expert','market','platform','subscription','processing')
+  UNION ALL
+  SELECT g.id,CASE WHEN g.method_only THEN 'method' ELSE 'run' END,
+         i.item_id,i.version_no,g.executor_app,g.process,g.ref,i.basis,g.revision,
+         g.scope,g.reader_role,g.issued_at,least(g.expires_at,m.expires_at),
+         least(g.revoked_at,m.revoked_at),NULL,m.binding,
+         (g.method_only AND m.call_id IS NULL) OR
+         (g.platform_use IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM user_data_use u
+             WHERE u.subject=:subject AND u.use=g.platform_use AND u.withdrawn_at IS
+                 NULL
+         )),NULL,g.input_set_id
+    FROM user_data_run_grant g
+    JOIN user_data_run_grant_item i ON g.id=i.grant_id
+    LEFT JOIN user_data_method_read m ON g.method_only AND m.grant_id=g.id
+            AND m.beneficiary=:subject AND g.issued_by=:subject
+            AND m.binding->>'material_id'=i.item_id::text
+            AND m.binding->>'version_no'=i.version_no::text
+   WHERE :view='issued' AND g.beneficiary=:subject
+), scoped AS (
+  SELECT s.*,CASE WHEN a.purged_at IS NULL AND a.deleted_at IS NULL
+                         AND (a.owner_subject=:subject OR EXISTS (
+                           SELECT 1 FROM user_data_holding h WHERE h.subject=:subject
+                             AND h.item_id=a.id AND h.ended_at IS NULL
+                             AND (h.version_no IS NULL OR h.version_no=s.version_no)))
+                    THEN a.name END AS name,
+          CASE WHEN s.ended_at IS NOT NULL THEN 'ended'
+               WHEN s.expires_at<=:now THEN 'expired'
+               WHEN s.missing OR a.deleted_at IS NOT NULL OR a.disabled_at IS NOT NULL
+                    OR a.purged_at IS NOT NULL OR (s.material_id IS NOT NULL AND a.id
+                        IS NULL)
+                    THEN 'unverified'
+               WHEN s.starts_at>:now THEN 'scheduled'
+               ELSE 'active' END AS state,
+          concat_ws('.',s.kind,s.authorization_id,s.material_id,s.version_no,
+                    s.method->'path'->-1->>'call_id') AS key
+     FROM sources s LEFT JOIN user_data_item a ON a.id=s.material_id
+    WHERE (cast(:kind as text) IS NULL OR s.kind=:kind)
+      AND (cast(:material as uuid) IS NULL OR s.material_id=:material)
+      AND (cast(:version as int) IS NULL OR s.version_no=:version)
+      AND (cast(:specific as uuid) IS NULL OR s.authorization_id=:specific)
+      AND (cast(:until as timestamptz) IS NULL OR (s.expires_at>:now AND
+          s.expires_at<=:until))
+), filtered AS (
+  SELECT *, state<>'active' AS inactive,
+         coalesce(expires_at,'infinity'::timestamptz) AS deadline
+    FROM scoped
+   WHERE (cast(:state as text) IS NULL OR state=:state)
+     AND (:search='' OR strpos(lower(concat_ws(' ',name,app,reference,purpose,
+              method->>'purpose')),lower(:search))>0)
+), cursor_row AS (
+  SELECT inactive,deadline,authorization_id,key FROM filtered WHERE key=:cursor
+), page AS (
+  SELECT * FROM filtered
+   WHERE cast(:cursor as text) IS NULL OR
+         (inactive,deadline,authorization_id,key)>(SELECT * FROM cursor_row)
+   ORDER BY inactive,deadline,authorization_id,key LIMIT :size
+)
+SELECT page.*,
+       coalesce((
+         SELECT jsonb_agg(jsonb_build_object(
+             'kind',pin->>'rendition_kind','revision',pin->'rendition_no'
+         ) ORDER BY pin->>'rendition_kind')
+           FROM user_data_input_set i
+           CROSS JOIN LATERAL jsonb_array_elements(i.pins) pin
+          WHERE i.id=page.input_set_id AND page.scope='content'
+            AND pin->>'material_id'=page.material_id::text
+            AND pin->>'version_no'=page.version_no::text
+            AND pin->>'rendition_kind' IS NOT NULL
+       ),'[]'::jsonb) AS renditions,
+       CASE WHEN process_key IS NOT NULL THEN (
+         SELECT count(*) FROM user_data_read r JOIN user_data_run_grant g ON
+             g.id=r.grant_id
+          WHERE g.beneficiary=:subject AND g.platform_use=page.process_key AND
+              r.reader_role='operator'
+       ) END AS operator_reads
+  FROM page ORDER BY inactive,deadline,authorization_id,key
+""")
+
+
+async def list_authorizations(
+    session: AsyncSession, subject: str, query: AuthorizationQuery, now: datetime
+) -> AuthorizationPage:
+    result = await session.execute(
+        _ROWS,
+        dict(
+            subject=subject,
+            view=query.view,
+            kind=query.kind,
+            material=query.material_id,
+            version=query.version_no,
+            specific=query.authorization_id,
+            now=now,
+            until=now + timedelta(days=query.days) if query.days else None,
+            state=query.state,
+            search=query.search,
+            cursor=query.after,
+            size=query.limit + 1,
+        ),
+    )
+    rows = result.mappings().all()
+    if query.after and not rows:
+        # No next row means this snapshot has changed or the cursor is out of scope.
+        raise not_found("authorization_page")
+    items = [Authorization.model_validate(r) for r in rows[: query.limit]]
+    return AuthorizationPage(
+        checked_at=now,
+        items=items,
+        next_after=items[-1].key if len(rows) > query.limit else None,
+    )
