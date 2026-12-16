@@ -755,3 +755,51 @@ async def test_audit_pages_bind_equal_times_to_item_and_viewer(api, db):
     assert (
         await client.get(f"{WEB}/my-reads", params={"before": receipts[1]})
     ).status_code == 404
+
+
+async def test_display_decision_by_version_no_batch_shortcut(api):
+    client, state, services = api
+    mid = (await _upload(client))["material"]["material_id"]
+    await services.library.add_version("alice", mid, None, CSV + b"1,3")
+    web = WEB + "/display"
+    targets = [{"material_id": mid, "version_no": n} for n in (1, 2)]
+    request = {"app": "knowbench", "targets": targets, "visible": True}
+    assert (await client.post(f"{WEB}/uses/bulk", json={})).status_code == 404
+    assert (
+        await client.post(f"{WEB}/materials/{mid}/uses", json={"use": "app:knowbench"})
+    ).status_code == 422
+    assert (
+        await client.post(web + "/preview", json={**request, "app": "knowmart"})
+    ).status_code == 422
+    assert (
+        await client.post(
+            web + "/preview",
+            json={
+                **request,
+                "targets": targets + [{"material_id": mid, "version_no": 3}],
+            },
+        )
+    ).status_code == 404
+    preview = (await client.post(web + "/preview", json=request)).json()
+    assert preview["changes"] == targets
+    assert (await client.get(f"{WEB}/materials/{mid}/uses")).json() == []
+    payload = {
+        "request": request,
+        "operation_id": str(uuid.uuid4()),
+        "preview_id": preview["preview_id"],
+        "revision": preview["revision"],
+    }
+    forged = {**payload, "request": {**request, "app": "knowlab"}}
+    assert (await client.post(web + "/decisions", json=forged)).status_code == 409
+    result = await client.post(web + "/decisions", json=payload)
+    assert result.status_code == 200 and result.json()["preview"] == preview
+    assert (await client.post(web + "/decisions", json=payload)).json() == result.json()
+    lookup = web + "/decisions/" + payload["operation_id"]
+    assert (await client.get(lookup)).json() == result.json()
+    assert sorted(
+        e.version.version_no
+        for e in await services.library.column("alice", "knowbench")
+    ) == [1, 2]
+    state["user"] = "bob"
+    assert (await client.get(lookup)).status_code == 404
+    assert (await client.post(web + "/decisions", json=payload)).status_code == 404

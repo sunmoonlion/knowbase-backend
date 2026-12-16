@@ -4,6 +4,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+from display_support import set_display
 from test_durable_delivery_db import db as db
 from test_registered_data_functions import world as world
 
@@ -25,7 +26,7 @@ def withdraw(receipt):
 
 async def siblings(world):
     material, version = await world.lib.upload("alice", "scope.txt", b"approved-v1")
-    await world.lib.show("alice", material.id, "app:knowbench")
+    await set_display(world.lib, "alice", material.id, "knowbench")
     root = MethodNode(
         call_id=uuid4(), method_id=uuid4(), definition_digest="sha256:" + "a" * 64
     )
@@ -110,7 +111,7 @@ async def test_simultaneous_paths_and_inflight_revocation(world, monkeypatch):
 async def test_hiding_candidates_preserves_signed_paths_but_grants_no_new_ones(world):
     parent, first, second = await siblings(world)
     material_id = str(first.read.material_id)
-    await world.lib.hide("alice", material_id, "app:knowbench")
+    await set_display(world.lib, "alice", material_id, "knowbench", visible=False)
     await world.lib.add_version("alice", material_id, "scope.txt", b"unshared-v2")
     assert (await read(world, first)).get("text") == "approved-v1"
     assert (await read(world, second)).get("text") == "approved-v1"
@@ -138,7 +139,7 @@ async def test_issuance_rechecks_under_lock(world, monkeypatch, boundary):
         if boundary == "parent_withdrawn":
             await world.runs.revoke_by_user("alice", parent.id)
         else:
-            await world.lib.hide("alice", material, "app:knowbench")
+            await set_display(world.lib, "alice", material, "knowbench", visible=False)
         return await insert(*args, **kwargs)
 
     monkeypatch.setattr(repo, method, change)
@@ -180,24 +181,11 @@ async def test_general_delegation_cannot_be_rebound_to_a_method(world):
     assert "error" in await read(world, request)
 
 
-async def test_version_limited_display_cannot_issue_a_different_version(world, db):
-    from sqlalchemy import update
-
-    from app.infrastructure.models.user_data import UserDataUse
-
+async def test_version_limited_display_cannot_issue_a_different_version(world):
     _, first, _ = await siblings(world)
     _, version = await world.lib.add_version(
         "alice", str(first.read.material_id), "scope.txt", b"unshared-v2"
     )
-    async with db() as session, session.begin():
-        await session.execute(
-            update(UserDataUse)
-            .where(
-                UserDataUse.item_id == first.read.material_id,
-                UserDataUse.use == "app:knowbench",
-            )
-            .values(version_no=1)
-        )
     second = first.model_copy(
         update={
             "read": first.read.model_copy(update={"version_no": 2}),
@@ -224,7 +212,9 @@ async def test_receipt_is_a_lookup_after_hide_revoke_or_lost_reply(world):
     assert await lookup("bob", "knowbench", leaf) is None
     with pytest.raises(UserDataError):
         await lookup("alice", "knowlab", leaf)
-    await world.lib.hide("alice", str(third.read.material_id), "app:knowbench")
+    await set_display(
+        world.lib, "alice", str(third.read.material_id), "knowbench", visible=False
+    )
     assert await lookup("alice", "knowbench", leaf) == original
     assert await approve("alice", "knowbench", third) == original
     with pytest.raises(UserDataError):

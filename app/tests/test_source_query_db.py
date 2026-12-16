@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import pytest
+from display_support import set_display
 from test_durable_delivery_db import db as db  # noqa: F401
 from test_user_resolution_db import World
 
@@ -67,7 +68,7 @@ async def test_query_resolves_only_its_own_supplier_response_not_nearby_text(db)
         b"synthetic provider response",
         [{"subject": "alice", "item_ref": "query:1", "prefill": raw}],
     )
-    await w.lib.show("alice", receipt["material_id"], "app:knowbench")
+    await set_display(w.lib, "alice", receipt["material_id"], "knowbench")
     current = await w.resolver.refresh_mine("alice", "knowbench", initial.id)
     assert current.items[0].status == "resolved"
     assert current.items[0].chosen[0].material_id == receipt["material_id"]

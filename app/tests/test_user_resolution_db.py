@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
+from display_support import set_display
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -137,7 +138,7 @@ class World:
             confirm=True,
         )
         if show:
-            await self.lib.show(subject, material.id, "app:knowbench")
+            await set_display(self.lib, subject, material.id, "knowbench")
         return material, version
 
     async def resolve(self, needs, params=PARAMS, consumer="expert:fa-1@2"):
@@ -519,7 +520,7 @@ async def test_lookup_answers_in_or_out_and_is_rate_limited(world):
     assert await world.resolver.lookup(ALICE, "knowbench", key) == ("absent", None)
     material, _ = await world.report(ALICE, 2025, show=False)
     assert await world.resolver.lookup(ALICE, "knowbench", key) == ("held", "own")
-    await world.lib.show(ALICE, material.id, "app:knowbench")
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     assert await world.resolver.lookup(ALICE, "knowbench", key) == ("shown", "own")
     assert await world.resolver.lookup(BOB, "knowbench", key) == ("absent", None)
     world.resolver.limiter = RateLimiter(1)
@@ -758,7 +759,7 @@ async def test_announcements_match_by_disclosure_window_topics_and_class(world):
             ),
             confirm=True,
         )
-        await world.lib.show(ALICE, material.id, "app:knowbench")
+        await set_display(world.lib, ALICE, material.id, "knowbench")
         return material
 
     buyback = await announce("回购.csv", date(2027, 1, 10), ("equity",))
@@ -848,7 +849,7 @@ async def test_periodic_results_topic_reuses_untagged_report(db, world, doc_type
         ),
         confirm=True,
     )
-    await world.lib.show(ALICE, material.id, "app:knowbench")
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     repo = SqlUserResolutionRepository(lambda: db)
     key = DescriptionKey(
         subject=MAOTAI,
@@ -882,7 +883,7 @@ async def test_nonperiodic_results_still_requires_topic_match(db, world):
         ),
         confirm=True,
     )
-    await world.lib.show(ALICE, material.id, "app:knowbench")
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     repo = SqlUserResolutionRepository(lambda: db)
     key = DescriptionKey(
         subject=MAOTAI,
@@ -919,7 +920,7 @@ async def test_confirmed_reading_is_not_overwritten_by_same_material_other_readi
         ),
         confirm=True,
     )
-    await world.lib.show(ALICE, material.id, "app:knowbench")
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     processing = await world.runs.issue_processing("knowfeed", ALICE, material.id, 1)
     pages = await world.runs.write_rendition(
         "knowfeed", processing.id, "pages", "p1", b'[{"page":1,"text":"report"}]'
@@ -1058,3 +1059,18 @@ async def test_concurrent_public_delivery_reports_one_creator_and_preserves_corr
         for c in candidates
         if c.material_id == material.id
     ] == [(1, original.disclosed_on)]
+
+
+async def test_resolution_requires_this_app_and_version(world):
+    material, _ = await world.report(ALICE, 2025)
+    await world.lib.add_version(ALICE, material.id, None, CSV + b"2025-2")
+    await set_display(world.lib, ALICE, material.id, "knowlab", version_no=2)
+    found = await world.resolve([annual()])
+    assert [c.version_no for c in found.items[0].chosen] == [1]
+    offered = await world.lib.column(ALICE, "knowbench")
+    assert [e.version.version_no for e in offered] == [1]
+    assert [e.version.version_no for e in await world.lib.column(ALICE, "knowlab")] == [
+        2
+    ]
+    await set_display(world.lib, ALICE, material.id, "knowbench", visible=False)
+    assert (await world.resolve([annual()])).items[0].status == "not_shown"

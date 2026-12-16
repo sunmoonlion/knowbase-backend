@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime
 from typing import Protocol
 
+from app.domain.display import (
+    DisplayDecision,
+    DisplayPreview,
+    DisplayReceipt,
+    DisplayRequest,
+)
 from app.domain.user_library import (
     Account,
     ContentVersion,
@@ -130,6 +137,7 @@ class UserLibraryRepository(Protocol):
         acting_app: str | None,
         at: datetime,
         grant_id: str | None = None,
+        display_id: str | None = None,
     ) -> None: ...
 
     async def remove(self, material_id: str, subject: str, at: datetime) -> None: ...
@@ -154,9 +162,21 @@ class UserLibraryRepository(Protocol):
 
     async def uses_of(self, subject: str, material_id: str) -> list[Use]: ...
 
+    async def display_preview(
+        self, subject: str, request: DisplayRequest, at: datetime
+    ) -> DisplayPreview: ...
+    async def decide_display(
+        self, subject: str, action: DisplayDecision, at: datetime
+    ) -> DisplayReceipt: ...
+    async def display_receipt(
+        self, subject: str, operation_id: uuid.UUID
+    ) -> DisplayReceipt: ...
+
+    async def display_column(self, subject: str, use: str) -> list[ShelfEntry]: ...
+
     async def material_ids_with_use(self, subject: str, use: str) -> set[str]: ...
 
-    async def live_uses(self, subject: str) -> dict[str, list[str]]:
+    async def live_uses(self, subject: str) -> dict[str, list[Use]]:
         """这个用户每份资料有效的用途（按资料记的那几种）。"""
         ...
 

@@ -91,12 +91,13 @@ class SqlUserResolutionRepository:
     ) -> list[Candidate]:
         """请的人名下、描述对得上这一条的资料（确认过的描述、当前词表；产出区的不算）。
 
-        每份取他能用的那一版（所有者当前版，买家成交那一版）；禁用的也列出来、标不能用。
+        核对当前可用版与另行展示的确切旧版；禁用的也列出来、标不能用。
         """
         shown = exists().where(
             UserDataUse.subject == subject,
             UserDataUse.item_id == UserDataItem.id,
             UserDataUse.use == f"app:{app}",
+            UserDataUse.version_no == UserDataVersion.version_no,
             UserDataUse.withdrawn_at.is_(None),
         )
         number = func.coalesce(UserDataHolding.version_no, UserDataItem.current_version)
@@ -107,7 +108,10 @@ class SqlUserResolutionRepository:
                 UserDataVersion,
                 and_(
                     UserDataVersion.item_id == UserDataItem.id,
-                    UserDataVersion.version_no == number,
+                    or_(
+                        UserDataVersion.version_no == number,
+                        and_(UserDataHolding.version_no.is_(None), shown),
+                    ),
                 ),
             )
             .where(
@@ -218,6 +222,7 @@ class SqlUserResolutionRepository:
             UserDataUse.subject == subject,
             UserDataUse.item_id == UserDataItem.id,
             UserDataUse.use == f"app:{app}",
+            UserDataUse.version_no == UserDataVersion.version_no,
             UserDataUse.withdrawn_at.is_(None),
         )
         number = func.coalesce(UserDataHolding.version_no, UserDataItem.current_version)
@@ -234,7 +239,10 @@ class SqlUserResolutionRepository:
                 UserDataVersion,
                 and_(
                     UserDataVersion.item_id == UserDataItem.id,
-                    UserDataVersion.version_no == number,
+                    or_(
+                        UserDataVersion.version_no == number,
+                        and_(UserDataHolding.version_no.is_(None), shown),
+                    ),
                 ),
             )
             .where(

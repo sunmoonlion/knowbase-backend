@@ -15,6 +15,7 @@ from datetime import date, timedelta
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from display_support import set_display
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -91,7 +92,7 @@ async def test_delegation_needs_display_and_append_is_a_new_grant(world):
         403,
         "not_shown",
     )
-    await world.lib.show(ALICE, material.id, "app:knowbench")
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     grant = await world.runs.grant_by_user(
         ALICE, "knowbench", "delegation", "task-1", ask
     )
@@ -108,7 +109,7 @@ async def test_delegation_needs_display_and_append_is_a_new_grant(world):
 
     # 运行中追加：同一件事新签一条，已签的不扩大
     other, w1 = await world.upload(ALICE, "b.csv", CSV + b"9,9\n")
-    await world.lib.show(ALICE, other.id, "app:knowbench")
+    await set_display(world.lib, ALICE, other.id, "knowbench")
     more = await world.runs.grant_by_user(
         ALICE,
         "knowbench",
@@ -124,7 +125,7 @@ async def test_delegation_needs_display_and_append_is_a_new_grant(world):
     )
     # 别人的同名事不能借来追加
     theirs, x1 = await world.upload(BOB)
-    await world.lib.show(BOB, theirs.id, "app:knowbench")
+    await set_display(world.lib, BOB, theirs.id, "knowbench")
     await refused(
         world.runs.grant_by_user(
             BOB,
@@ -173,7 +174,7 @@ async def test_session_signs_one_small_grant_per_first_read(world):
     shown = []
     for n in range(3):
         material, _ = await world.upload(ALICE, f"{n}.csv", CSV + bytes([48 + n]))
-        await world.lib.show(ALICE, material.id, "app:knowbench")
+        await set_display(world.lib, ALICE, material.id, "knowbench")
         shown.append(material.id)
     hidden, _ = await world.upload(ALICE, "hidden.csv", CSV + b"h")
     await refused(world.runs.register_session(ALICE, "knowlab"), 422, "app_invalid")
@@ -220,7 +221,7 @@ async def test_session_hints_once_when_reads_pass_fifty(world):
     hints = []
     for n in range(51):
         material, _ = await world.upload(ALICE, f"m{n}.csv", CSV + str(n).encode())
-        await world.lib.show(ALICE, material.id, "app:knowbench")
+        await set_display(world.lib, ALICE, material.id, "knowbench")
         _, total, hint = await world.runs.session_read(
             ALICE, "knowbench", session.id, material.id
         )
@@ -384,7 +385,7 @@ async def test_frozen_binding_of_bought_data_is_checked_against_its_binder(world
 
 async def test_knowlab_test_grants_are_fixed_sets(world):
     material, v1 = await world.upload(ALICE)
-    await world.lib.show(ALICE, material.id, "app:knowlab")
+    await set_display(world.lib, ALICE, material.id, "knowlab")
     ask = [item(v1, "display", "app:knowlab")]
     await refused(
         world.runs.grant_by_service("knowmart", "test", ALICE, "t-1", ask),
@@ -695,7 +696,7 @@ async def test_processing_reads_one_version_and_writes_renditions(world):
     assert reads[0]["operation"] == "process"
 
     # 钉住读法：读的就是那一个读法版本
-    await world.lib.show(ALICE, material.id, "app:knowbench")
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     pinned = item(
         v1,
         "display",
@@ -768,7 +769,7 @@ async def test_text_and_pages_live_in_postgres(world):
     )
     assert again.rendition_no == 2
 
-    await world.lib.show(ALICE, material.id, "app:knowbench")
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     run = await world.runs.grant_by_user(
         ALICE,
         "knowbench",
@@ -851,7 +852,7 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
         422,
         "output_immutable",
     )
-    await world.lib.show(ALICE, material.id, "app:knowbench")
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     await refused(
         world.runs.grant_by_user(
             ALICE,
@@ -866,7 +867,7 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
 
     # 转为数据：新的一份，进「我上传的」；上游有只许本人用的，不能升档
     data, data_v1 = await world.upload(ALICE, "input.csv")
-    await world.lib.show(ALICE, data.id, "app:knowbench")
+    await set_display(world.lib, ALICE, data.id, "knowbench")
     grant = await world.runs.grant_by_user(
         ALICE,
         "knowbench",
@@ -929,7 +930,7 @@ async def test_output_license_cap_follows_what_was_read_under_its_basis(world):
     sale, s1 = await world.upload(ALICE, "sale.csv", license_="sale", attest=True)
     own, o1 = await world.upload(ALICE, "own.csv", CSV + b"8,8\n")
     for m in (sale, own):
-        await world.lib.show(ALICE, m.id, "app:knowbench")
+        await set_display(world.lib, ALICE, m.id, "knowbench")
     both = [item(s1, "display", "app:knowbench"), item(o1, "display", "app:knowbench")]
 
     async def output(run, **provenance):
@@ -1027,7 +1028,7 @@ async def test_output_basis_is_what_was_stored_and_knowlab_refs_are_found(world)
     }
     assert output_basis({}) == {}
     own, o1 = await world.upload(ALICE, "own.csv", CSV + b"6,6\n")
-    await world.lib.show(ALICE, own.id, "app:knowlab")
+    await set_display(world.lib, ALICE, own.id, "knowlab")
     grant = await world.runs.grant_by_service(
         "knowlab", "test", ALICE, "lab-1", [item(o1, "display", "app:knowlab")]
     )
@@ -1051,7 +1052,7 @@ async def test_output_basis_is_what_was_stored_and_knowlab_refs_are_found(world)
 async def test_owner_delete_keeps_buyers_but_disable_stops_everyone(world):
     material, v1 = await world.upload(ALICE, license_="sale", attest=True)
     await world.lib.purchase(ALICE, material.id, BOB, "tx-1")
-    await world.lib.show(BOB, material.id, "app:knowbench")
+    await set_display(world.lib, BOB, material.id, "knowbench")
     ask = [item(v1, "display", "app:knowbench")]
     grant = await world.runs.grant_by_user(BOB, "knowbench", "delegation", "b-1", ask)
     await world.lib.remove(ALICE, material.id)
@@ -1479,6 +1480,18 @@ async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes
     _, second = await world.lib.add_version(
         ALICE, material.id, "report.csv", CSV if same_bytes else CSV + b"2"
     )
+    await refused(
+        world.runs.grant_by_user(
+            ALICE,
+            "knowbench",
+            "delegation",
+            "unauthorized-v2",
+            [item(second, "display", "app:knowbench")],
+        ),
+        403,
+        "not_shown",
+    )
+    await set_display(world.lib, ALICE, material.id, "knowbench", version_no=2)
     grant = await world.runs.grant_by_user(
         ALICE,
         "knowbench",
@@ -1506,7 +1519,7 @@ async def test_run_loses_purchased_input_only_after_last_entitlement_is_revoked(
             await session.execute(
                 text("UPDATE user_data_holding SET version_no=NULL WHERE ref='trade-a'")
             )
-    await world.lib.show(BOB, material.id, "app:knowbench")
+    await set_display(world.lib, BOB, material.id, "knowbench")
     grant = await world.runs.grant_by_user(
         BOB,
         "knowbench",
@@ -1527,3 +1540,82 @@ async def test_run_loses_purchased_input_only_after_last_entitlement_is_revoked(
         await world.runs.read(
             "knowbench", "runner", grant.id, material.id, None, "content"
         )
+
+
+async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(world):
+    from app.domain.display import DisplayDecision, DisplayRequest, DisplayTarget
+
+    lib = world.lib
+    material, v1 = await world.upload(ALICE, display_to="knowbench")
+    _, v2 = await lib.add_version(ALICE, material.id, None, CSV + b"2026,3")
+    request = DisplayRequest(
+        app="knowbench",
+        visible=False,
+        targets=(DisplayTarget(material_id=material.id, version_no=1),),
+    )
+
+    def action(preview):
+        return DisplayDecision(
+            operation_id=uuid.uuid4(),
+            request=request,
+            preview_id=preview.preview_id,
+            revision=preview.revision,
+        )
+
+    earlier = await lib.display_preview(ALICE, request)
+    grant = await world.runs.grant_by_user(
+        ALICE,
+        "knowbench",
+        "delegation",
+        "signed-v1",
+        [item(v1, "display", "app:knowbench")],
+    )
+    await refused(lib.decide_display(ALICE, action(earlier)), 409, "preview_changed")
+    new = await lib.display_preview(ALICE, request)
+    assert [str(g.grant_id) for g in new.unchanged_grants] == [grant.id]
+    change = action(new)
+    receipt = await lib.decide_display(ALICE, change)
+    assert receipt == await lib.decide_display(ALICE, change)
+    assert not await lib.column(ALICE, "knowbench")
+    assert (
+        await world.runs.read(
+            "knowbench", "runner", grant.id, material.id, 1, "content"
+        )
+    ).content == CSV
+    for v in (v1, v2):
+        await refused(
+            world.runs.grant_by_user(
+                ALICE,
+                "knowbench",
+                "delegation",
+                "new-task",
+                [item(v, "display", "app:knowbench")],
+            ),
+            403,
+            "not_shown",
+        )
+    await world.runs.revoke_by_user(ALICE, grant.id)
+    await refused(
+        world.runs.read("knowbench", "runner", grant.id, material.id, 1, "content"),
+        403,
+        "grant_inactive",
+    )
+    await set_display(lib, ALICE, material.id, "knowbench", version_no=2)
+    assert await lib.decide_display(ALICE, change) == receipt
+    assert [e.version.version_no for e in await lib.column(ALICE, "knowbench")] == [2]
+
+
+async def test_display_change_between_format_fetch_and_release(world, monkeypatch):
+    material, _ = await world.upload(ALICE, display_to="knowlab")
+    fetch = world.objects.get
+
+    async def hide(key):
+        data = await fetch(key)
+        await set_display(world.lib, ALICE, material.id, "knowlab", visible=False)
+        return data
+
+    monkeypatch.setattr(world.objects, "get", hide)
+    await refused(
+        world.lib.read_format(ALICE, "knowlab", material.id, 1), 404, "item_not_found"
+    )
+    assert not await sql(world.db, "select count(*) from user_data_read")

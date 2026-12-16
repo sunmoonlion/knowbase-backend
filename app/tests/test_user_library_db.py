@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from display_support import set_display
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -61,7 +62,7 @@ async def test_upload_records_material_first_version_and_owner_holding(db):
         ),
         confirm=True,
     )
-    assert material.owner == ALICE and material.legacy_app is None
+    assert material.owner == ALICE
     assert material.content_origin == "upload" and material.license == "self"
     assert material.description.status == "confirmed"
     assert material.description.data_format == "pdf"
@@ -71,14 +72,13 @@ async def test_upload_records_material_first_version_and_owner_holding(db):
     assert [(e.material.id, e.category, e.version.version_no) for e in shelf] == [
         (material.id, "uploaded", 1)
     ]
-    # 缓存栏是当前版本，app 为空（不按应用分区）
     assert (
         await sql(
             db,
-            "SELECT app FROM user_data_item WHERE id = :id",
+            "SELECT sha256 FROM user_data_item WHERE id = :id",
             id=uuid.UUID(material.id),
         )
-        is None
+        == version.sha256
     )
     assert await lib.shelf(BOB) == []
 
@@ -340,42 +340,51 @@ async def test_migration_backfills_old_rows():
             )
             == 1
         )
-        # 原来的分区照原范围展示；已删的不建展示
+        # 无版本的应用展示标记不授权任何内容版本。
         assert (
             await sql(
                 db,
                 "SELECT count(*) FROM user_data_use WHERE use = 'app:knowbench'",
             )
-            == 2
+            == 0
         )
         shelf = await SqlUserLibraryRepository(lambda: db).shelf("alice")
         assert sorted(e.material.name for e in shelf) == ["bought.csv", "kept.csv"]
-        assert all(e.material.legacy_app == "knowbench" for e in shelf)
+        assert (
+            await sql(
+                db,
+                "SELECT count(*) FROM pg_attribute WHERE "
+                "attrelid='user_data_item'::regclass "
+                "AND NOT attisdropped "
+                "AND attname IN ('app','origin','origin_ref','no_resale')",
+            )
+            == 0
+        )
     finally:
         async with engine.begin() as c:
             await c.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         await engine.dispose()
 
 
-# —— 块 1b：展示即同意、账号默认、名下专家、买家使用权 ——
+# —— 块 1b：按版本展示、账号默认、名下专家、买家使用权 ——
 
 
 async def test_columns_follow_the_display_buttons(db):
     lib = library(db)
     material, _ = await lib.upload(ALICE, "table.csv", CSV)
     assert await lib.column(ALICE, "knowbench") == []
-    await lib.show(ALICE, material.id, "app:knowbench")
-    await lib.show(ALICE, material.id, "app:knowbench")  # 再点一次不多出一条
+    await set_display(lib, ALICE, material.id, "knowbench")
+    await set_display(lib, ALICE, material.id, "knowbench")  # 再点一次不多出一条
     assert [e.material.id for e in await lib.column(ALICE, "knowbench")] == [
         material.id
     ]
     assert await lib.column(ALICE, "knowlab") == []
     assert [u.use for u in await lib.uses(ALICE, material.id)] == ["app:knowbench"]
-    await lib.hide(ALICE, material.id, "app:knowbench")
+    await set_display(lib, ALICE, material.id, "knowbench", visible=False)
     assert await lib.column(ALICE, "knowbench") == []
     await refused(lib.show(ALICE, material.id, "app:other"), 422, "use_invalid")
     await refused(lib.column(ALICE, "nowhere"), 422, "column_invalid")
-    await refused(lib.show(BOB, material.id, "app:knowlab"), 404, "item_not_found")
+    await refused(set_display(lib, BOB, material.id, "knowlab"), 404, "item_not_found")
 
 
 async def test_default_display_needs_the_owner_to_have_seen_it(db):
@@ -410,7 +419,7 @@ async def test_market_is_for_owners_and_experts_must_be_pushed_first(db):
     # 买家：能展示给自己的应用，不能交给 knowmart
     holding = await lib.purchase(ALICE, material.id, BOB, "tx-7")
     assert (holding.version_no, holding.license) == (1, "self")
-    await lib.show(BOB, material.id, "app:knowlab")
+    await set_display(lib, BOB, material.id, "knowlab")
     await refused(lib.show(BOB, material.id, "market"), 422, "not_owner")
 
 

@@ -94,7 +94,6 @@ class MaterialRead(BaseModel):
     current_version: int
     created_at: datetime
     deleted: bool
-    legacy_app: str | None
     # 出处：产出（哪个应用、任务、运行、输入组合）、转为数据（从哪份产出转来）
     provenance: dict[str, object] | None = None
 
@@ -146,15 +145,15 @@ class VocabularyRead(BaseModel):
     collectable: dict[str, list[str]] = Field(default_factory=dict)
 
 
-# —— 块 1b：展示即同意、账号设置、名下专家、买家使用权 ——
+# —— 块 1b：按版本展示、账号设置、名下专家、买家使用权 ——
 
 
 class UseIn(BaseModel):
-    """展示给 `app:knowbench` / `app:knowlab`、交给 `market`、绑给 `expert:<专家>`。"""
+    """交给市场或绑定名下专家。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    use: str = Field(min_length=3, max_length=80)
+    use: str = Field(pattern=r"^(market|expert:[A-Za-z0-9._-]{1,64})$")
 
 
 class UseRead(BaseModel):
@@ -163,18 +162,6 @@ class UseRead(BaseModel):
     created_via: str
     version_no: int | None
     material_id: str | None = None
-
-
-class BulkUseIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    material_ids: list[str] = Field(min_length=1, max_length=200)
-    use: str = Field(min_length=3, max_length=80)
-    on: bool
-
-
-class BulkUseRead(BaseModel):
-    done: int
 
 
 class AccountIn(BaseModel):

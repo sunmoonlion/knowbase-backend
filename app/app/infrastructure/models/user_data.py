@@ -25,34 +25,23 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.models.base import Base, TimestampMixin
 
-_APPS = "('knowbench', 'knowlab', 'knowmart')"
-
 
 class UserDataItem(TimestampMixin, Base):
     """用户资料：一份上传、代采或买来的文件。
 
-    v1 按「用户 × 应用」分区（SDD 0042，10-28 已删）；第四版（SDD 0043）里一行就是
-    一份资料：不按应用分区（`app` 只留给 v1 时代的旧行），内容版本另记在
-    `user_data_version`，这里的 sha256、object_key、size_bytes、media_type
-    缓存当前版本。
+    当前版本元数据缓存在资料上，完整版本在 user_data_version 中。
     """
 
     __tablename__ = "user_data_item"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     owner_subject: Mapped[str] = mapped_column(String(255), nullable=False)
-    app: Mapped[str | None] = mapped_column(String(16))
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     media_type: Mapped[str] = mapped_column(String(120), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    origin: Mapped[str] = mapped_column(String(16), nullable=False)
-    origin_ref: Mapped[str | None] = mapped_column(String(255))
     object_key: Mapped[str] = mapped_column(Text, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # 买来、卖家写明不许转卖的（Fable 评审 P2-16）
-    no_resale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    # —— 第四版（SDD 0043 第 2.1、2.5 节）——
     content_origin: Mapped[str] = mapped_column(
         String(16), nullable=False, default="upload"
     )
@@ -88,7 +77,6 @@ class UserDataItem(TimestampMixin, Base):
     purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
-        CheckConstraint(f"app IN {_APPS}", name="ck_user_data_item_app"),
         Index(
             "ix_user_data_item_description",
             "subject_code",
@@ -120,26 +108,12 @@ class UserDataItem(TimestampMixin, Base):
             postgresql_where=text("subject_code IS NOT NULL"),
         ),
         CheckConstraint("current_version >= 1", name="ck_user_data_item_version"),
-        CheckConstraint(
-            "origin IN ('upload', 'collect', 'purchase')",
-            name="ck_user_data_item_origin",
-        ),
         CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="ck_user_data_item_sha256"),
         CheckConstraint("size_bytes > 0", name="ck_user_data_item_size"),
         Index(
             "ix_user_data_item_owner",
             "owner_subject",
-            "app",
             postgresql_where=text("deleted_at IS NULL"),
-        ),
-        # 同一笔成交、同一次代采只落一份
-        Index(
-            "uq_user_data_item_origin",
-            "owner_subject",
-            "app",
-            "origin_ref",
-            unique=True,
-            postgresql_where=text("origin_ref IS NOT NULL"),
         ),
     )
 
@@ -154,14 +128,14 @@ class UserDataRead(Base):
     )
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     owner_subject: Mapped[str] = mapped_column(String(255), nullable=False)
-    # v1：资料所在的应用分区；第四版：代办这次读的应用（资料不再分区）
+    # 代办这次读取的应用
     app: Mapped[str | None] = mapped_column(String(16))
     item_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     version_no: Mapped[int | None] = mapped_column(Integer)
     reader: Mapped[str] = mapped_column(String(255), nullable=False)
     operation: Mapped[str] = mapped_column(String(20), nullable=False)
-    # 第四版的运行授权（v1 时代的旧行是 v1 授权的编号，那张表已删）
+    # 本次读取依据的运行授权
     grant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     # 第四版：受益人（请专家的人；专家绑定的数据所有者是作者）与读的一方是谁
     beneficiary: Mapped[str | None] = mapped_column(String(255))
@@ -365,6 +339,16 @@ class UserDataBindingFreeze(Base):
     use: Mapped[str] = mapped_column(String(160), primary_key=True)
 
 
+class UserDataDisplayDecision(Base):
+    __tablename__ = "user_data_display_decision"
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    operation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    preview: Mapped[dict] = mapped_column(JSONB)
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class UserDataUse(Base):
     """同意依据（第四版）：用户本人同意一份资料给哪种用途（SDD 0043 第 2.3 节）。
 
@@ -399,7 +383,23 @@ class UserDataUse(Base):
             "item_id",
             "use",
             unique=True,
-            postgresql_where=text("withdrawn_at IS NULL AND item_id IS NOT NULL"),
+            postgresql_where=text(
+                "withdrawn_at IS NULL AND item_id IS NOT NULL AND use NOT LIKE 'app:%'"
+            ),
+        ),
+        CheckConstraint(
+            "use NOT LIKE 'app:%' OR (use IN ('app:knowbench','app:knowlab')"
+            " AND item_id IS NOT NULL AND version_no IS NOT NULL AND version_no > 0)",
+            name="ck_version_display",
+        ),
+        Index(
+            "uq_version_display_live",
+            "subject",
+            "item_id",
+            "use",
+            "version_no",
+            unique=True,
+            postgresql_where=text("withdrawn_at IS NULL AND use LIKE 'app:%'"),
         ),
         Index(
             "uq_user_data_use_account_live",

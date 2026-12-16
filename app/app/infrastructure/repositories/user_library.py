@@ -1,6 +1,6 @@
 """资料库的记录（PostgreSQL，SDD 0043 第二节）。
 
-资料就是 `user_data_item` 的一行：v1 时代的几栏（sha256、object_key、size_bytes、
+资料就是 `user_data_item` 的一行：当前版本的几栏（sha256、object_key、size_bytes、
 media_type）缓存当前版本；内容版本、使用权、改动记录在各自的表里。
 """
 
@@ -12,11 +12,17 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import cast
 
-from sqlalchemy import and_, delete, exists, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.domain.display import (
+    DisplayDecision,
+    DisplayPreview,
+    DisplayReceipt,
+    DisplayRequest,
+)
 from app.domain.user_data import conflict, not_found
 from app.domain.user_library import (
     PUBLIC_OWNER,
@@ -36,6 +42,7 @@ from app.infrastructure.models.user_data import (
     UserDataAccount,
     UserDataBindingFreeze,
     UserDataDeletion,
+    UserDataDisplayDecision,
     UserDataExpert,
     UserDataHolding,
     UserDataItem,
@@ -48,7 +55,7 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
-from app.infrastructure.repositories import platform_consent
+from app.infrastructure.repositories import display, platform_consent
 
 
 def _rendition(row: UserDataRendition) -> Rendition:
@@ -74,16 +81,6 @@ async def _renditions(session: AsyncSession, version_id: str) -> list[Rendition]
         .order_by(UserDataRendition.kind, UserDataRendition.rendition_no)
     )
     return [_rendition(row) for row in rows.scalars()]
-
-
-ORIGIN_OF_BASIS = {
-    "upload": "upload",
-    "collect": "collect",
-    "purchase": "purchase",
-    "reference": "collect",
-    "output": "upload",
-    "convert": "upload",
-}
 
 
 def _uuid(value: str) -> uuid.UUID | None:
@@ -123,7 +120,6 @@ def _material(row: UserDataItem) -> Material:
         created_at=row.created_at,
         deleted_at=row.deleted_at,
         disabled_at=row.disabled_at,
-        legacy_app=row.app,
         provenance=dict(row.provenance) if row.provenance is not None else None,
         purged_at=row.purged_at,
     )
@@ -187,16 +183,12 @@ async def insert_material(
     row = UserDataItem(
         id=uuid.UUID(material.id),
         owner_subject=material.owner,
-        app=material.legacy_app,
         name=material.name,
         media_type=version.media_type,
         size_bytes=version.size_bytes,
         sha256=version.sha256,
-        origin=ORIGIN_OF_BASIS[holding.basis],
-        origin_ref=None,
         object_key=version.object_key,
         created_at=material.created_at,
-        no_resale=False,
         content_origin=material.content_origin,
         license=material.license,
         current_version=1,
@@ -655,9 +647,30 @@ class SqlUserLibraryRepository:
         acting_app: str | None,
         at: datetime,
         grant_id: str | None = None,
+        display_id: str | None = None,
     ) -> None:
         """读数留痕：只记编号不记内容；app 记代办这次读的应用。"""
         async with self._sessions()() as session:
+            if display_id:
+                key = uuid.UUID(material_id)
+                material = await session.get(UserDataItem, key, with_for_update=True)
+                shown = await session.get(
+                    UserDataUse, uuid.UUID(display_id), with_for_update=True
+                )
+                if (
+                    not material
+                    or material.disabled_at
+                    or material.purged_at
+                    or not shown
+                    or shown.withdrawn_at
+                    or shown.subject != reader
+                    or shown.item_id != key
+                    or (shown.use != "market" and shown.version_no != version_no)
+                    or not await session.scalar(
+                        covering_holding(reader, key, version_no).limit(1)
+                    )
+                ):
+                    raise not_found()
             session.add(
                 UserDataRead(
                     at=at,
@@ -893,6 +906,76 @@ class SqlUserLibraryRepository:
             )
             return [_use(r) for r in rows.scalars()]
 
+    async def display_preview(
+        self, subject: str, request: DisplayRequest, at: datetime
+    ) -> DisplayPreview:
+        async with self._sessions()() as session:
+            await platform_consent.lock_scope(session, subject)
+            return await display.impact(session, subject, request, at)
+
+    async def decide_display(
+        self, subject: str, action: DisplayDecision, at: datetime
+    ) -> DisplayReceipt:
+        async with self._sessions()() as session, session.begin():
+            return await display.decide(session, subject, action, at)
+
+    async def display_receipt(
+        self, subject: str, operation_id: uuid.UUID
+    ) -> DisplayReceipt:
+        async with self._sessions()() as session:
+            row = await session.get(UserDataDisplayDecision, (subject, operation_id))
+            if row is None:
+                raise not_found("decision")
+            return display.receipt(row)
+
+    async def display_column(self, subject: str, use: str) -> list[ShelfEntry]:
+        item, holding, version, shown = (
+            UserDataItem,
+            UserDataHolding,
+            UserDataVersion,
+            UserDataUse,
+        )
+        stmt = (
+            select(item, holding, version)
+            .select_from(shown)
+            .join(item, item.id == shown.item_id)
+            .join(
+                version,
+                and_(
+                    version.item_id == item.id, version.version_no == shown.version_no
+                ),
+            )
+            .join(
+                holding,
+                and_(
+                    holding.item_id == item.id,
+                    holding.subject == subject,
+                    holding.ended_at.is_(None),
+                    or_(
+                        holding.version_no.is_(None),
+                        holding.version_no == shown.version_no,
+                    ),
+                ),
+            )
+            .where(
+                shown.subject == subject,
+                shown.use == use,
+                shown.withdrawn_at.is_(None),
+                item.disabled_at.is_(None),
+                item.purged_at.is_(None),
+            )
+            .order_by(
+                shown.created_at.desc(), shown.id, holding.created_at.desc(), holding.id
+            )
+        )
+        async with self._sessions()() as session:
+            rows = await session.execute(stmt)
+            result: dict[uuid.UUID, ShelfEntry] = {}
+            for m, h, v in rows:
+                if v.id not in result:
+                    result[v.id] = ShelfEntry(_material(m), _holding(h), _version(v))
+            return list(result.values())
+
     async def material_ids_with_use(self, subject: str, use: str) -> set[str]:
         async with self._sessions()() as session:
             rows = await session.execute(
@@ -905,10 +988,10 @@ class SqlUserLibraryRepository:
             )
             return {str(r) for r in rows.scalars()}
 
-    async def live_uses(self, subject: str) -> dict[str, list[str]]:
+    async def live_uses(self, subject: str) -> dict[str, list[Use]]:
         async with self._sessions()() as session:
             rows = await session.execute(
-                select(UserDataUse.item_id, UserDataUse.use)
+                select(UserDataUse)
                 .where(
                     UserDataUse.subject == subject,
                     UserDataUse.withdrawn_at.is_(None),
@@ -916,9 +999,10 @@ class SqlUserLibraryRepository:
                 )
                 .order_by(UserDataUse.created_at, UserDataUse.use)
             )
-            found: dict[str, list[str]] = {}
-            for item_id, use in rows.all():
-                found.setdefault(str(item_id), []).append(use)
+            found: dict[str, list[Use]] = {}
+            for row in rows.scalars():
+                if row.use.startswith(("app:", "market", "expert:")):
+                    found.setdefault(str(row.item_id), []).append(_use(row))
             return found
 
     # —— 管理端（0044 第四节）：用量、词表、禁用 ——
@@ -1186,6 +1270,9 @@ async def _ensure_use(session: AsyncSession, use: Use) -> Use:
         select(UserDataUse).where(
             UserDataUse.subject == use.subject,
             item,
+            UserDataUse.version_no == use.version_no
+            if use.use.startswith("app:")
+            else true(),
             UserDataUse.use == use.use,
             UserDataUse.withdrawn_at.is_(None),
         )

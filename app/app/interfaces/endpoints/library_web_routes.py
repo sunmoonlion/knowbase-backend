@@ -22,6 +22,12 @@ from app.application.errors.exceptions import AppException
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.cross_app import clean_origin, known_apps
+from app.domain.display import (
+    DisplayDecision,
+    DisplayPreview,
+    DisplayReceipt,
+    DisplayRequest,
+)
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.recognition import Recognition
 from app.domain.security import Principal
@@ -43,8 +49,6 @@ from app.interfaces.http.middleware.auth import get_web_current_user
 from app.interfaces.schemas.user_library import (
     AccountIn,
     AccountRead,
-    BulkUseIn,
-    BulkUseRead,
     DescriptionIn,
     ExpertRead,
     HistoryEntryRead,
@@ -90,9 +94,10 @@ async def _web_entry(
     service: UserLibraryService, subject: str, material_id: str
 ) -> WebEntryRead:
     entry = await _call(lambda: service.get(subject, material_id))
-    shown = await service.shown(subject)
+    shown = await service.shown(subject, [entry])
     return WebEntryRead(
-        **_entry(entry, subject).model_dump(), shown=shown.get(entry.material.id, [])
+        **_entry(entry, subject).model_dump(),
+        shown=shown[(entry.material.id, entry.version.version_no)],
     )
 
 
@@ -185,11 +190,11 @@ async def recognize(
 @router.get("/materials", response_model=list[WebEntryRead])
 async def shelf(user: WebUser, service: Library, category: str | None = None):
     entries = await _call(lambda: service.shelf(user.subject, category))
-    shown = await service.shown(user.subject)
+    shown = await service.shown(user.subject, entries)
     return [
         WebEntryRead(
             **_entry(e, user.subject).model_dump(),
-            shown=shown.get(e.material.id, []),
+            shown=shown[(e.material.id, e.version.version_no)],
         )
         for e in entries
     ]
@@ -433,6 +438,21 @@ async def consent_processing(
 # —— 展示按钮、产出转为数据 ——
 
 
+@router.post("/display/preview", response_model=DisplayPreview)
+async def display_preview(payload: DisplayRequest, user: WebUser, service: Library):
+    return await _call(lambda: service.display_preview(user.subject, payload))
+
+
+@router.post("/display/decisions", response_model=DisplayReceipt)
+async def decide_display(payload: DisplayDecision, user: WebUser, service: Library):
+    return await _call(lambda: service.decide_display(user.subject, payload))
+
+
+@router.get("/display/decisions/{operation_id}", response_model=DisplayReceipt)
+async def display_receipt(operation_id: UUID, user: WebUser, service: Library):
+    return await _call(lambda: service.display_receipt(user.subject, operation_id))
+
+
 @router.get("/materials/{material_id}/uses", response_model=list[UseRead])
 async def list_uses(material_id: str, user: WebUser, service: Library):
     return [
@@ -460,16 +480,6 @@ async def hide(
     use: str = Query(min_length=3, max_length=80),
 ):
     await _call(lambda: service.hide(user.subject, material_id, use))
-
-
-@router.post("/uses/bulk", response_model=BulkUseRead)
-async def show_many(payload: BulkUseIn, user: WebUser, service: Library):
-    done = await _call(
-        lambda: service.show_many(
-            user.subject, payload.material_ids, payload.use, on=payload.on
-        )
-    )
-    return BulkUseRead(done=done)
 
 
 @router.post(

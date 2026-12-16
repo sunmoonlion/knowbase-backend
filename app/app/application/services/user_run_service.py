@@ -518,10 +518,20 @@ class UserRunService:
         else:
             if not holdings:
                 raise not_found()
-            holding = next((h for h in holdings if h.version_no is None), holdings[0])
-            number = holding.version_no or material.current_version
-            if not await self.runs.has_use(subject, material.id, session.scope_use):
+            choices = {
+                u.version_no
+                for u in await self.library.uses_of(subject, material.id)
+                if u.use == session.scope_use
+                and u.version_no is not None
+                and any(h.covers(u.version_no) for h in holdings)
+            }
+            if not choices:
                 raise denied("not_shown", f"not shown to {app}")
+            if version_no is None and len(choices) > 1:
+                raise refused("version_required", "select one displayed version")
+            number = version_no if version_no is not None else next(iter(choices))
+            if number not in choices:
+                raise not_found("granted version")
             basis, basis_ref = "display", session.scope_use
         if version_no is not None and number != version_no:
             raise not_found("granted version")

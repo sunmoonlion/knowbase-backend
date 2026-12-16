@@ -140,16 +140,13 @@ class SqlUserRunRepository:
             UserDataUse.withdrawn_at.is_(None),
         )
         if version_no is not None:
-            query = query.where(
-                UserDataUse.version_no.is_(None)
-                | (UserDataUse.version_no == version_no)
-            )
+            query = query.where(UserDataUse.version_no == version_no)
         return query.limit(1)
 
     async def has_use(
         self, subject: str, material_id: str, use: str, version_no: int | None = None
     ) -> bool:
-        """这个人对这份资料有没有这条有效的同意依据；给了版本号的，依据要不限版本或正是这一版。"""
+        """这个人对这份资料有没有这条有效的同意依据；给了版本号的只认该版。"""
         async with self._sessions()() as session:
             query = self._active_use(subject, uuid.UUID(material_id), use, version_no)
             return await session.scalar(query) is not None

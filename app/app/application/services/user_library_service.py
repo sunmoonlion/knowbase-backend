@@ -22,6 +22,12 @@ from typing import Any
 
 from app.application.ports.user_data import FirstPageReader, UserObjects
 from app.application.ports.user_library import UserLibraryRepository
+from app.domain.display import (
+    DisplayDecision,
+    DisplayPreview,
+    DisplayReceipt,
+    DisplayRequest,
+)
 from app.domain.recognition import Recognition, recognize
 from app.domain.table_format import TableFormat, table_formats
 from app.domain.user_data import (
@@ -207,6 +213,7 @@ class UserLibraryService:
                 use=use,
                 created_at=now,
                 created_via=via,
+                version_no=version.version_no,
                 material_id=material_id,
             )
             for use, via in shown.items()
@@ -235,6 +242,8 @@ class UserLibraryService:
         material = await self._owned(subject, material_id)
         if material.in_output_zone:
             raise refused("output_immutable", "outputs are not revised")
+        if display_to is not None and display_to not in DIRECT_UPLOAD_APPS:
+            raise refused("display_app_invalid", "no column in this app")
         media_type = kind_of(clean_name(name or material.name), content)
         check_size(len(content), await self.repo.bytes_used(subject))
         version = await self._store(
@@ -253,6 +262,7 @@ class UserLibraryService:
                     subject=subject,
                     material_id=material.id,
                     use=f"app:{display_to}",
+                    version_no=version.version_no,
                     created_at=version.created_at,
                     created_via="direct-upload",
                 )
@@ -389,9 +399,17 @@ class UserLibraryService:
     ) -> tuple[ContentVersion, tuple[TableFormat, ...]]:
         """本人挑给应用的资料格式；精确到版本，展示与使用权每次重查。"""
         use = COLUMN_USES.get(actor)
-        if use is None or material_id not in await self.repo.material_ids_with_use(
-            subject, use
-        ):
+        if use is None:
+            raise not_found()
+        display = next(
+            (
+                u
+                for u in await self.repo.uses_of(subject, material_id)
+                if u.use == use and (use == "market" or u.version_no == version_no)
+            ),
+            None,
+        )
+        if display is None:
             raise not_found()
         material, _ = await self._held_version(subject, material_id, version_no)
         if not material.readable:
@@ -419,6 +437,7 @@ class UserLibraryService:
             sha256=version.sha256,
             reader=subject,
             operation="format",
+            display_id=display.id,
             acting_app=actor,
             at=self.now(),
         )
@@ -426,10 +445,25 @@ class UserLibraryService:
 
     # —— 展示与绑定（同意依据，块 1b） ——
 
-    async def show(self, subject: str, material_id: str, use: str) -> Use:
-        """本人点展示按钮：展示给某个应用、交给 knowmart、绑给名下专家。
+    async def display_preview(
+        self, subject: str, request: DisplayRequest
+    ) -> DisplayPreview:
+        return await self.repo.display_preview(subject, request, self.now())
 
-        展示给应用、绑给专家：有使用权的都能点（买来的也能给自己的应用、自用专家用）；
+    async def decide_display(
+        self, subject: str, action: DisplayDecision
+    ) -> DisplayReceipt:
+        return await self.repo.decide_display(subject, action, self.now())
+
+    async def display_receipt(
+        self, subject: str, operation_id: uuid.UUID
+    ) -> DisplayReceipt:
+        return await self.repo.display_receipt(subject, operation_id)
+
+    async def show(self, subject: str, material_id: str, use: str) -> Use:
+        """交给 knowmart 或绑给名下专家。
+
+        绑给专家：有使用权的都能点（买来的也能给自用专家用）；
         交给 knowmart：只有所有者能点（上架时 knowmart 再核许可）。
         """
         checked = check_material_use(use)
@@ -443,31 +477,13 @@ class UserLibraryService:
         return await self._add_use(subject, material.id, checked, "user")
 
     async def hide(self, subject: str, material_id: str, use: str) -> None:
-        """撤展示：停新的解析与授权申请；已签的到期或任务结束为止。
+        """撤交给市场或绑定下一版专家的依据。
 
         取消「绑给专家」只影响下一版，已冻结的 `expert:<专家>@<版本>` 不撤。
         """
         checked = check_material_use(use)
         material, _ = await self._held(subject, material_id)
         await self.repo.withdraw_use(subject, material.id, checked, self.now())
-
-    async def show_many(
-        self, subject: str, material_ids: list[str], use: str, *, on: bool
-    ) -> int:
-        """批量勾或批量撤；返回处理了几份（没有使用权的跳过）。"""
-        done = 0
-        for material_id in dict.fromkeys(material_ids):
-            try:
-                if on:
-                    await self.show(subject, material_id, use)
-                else:
-                    await self.hide(subject, material_id, use)
-            except UserDataError as exc:
-                if exc.status != 404:
-                    raise
-                continue
-            done += 1
-        return done
 
     async def uses(self, subject: str, material_id: str) -> list[Use]:
         material, _ = await self._held(subject, material_id)
@@ -478,20 +494,24 @@ class UserLibraryService:
         use = COLUMN_USES.get(app)
         if use is None:
             raise refused("column_invalid", "no such column")
+        if use.startswith("app:"):
+            return await self.repo.display_column(subject, use)
         shown = await self.repo.material_ids_with_use(subject, use)
         return [e for e in await self.repo.shelf(subject) if e.material.id in shown]
 
-    async def shown(self, subject: str) -> dict[str, list[str]]:
-        """总栏里每份资料展示到哪里（几个小标签，0044 第 2.1 节）：资料 → 用途。"""
-        raw = await self.repo.live_uses(subject)
-        cleaned: dict[str, list[str]] = {}
-        for mid, uses in raw.items():
-            valid_uses = [
-                u for u in uses if u.startswith(("app:", "market", "expert:"))
+    async def shown(
+        self, subject: str, entries: list[ShelfEntry]
+    ) -> dict[tuple[str, int], list[str]]:
+        """总栏的应用标签只对应这行实际展示的版本。"""
+        uses = await self.repo.live_uses(subject)
+        return {
+            (e.material.id, e.version.version_no): [
+                u.use
+                for u in uses.get(e.material.id, [])
+                if not u.use.startswith("app:") or u.version_no == e.version.version_no
             ]
-            if valid_uses:
-                cleaned[mid] = valid_uses
-        return cleaned
+            for e in entries
+        }
 
     # —— knowmart 成批核条目里的资料（后台定时下架用） ——
 

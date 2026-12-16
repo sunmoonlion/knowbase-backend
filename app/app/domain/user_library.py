@@ -1,13 +1,9 @@
 """资料库：数据第四版的用户资料（SDD 0043 第二节）。
 
-和 v1（SDD 0042，按「用户 × 应用」分区，10-28 已删）的不同：
-- 资料不再按应用分区：一份资料归一个用户，出现在哪个应用由同意依据（展示）管；
+- 资料归用户，按应用和版本记录展示选择，实际读取另查授权。
 - 资料有内容版本（内容的替换）与读法（同一版本的派生形态，读法也有版本）；
 - 内容来源挂在资料上，用户取得它的依据（上传、采集、购买、引用、产出）挂在使用权上；
 - 描述用统一词表（`vocabulary.py`，SDD 0049），带确认状态，只有确认过的参与解析。
-
-资料就是 `user_data_item` 的一行（v1 时代的那几栏缓存当前版本），v1 的旧行在迁移 0010
-回填了第 1 版、所有者的使用权与「展示给原来那个应用」。
 """
 
 from __future__ import annotations
@@ -266,8 +262,6 @@ class Material:
     created_at: datetime
     deleted_at: datetime | None = None
     disabled_at: datetime | None = None
-    # v1 时代的应用分区；第四版新传的为空
-    legacy_app: str | None = None
     # 出处：产出、转为数据才有
     provenance: dict[str, object] | None = None
     purged_at: datetime | None = None
@@ -403,11 +397,11 @@ _VERSION_LABEL = re.compile(r"^[0-9][0-9.]{0,31}$")
 
 
 def check_material_use(use: str) -> str:
-    """总栏里按资料点的那几种用途：展示给应用、交给 knowmart、绑给专家（下一版）。
+    """资料级业务只处理交给 knowmart 和绑定专家。按版展示另行决定。
 
     平台过程、订阅、加工另有入口（`platform_use` 等），不走这里。
     """
-    if use in ("app:knowbench", "app:knowlab", "market"):
+    if use == "market":
         return use
     if use.startswith("expert:") and _EXPERT_ID.fullmatch(use.removeprefix("expert:")):
         return use

@@ -1,6 +1,6 @@
 """资料库的内部接口 `user-data/v2`（SDD 0043）：数据第四版，资料不再按应用分区。
 
-v1（`user-data/v1`）10-28 已删（decisions ⑰）。本人接口的身份：
+本人接口的身份：
 `Authorization: Bearer <换来的用户令牌>`，`sub` 是用户；`azp` 不认分区，只记成代办的
 应用（读数留痕里写这一栏）。
 """
@@ -53,8 +53,6 @@ from app.interfaces.schemas.user_library import (
     BindingChecksIn,
     BindingChecksRead,
     BindingStateRead,
-    BulkUseIn,
-    BulkUseRead,
     CollectedOriginalRead,
     ColumnCheckIn,
     ColumnCheckRead,
@@ -84,7 +82,6 @@ from app.interfaces.schemas.user_library import (
     SubscriptionRead,
     SubscriptionScopeIn,
     TableFormatRead,
-    UseIn,
     UseRead,
     VersionRead,
     VocabularyRead,
@@ -169,7 +166,6 @@ def _entry(entry: ShelfEntry, subject: str) -> ShelfEntryRead:
             current_version=m.current_version,
             created_at=m.created_at,
             deleted=m.deleted_at is not None,
-            legacy_app=m.legacy_app,
             provenance=m.provenance,
         ),
         holding=HoldingRead(basis=h.basis, license=h.license, version_no=h.version_no),
@@ -434,7 +430,7 @@ async def remove(
     await _call(lambda: service.remove(owner.subject, material_id))
 
 
-# —— 块 1b：展示即同意、账号设置、名下专家 ——
+# —— 块 1b：按版本展示、账号设置、名下专家 ——
 
 
 def _use(use: Use) -> UseRead:
@@ -464,47 +460,6 @@ async def list_uses(
     return [
         _use(u) for u in await _call(lambda: service.uses(owner.subject, material_id))
     ]
-
-
-@router.post(
-    "/materials/{material_id}/uses",
-    response_model=UseRead,
-    status_code=status.HTTP_201_CREATED,
-)
-async def show(
-    material_id: str,
-    payload: UseIn,
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    """本人点展示按钮（本人的令牌就是同意依据的来源）。"""
-    return _use(
-        await _call(lambda: service.show(owner.subject, material_id, payload.use))
-    )
-
-
-@router.delete("/materials/{material_id}/uses", status_code=status.HTTP_204_NO_CONTENT)
-async def hide(
-    material_id: str,
-    use: str = Query(min_length=3, max_length=80),
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    await _call(lambda: service.hide(owner.subject, material_id, use))
-
-
-@router.post("/uses/bulk", response_model=BulkUseRead)
-async def show_many(
-    payload: BulkUseIn,
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    done = await _call(
-        lambda: service.show_many(
-            owner.subject, payload.material_ids, payload.use, on=payload.on
-        )
-    )
-    return BulkUseRead(done=done)
 
 
 @router.get("/columns/{app}", response_model=list[ShelfEntryRead])

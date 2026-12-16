@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import jsonschema
 import pytest
+from display_support import set_display
 from fastapi import FastAPI
 from joserfc import jwt
 from joserfc.jwk import ECKey
@@ -323,7 +324,7 @@ async def test_registered_input_list_is_scoped_to_each_task_or_session(world):
 
     async def grant_input(filename, task):
         material, version = await world.lib.upload("alice", filename, filename.encode())
-        await world.lib.show("alice", material.id, "app:knowbench")
+        await set_display(world.lib, "alice", material.id, "knowbench")
         grant = await world.runs.grant_by_user(
             "alice",
             "knowbench",
@@ -509,7 +510,7 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
     material, version = await world.lib.upload(
         "alice", "example.txt", b"one pinned text"
     )
-    await world.lib.show("alice", material.id, "app:knowbench")
+    await set_display(world.lib, "alice", material.id, "knowbench")
     task_id = str(uuid4())
     args = {
         "material_id": material.id,
@@ -660,7 +661,7 @@ async def test_exact_method_parent_is_idempotent_and_stays_revoked(world):
     from app.domain.user_data import UserDataError
 
     material, version = await world.lib.upload("alice", "report.txt", b"approved")
-    await world.lib.show("alice", material.id, "app:knowbench")
+    await set_display(world.lib, "alice", material.id, "knowbench")
     request = MethodParentRequest.model_validate(
         {
             "read": {
@@ -825,7 +826,7 @@ async def test_original_continuation(world):
     material, _ = await world.lib.upload(
         "alice", "附注.txt", ("甲" * MAX_TEXT_CHARS + "乙").encode()
     )
-    await world.lib.show("alice", material.id, "app:knowbench")
+    await set_display(world.lib, "alice", material.id, "knowbench")
     session = await world.runs.register_session("alice", "knowbench")
     read = dict(
         name="read_input", session=session.id, material_id=material.id, what="original"
@@ -849,7 +850,7 @@ async def test_reference_also_shown_to_bench(world):
         return [row["material_id"] for row in result["materials"]]
 
     assert await rows() == [material.id]
-    await world.lib.show("alice", material.id, "app:knowbench")
+    await set_display(world.lib, "alice", material.id, "knowbench")
     assert await rows() == [material.id]
 
 

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from display_support import set_display
 from fastapi import FastAPI
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
@@ -45,7 +46,7 @@ async def test_format_requires_display_holding_and_exact_version_and_logs(api):
     mid = first.json()["material"]["material_id"]
     path = f"{BASE}/materials/{mid}/versions/1/format"
     assert (await client.get(path)).status_code == 404  # 本人也要展示给代办应用
-    await client.post(f"{BASE}/materials/{mid}/uses", json={"use": "app:knowlab"})
+    await set_display(state["library"], "alice", mid, "knowlab")
     got = await client.get(path)
     assert got.status_code == 200, got.text
     assert got.headers["cache-control"] == "no-store"
@@ -64,7 +65,7 @@ async def test_format_requires_display_holding_and_exact_version_and_logs(api):
     assert (await client.get(path)).status_code == 404
     state["owner"] = Owner("alice", "knowlab")
     assert (await client.get(f"{BASE}/materials/{mid}/reads")).status_code == 404
-    await client.delete(f"{BASE}/materials/{mid}/uses", params={"use": "app:knowlab"})
+    await set_display(state["library"], "alice", mid, "knowlab", visible=False)
     assert (await client.get(path)).status_code == 404
 
 
@@ -76,11 +77,10 @@ async def test_column_probe_pins_the_version_and_rechecks_sharing(api):
         BASE + "/materials", params={"name": "metrics.csv"}, content=content
     )
     mid = uploaded.json()["material"]["material_id"]
-    use = f"{BASE}/materials/{mid}/uses"
     path = f"{BASE}/materials/{mid}/versions/1/column-check"
     body = {"sheet": "", "column": "reference"}
     assert (await client.post(path, json=body)).status_code == 404
-    await client.post(use, json={"use": "app:knowlab"})
+    await set_display(state["library"], "alice", mid, "knowlab")
     await client.post(f"{BASE}/materials/{mid}/versions", content=b"other\nlater")
     found = await client.post(path, json=body)
     assert found.headers["cache-control"] == "no-store"
@@ -91,13 +91,15 @@ async def test_column_probe_pins_the_version_and_rechecks_sharing(api):
         "sha256": hashlib.sha256(content).hexdigest(),
         "status": "present",
     }
+    assert (await client.post(path.replace("/1/", "/2/"), json=body)).status_code == 404
+    await set_display(state["library"], "alice", mid, "knowlab", version_no=2)
     assert (await client.post(path.replace("/1/", "/2/"), json=body)).json()[
         "status"
     ] == "missing"
     state["owner"] = Owner("bob", "knowlab")
     assert (await client.post(path, json=body)).status_code == 404
     state["owner"] = Owner("alice", "knowlab")
-    await client.delete(use, params={"use": "app:knowlab"})
+    await set_display(state["library"], "alice", mid, "knowlab", visible=False)
     assert (await client.post(path, json=body)).status_code == 404
 
 
@@ -127,7 +129,7 @@ def api(db):
     app.include_router(user_run_routes.router, prefix="/api")
     app.include_router(user_resolution_routes.router, prefix="/api")
     app.include_router(user_fact_routes.router, prefix="/api")
-    state = {"owner": Owner("alice", "knowbench"), "app": app}
+    state = {"owner": Owner("alice", "knowbench"), "app": app, "library": service}
     overrides = app.dependency_overrides
     overrides[user_library_routes.internal_host_only] = lambda: None
     overrides[user_library_routes.require_user_owner] = lambda: state["owner"]
@@ -297,7 +299,7 @@ async def _upload(client, name="营收.csv") -> str:
 
 
 async def test_show_hide_columns_and_account(api):
-    """块 1b：展示即同意；默认展示要本人看过开关；应用只看自己那一栏。"""
+    """块 1b：按版本展示；默认展示要本人看过开关；应用只看自己那一栏。"""
     client, state = api
     account = (await client.get(f"{BASE}/account")).json()
     assert account == {
@@ -321,18 +323,20 @@ async def test_show_hide_columns_and_account(api):
     made = await client.post(
         f"{BASE}/materials/{quiet}/uses", json={"use": "app:knowbench"}
     )
-    assert made.status_code == 201 and made.json()["use"] == "app:knowbench"
+    assert made.status_code == 405
+    await set_display(state["library"], "alice", quiet, "knowbench")
     column = (await client.get(f"{BASE}/columns/knowbench")).json()
     assert sorted(e["material"]["material_id"] for e in column) == sorted(
         [quiet, shown]
     )
     bad = await client.post(f"{BASE}/materials/{quiet}/uses", json={"use": "app:x"})
-    assert (bad.status_code, bad.json()["code"]) == (422, "use_invalid")
+    assert bad.status_code == 405
 
     gone = await client.delete(
         f"{BASE}/materials/{shown}/uses", params={"use": "app:knowbench"}
     )
-    assert gone.status_code == 204
+    assert gone.status_code == 405
+    await set_display(state["library"], "alice", shown, "knowbench", visible=False)
     column = (await client.get(f"{BASE}/columns/knowbench")).json()
     assert [e["material"]["material_id"] for e in column] == [quiet]
 
@@ -340,7 +344,9 @@ async def test_show_hide_columns_and_account(api):
         f"{BASE}/uses/bulk",
         json={"material_ids": [quiet, shown, "nope"], "use": "market", "on": True},
     )
-    assert bulk.json() == {"done": 2}
+    assert bulk.status_code == 404
+    for mid in [quiet, shown]:
+        await state["library"].show("alice", mid, "market")
     denied = await client.get(f"{BASE}/columns/knowmart")
     assert (denied.status_code, denied.json()["code"]) == (403, "column_denied")
     state["owner"] = Owner("alice", "knowmart")
@@ -350,7 +356,7 @@ async def test_show_hide_columns_and_account(api):
     other = await client.post(
         f"{BASE}/materials/{quiet}/uses", json={"use": "app:knowbench"}
     )
-    assert other.status_code == 404
+    assert other.status_code == 405
 
 
 async def test_purchase_and_expert_directory(api):
@@ -389,8 +395,8 @@ async def test_purchase_and_expert_directory(api):
     assert [e["material"]["material_id"] for e in shelf] == [material_id]
 
     # 买家的格式权限也只能到成交那一版；卖家后来上传不能扩权。
-    await client.post(
-        f"{BASE}/materials/{material_id}/uses", json={"use": "app:knowbench"}
+    await set_display(
+        state["library"], state["owner"].subject, material_id, "knowbench"
     )
     first_format = f"{BASE}/materials/{material_id}/versions/1/format"
     assert (await client.get(first_format)).status_code == 200
@@ -462,7 +468,7 @@ async def test_purchase_and_expert_directory(api):
     ]
     # 交付时冻结：作者绑给 e1 的每份钉在当时那一版
     bound = await _upload(client, "绑定.csv")
-    await client.post(f"{BASE}/materials/{bound}/uses", json={"use": "expert:e1"})
+    await state["library"].show("bob", bound, "expert:e1")
     frozen = await client.post(
         f"{BASE}/experts/e1/versions/1.0/freeze", json={"author": "bob"}
     )
@@ -553,8 +559,8 @@ async def test_run_grants_reads_outputs_and_processing(api):
     )
     body = created.json()
     material_id, sha = body["material"]["material_id"], body["version"]["sha256"]
-    await client.post(
-        f"{BASE}/materials/{material_id}/uses", json={"use": "app:knowbench"}
+    await set_display(
+        state["library"], state["owner"].subject, material_id, "knowbench"
     )
     ask = {
         "material_id": material_id,
