@@ -34,7 +34,7 @@ app/
 ├── app/application/        服务编排、DTO、ports（接口定义）
 ├── app/infrastructure/     ORM、外部适配、Celery、存储（ports 实现）
 ├── app/interfaces/
-│   ├── http/               模板面：admin/web 认证、diagnostics、web interaction
+│   ├── http/               模板面：admin/web 认证、diagnostics、个人资料库引用查证
 │   ├── endpoints/          领域面：本仓自己的业务路由
 │   ├── schemas/            请求/响应 schema
 │   └── errors/             统一 problem+json 处理

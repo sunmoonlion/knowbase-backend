@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,14 +26,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _read(rel: str) -> str:
-    return (ROOT / rel).read_text(encoding="utf-8")
-
-
-def _exists(rel: str) -> bool:
-    return (ROOT / rel).exists()
 
 
 @dataclass(frozen=True)
@@ -58,22 +49,6 @@ def _domain_dirs() -> list[Path]:
     return [ROOT / "app/domain" / d for d in ("models", "repositories", "services")]
 
 
-# 只认**共享（模板）**的 Outbox 符号。实例仓可能有自己的领域 outbox
-# （如 knowfeed 的 DeliveryOutboxMessage，它是在用的），不能一见 "outbox" 就算命中。
-# 词边界让 \bOutboxMessage\b 不会匹配到 DeliveryOutboxMessage。
-_SHARED_OUTBOX = re.compile(
-    r"\b(OutboxPublisher|OutboxRepository|SqlOutboxRepository"
-    r"|OutboxMessage|InboxMessage)\b"
-)
-
-
-def _shared_outbox_used_by_services() -> bool:
-    return any(
-        _SHARED_OUTBOX.search(p.read_text(encoding="utf-8"))
-        for p in (ROOT / "app/application/services").rglob("*.py")
-    )
-
-
 DORMANT: tuple[Dormant, ...] = (
     Dormant(
         name="domain/{models,repositories,services} 仍是模板空壳",
@@ -87,19 +62,6 @@ DORMANT: tuple[Dormant, ...] = (
         still_dormant=lambda: all(
             [p.name for p in d.iterdir() if p.suffix == ".py"] == ["__init__.py"]
             for d in _domain_dirs()
-        ),
-    ),
-    Dormant(
-        name="web-interaction 运行时",
-        kind="deliberate",
-        evidence="默认适配器是 UnavailableWebInteractionAdapter，生产必定 503",
-        anchor_exists=lambda: (
-            "class UnavailableWebInteractionAdapter"
-            in _read("app/application/services/web_interaction.py")
-        ),
-        still_dormant=lambda: (
-            "return UnavailableWebInteractionAdapter()"
-            in _read("app/application/services/web_interaction.py")
         ),
     ),
     Dormant(

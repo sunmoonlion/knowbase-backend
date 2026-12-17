@@ -12,22 +12,14 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import Cookie, FastAPI, Header, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 
-from app.application.dto.interaction import RunAction
-from app.application.ports import InteractionContext
-from app.application.services.web_interaction import (
-    REFERENCE_EVIDENCE_ID,
-    REFERENCE_RUN_ID,
-    ReferenceWebInteractionAdapter,
-)
 from app.domain.security import Principal
 from app.domain.security.staff_policy import APP, VERSION
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _origin = os.environ.get("PAIR_ORIGIN", "http://127.0.0.1:3009")
 _csrf = "csrf-token-value-that-is-long-enough-1234"
-_adapter = ReferenceWebInteractionAdapter()
 
 
 def _error(status: int, code: str) -> JSONResponse:
@@ -84,12 +76,6 @@ def _session_payload(principal: Principal) -> dict[str, object]:
         },
         "csrf_token": _csrf,
     }
-
-
-def _web_context() -> InteractionContext:
-    return InteractionContext(
-        principal=_principal("web"), operation_id="pair-fixture-operation"
-    )
 
 
 def _csrf_allowed(request: Request, token: str | None) -> bool:
@@ -185,74 +171,19 @@ async def logout(
     return response
 
 
-@app.get("/api/web/v1/runs/{run_id}", response_model=None)
-async def get_run(
-    run_id: str,
+@app.get("/api/web/v1/personal-card", response_model=None)
+async def personal_card(
+    response: Response,
     session_id: str | None = Cookie(default=None, alias="sunmoonai_knowbase_web_sid"),
-) -> Response | dict[str, object]:
+):
     if session_id != "e2e-session":
         return _error(401, "auth_required")
-    snapshot = await _adapter.get_run(run_id, _web_context())
-    return snapshot.model_dump(mode="json")
-
-
-@app.get("/api/web/v1/runs/{run_id}/events")
-async def stream_run(
-    run_id: str,
-    session_id: str | None = Cookie(default=None, alias="sunmoonai_knowbase_web_sid"),
-) -> Response:
-    if session_id != "e2e-session":
-        return _error(401, "auth_required")
-    stream = await _adapter.open_run_stream(run_id, None, _web_context())
-
-    async def events():
-        async for event in stream:
-            yield (
-                f"id: {event.event_id}\n"
-                "event: run-event\n"
-                f"data: {event.model_dump_json()}\n\n"
-            )
-
-    return StreamingResponse(events(), media_type="text/event-stream")
-
-
-@app.post("/api/web/v1/runs/{run_id}/actions", response_model=None)
-async def submit_action(
-    run_id: str,
-    command: RunAction,
-    request: Request,
-    session_id: str | None = Cookie(default=None, alias="sunmoonai_knowbase_web_sid"),
-    csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
-) -> Response | dict[str, object]:
-    if session_id != "e2e-session":
-        return _error(401, "auth_required")
-    if not _csrf_allowed(request, csrf_token):
-        return _error(403, "forbidden")
-    snapshot = await _adapter.submit_action(run_id, command, _web_context())
-    return snapshot.model_dump(mode="json")
-
-
-@app.get("/api/web/v1/citations/{evidence_id}/source")
-async def citation_source(
-    evidence_id: str,
-    session_id: str | None = Cookie(default=None, alias="sunmoonai_knowbase_web_sid"),
-) -> Response:
-    if session_id != "e2e-session":
-        return _error(401, "auth_required")
-    resolution = await _adapter.resolve_citation_source(evidence_id, _web_context())
-    return RedirectResponse(resolution.location, status_code=302)
-
-
-@app.get("/api/web/v1/reference/sources/{evidence_id}", response_model=None)
-async def reference_source(
-    evidence_id: str,
-    session_id: str | None = Cookie(default=None, alias="sunmoonai_knowbase_web_sid"),
-) -> Response | dict[str, str]:
-    if session_id != "e2e-session":
-        return _error(401, "auth_required")
-    if evidence_id != str(REFERENCE_EVIDENCE_ID):
-        return _error(403, "resource_forbidden")
-    return {"source": "authorized-reference-fixture", "evidence_id": evidence_id}
-
-
-assert str(REFERENCE_RUN_ID) == "00000000-0000-5000-8000-000000000001"
+    response.headers["Cache-Control"] = "private, no-store"
+    person = _principal("web")
+    return dict(
+        actor_id=person.actor_id,
+        display_name=person.display_name,
+        revision=0,
+        mail_revision=3,
+        reminder=1,
+    )

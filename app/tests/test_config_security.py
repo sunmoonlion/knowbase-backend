@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from core.config import Settings
 
 
+def isolated_settings(**values: object) -> Settings:
+    params: dict[str, Any] = {"_env_file": None, **values}
+    return Settings(**params)
+
+
 def production_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
-        "_env_file": None,
         "env": "production",
         "casdoor_endpoint": "https://identity.example.test",
         "admin_casdoor_client_id": "tpl-admin-client",
@@ -25,7 +31,7 @@ def production_settings(**overrides: object) -> Settings:
         "allowed_hosts": "admin.example.test,web.example.test",
     }
     values.update(overrides)
-    return Settings(**values)
+    return isolated_settings(**values)
 
 
 def test_one_settings_root_exposes_isolated_browser_profiles() -> None:
@@ -48,8 +54,7 @@ def test_one_settings_root_exposes_isolated_browser_profiles() -> None:
 
 
 def test_database_urls_preserve_driver_ssl_policy() -> None:
-    settings = Settings(
-        _env_file=None,
+    settings = isolated_settings(
         database_url=(
             "postgresql://tpl:secret@postgresql:5432/tpl?"
             "sslmode=disable&application_name=tpl"
@@ -122,11 +127,9 @@ def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
         )
 
 
-def test_reference_adapter_and_weak_algorithms_fail_closed() -> None:
-    with pytest.raises(ValueError, match="REFERENCE_INTERACTION_ENABLED"):
-        production_settings(reference_interaction_enabled=True)
+def test_weak_algorithms_fail_closed() -> None:
     with pytest.raises(ValueError, match="asymmetric"):
-        Settings(_env_file=None, auth_allowed_algorithms="HS256")
+        isolated_settings(auth_allowed_algorithms="HS256")
 
 
 def test_same_backend_downstream_target_is_rejected() -> None:

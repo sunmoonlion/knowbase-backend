@@ -128,7 +128,6 @@ class Settings(BaseSettings):
     session_cookie_secure: bool | None = None
 
     allowed_hosts: str = "localhost,127.0.0.1,testserver"
-    reference_interaction_enabled: bool = False
 
     # Cross-App/provider boundary only. A same-Backend URL is rejected.
     downstream_base_url: str = ""
@@ -339,10 +338,6 @@ class Settings(BaseSettings):
             raise ValueError("CASDOOR_VERIFY_SSL must be true in production")
         if self.is_production and self.session_cookie_secure is False:
             raise ValueError("SESSION_COOKIE_SECURE cannot be false in production")
-        if self.is_production and self.reference_interaction_enabled:
-            raise ValueError(
-                "REFERENCE_INTERACTION_ENABLED cannot be true in production"
-            )
         for surface in ("admin", "web"):
             profile = self.browser_profile(surface)
             if self.is_production and any(

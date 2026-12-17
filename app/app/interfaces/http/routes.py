@@ -34,8 +34,8 @@ from app.interfaces.http.internal.owner_grants import router as grants_router
 from app.interfaces.http.internal.visit_topics import router as visit_topics_router
 from app.interfaces.http.middleware.auth import require_knowbase_admin
 from app.interfaces.http.web.auth import router as web_auth_router
+from app.interfaces.http.web.citations import router as citations_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
-from app.interfaces.http.web.interactions import router as web_interactions_router
 from app.interfaces.http.web.platform_preferences import router as preferences_router
 from app.interfaces.http.web.subscription_orders import (
     router as subscription_orders_router,
@@ -50,7 +50,7 @@ router.include_router(desk_router)
 router.include_router(web_auth_router)
 router.include_router(admin_diagnostics_router)
 router.include_router(delivery_metrics_router)
-router.include_router(web_interactions_router)
+router.include_router(citations_router)
 router.include_router(web_cross_app_router)
 router.include_router(
     knowledge_admin_router,

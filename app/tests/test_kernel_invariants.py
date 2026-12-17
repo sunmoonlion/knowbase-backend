@@ -22,7 +22,8 @@ def test_legacy_split_backend_shortcuts_are_absent() -> None:
 def test_interface_partition_and_dependency_direction_are_explicit() -> None:
     assert (ROOT / "app/interfaces/http/admin/auth.py").is_file()
     assert (ROOT / "app/interfaces/http/web/auth.py").is_file()
-    assert (ROOT / "app/interfaces/http/web/interactions.py").is_file()
+    assert (ROOT / "app/interfaces/http/web/citations.py").is_file()
+    assert not (ROOT / "app/interfaces/http/web/interactions.py").exists()
     assert (ROOT / "app/bootstrap/api.py").is_file()
     assert (ROOT / "app/bootstrap/worker.py").is_file()
     assert (ROOT / "app/bootstrap/scheduler.py").is_file()
@@ -139,7 +140,9 @@ def test_package_version_matches_the_formal_release() -> None:
     assert "dev0" not in project
 
     # uv.lock 与 pyproject 必须同步，否则 Dockerfile 的 `uv sync --frozen` 会失败
-    name = re.search(r'^name = "(.+?)"', project, re.M).group(1)
+    match = re.search(r'^name = "(.+?)"', project, re.M)
+    assert match is not None
+    name = match.group(1)
     lock = (ROOT / "uv.lock").read_text()
     assert re.search(rf'name = "{re.escape(name)}"\nversion = "2\.0\.0"\n', lock)
 
