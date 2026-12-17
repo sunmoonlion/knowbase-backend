@@ -14,7 +14,7 @@ from app.domain.user_data import not_found
 
 # Project individual version pins. In particular, a sale does not reveal the buyer's
 # tasks to the owner and the worker's service identity does not acquire a holding.
-_ROWS = text("""
+SCOPED = """
 WITH sources AS (
   SELECT h.id AS authorization_id,'holding' AS kind,h.item_id AS material_id,
          coalesce(h.version_no,v.version_no) AS version_no,
@@ -108,7 +108,11 @@ WITH sources AS (
       AND (cast(:specific as uuid) IS NULL OR s.authorization_id=:specific)
       AND (cast(:until as timestamptz) IS NULL OR (s.expires_at>:now AND
           s.expires_at<=:until))
-), filtered AS (
+)"""
+
+_ROWS = text(
+    SCOPED
+    + """, filtered AS (
   SELECT *, state<>'active' AS inactive,
          coalesce(expires_at,'infinity'::timestamptz) AS deadline
     FROM scoped
@@ -142,7 +146,8 @@ SELECT page.*,
               r.reader_role='operator'
        ) END AS operator_reads
   FROM page ORDER BY inactive,deadline,authorization_id,key
-""")
+"""
+)
 
 
 async def list_authorizations(

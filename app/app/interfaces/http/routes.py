@@ -30,6 +30,7 @@ from app.interfaces.http.internal.function_calls import (
     build_data_functions,
     build_function_router,
 )
+from app.interfaces.http.internal.owner_grants import router as grants_router
 from app.interfaces.http.middleware.auth import require_knowbase_admin
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
@@ -66,3 +67,4 @@ data_functions = build_data_functions(get_settings())
 router.include_router(build_function_router(get_settings(), data_functions))
 router.include_router(preferences_router)
 router.include_router(visits_router)
+router.include_router(grants_router)

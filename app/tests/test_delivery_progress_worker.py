@@ -46,6 +46,7 @@ async def test_prefork_pause_pong_receipts_recovery_duplicate_and_rollback(
         "PYTHONPATH": str(ROOT / "tests") + os.pathsep + str(ROOT),
     }
     client = Celery("progress-" + suffix, broker=broker)
+    client.conf.control_queue_exclusive = True
     log_path = tmp_path / "worker.log"
     log = log_path.open("w")
     worker = await asyncio.to_thread(

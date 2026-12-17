@@ -36,6 +36,7 @@ def test_real_worker_queue_loss_recovery_and_unreachable():
         "CELERY_RESULT_BACKEND": "",
     }
     client = Celery(f"probe-test-{suffix}", broker=broker)
+    client.conf.control_queue_exclusive = True
     worker = subprocess.Popen(
         [
             sys.executable,

@@ -1,18 +1,57 @@
 """Only a current personal item can be selected on returning to the library."""
 
+from datetime import UTC, datetime
+from hashlib import sha256
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import text
 
 from app.application.errors.exceptions import NotFoundError
+from app.domain.authorizations import AuthorizationQuery
 from app.domain.security import Principal
+from app.infrastructure.repositories.authorizations import list_authorizations
 from app.infrastructure.storage.postgres import get_postgres
 
 PAGES = r"(?:library|upload|settings|consents)"
-SELECTORS = {"category", "material"}
+SELECTORS = {
+    "category",
+    "material",
+    "view",
+    "kind",
+    "state",
+    "days",
+    "withdrawal",
+    "material_id",
+    "version_no",
+    "authorization_id",
+}
 
 
 async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
+    if page == "consents":
+        if selectors.keys() & {"material", "category"}:
+            raise NotFoundError()
+        filters = {k: v for k, v in selectors.items() if k != "withdrawal"}
+        if filters.get("view") == "reads":
+            filters.pop("view")
+        try:
+            if "withdrawal" in selectors:
+                UUID(selectors["withdrawal"])
+            query = AuthorizationQuery.model_validate(filters)
+        except (ValueError, ValidationError):
+            raise NotFoundError() from None
+        if not query.authorization_id:
+            return "consents"
+        async with get_postgres().session_factory() as db:
+            found = await list_authorizations(db, p.subject, query, datetime.now(UTC))
+        if not found.items:
+            raise NotFoundError()
+        return sha256(
+            found.model_dump_json(exclude={"checked_at"}).encode()
+        ).hexdigest()
+    if not selectors.keys() <= {"material", "category"}:
+        raise NotFoundError()
     if "material" not in selectors:
         return "home"
     try:
