@@ -1,4 +1,4 @@
-"""KnowBase subscriptions page. Supply owns the order, KnowBase owns consent."""
+"""KnowBase reads subscription orders and supply results under the current viewer."""
 
 from typing import Annotated
 from uuid import UUID
@@ -13,6 +13,7 @@ from app.application.dto.center_subscriptions import (
     View,
 )
 from app.application.dto.shared_preferences import identity_digest
+from app.application.dto.supply_result import SupplyResult
 from app.application.errors.exceptions import (
     ConcurrencyConflictError,
     NotFoundError,
@@ -27,7 +28,7 @@ from app.interfaces.http.middleware.auth import (
 )
 from core.config import get_settings
 
-router = APIRouter(prefix="/web/v1/library/subscription-orders")
+router = APIRouter(prefix="/web/v1/library")
 Login = Annotated[BrowserSession, Depends(get_web_browser_session)]
 SID = Annotated[
     str, Cookie(alias=get_settings().browser_profile("web").session_cookie_name)
@@ -50,7 +51,7 @@ def _order(row: Subscription) -> Order:
     return Order.model_validate(row.model_dump(exclude={"revision", "project_id"}))
 
 
-async def _fetch[T: Subscription | SubscriptionPage](
+async def _fetch[T: Subscription | SubscriptionPage | SupplyResult](
     login: BrowserSession,
     sid: str,
     response: Response,
@@ -76,7 +77,7 @@ async def _fetch[T: Subscription | SubscriptionPage](
         settings.knowfeed_internal_origin,
         token,
         identity_digest(p.issuer, p.subject),
-        "subscriptions",
+        "supply-notices" if model is SupplyResult else "subscriptions",
         tail,
         params,
         model,
@@ -86,7 +87,7 @@ async def _fetch[T: Subscription | SubscriptionPage](
     return p.actor_id, result
 
 
-@router.get("")
+@router.get("/subscription-orders")
 async def list_orders(
     login: Login, sid: SID, response: Response, view: View, start: UUID | None = None
 ) -> Orders:
@@ -105,7 +106,7 @@ async def list_orders(
     )
 
 
-@router.get("/{item}")
+@router.get("/subscription-orders/{item}")
 async def read_order(
     item: UUID,
     revision: Annotated[int, Query(ge=1)],
@@ -121,3 +122,20 @@ async def read_order(
     if row.version != revision:
         raise ConcurrencyConflictError()
     return Orders(actor_id=actor, items=[_order(row)])
+
+
+class Progress(BaseModel):
+    actor_id: UUID
+    result: SupplyResult
+
+
+@router.get("/supply-results/{event}")
+async def read_progress(
+    event: UUID, login: Login, sid: SID, response: Response
+) -> Progress:
+    actor, notice = await _fetch(
+        login, sid, response, "/" + str(event), {}, SupplyResult
+    )
+    if notice.event != event:
+        raise NotFoundError()
+    return Progress(actor_id=actor, result=notice)

@@ -70,6 +70,61 @@ async def test_owner_version_and_page(monkeypatch):
         await api.read_order(uuid4(), 2, login, "s", response)
     with pytest.raises(ConcurrencyConflictError):
         await api.read_order(item, 1, login, "s", response)
+    event = uuid4()
+    read.return_value = api.SupplyResult(
+        event=event,
+        source="subscription",
+        subject=item,
+        version=1,
+        window=uuid4(),
+        edition=2,
+        state="received",
+        subscription="active",
+        checked=now,
+        finished=now,
+        found=2,
+        limited=1,
+        demand=uuid4(),
+        status="ready",
+        total=1,
+        ready=1,
+    )
+    progress = await api.read_progress(event, login, "s", response)
+    assert progress.result.subject == item
+    assert read.await_args is not None
+    assert read.await_args.args[3:5] == ("supply-notices", "/" + str(event))
+    with pytest.raises(NotFoundError):
+        await api.read_progress(uuid4(), login, "s", response)
     auth.get_browser_session.return_value = None
     with pytest.raises(UnauthorizedError):
+        await api.read_progress(event, login, "s", response)
+    read.return_value = rows[0]
+    with pytest.raises(UnauthorizedError):
         await api.read_order(item, 2, login, "s", response)
+
+
+@pytest.mark.asyncio
+async def test_supply_bookmark_rejects_other_accounts_and_extra_selectors(monkeypatch):
+    from pydantic import ValidationError
+
+    from app.infrastructure.repositories.visit_bookmarks import Position
+    from app.infrastructure.repositories.visit_position import inspect_position
+    from app.interfaces.http.web import visits
+
+    evt = uuid4()
+    page = "supply/" + str(evt)
+    pos = Position(locale="zh-CN", page=page, selectors={})
+    with pytest.raises(ValidationError):
+        Position(locale="en", page=page + "/pay", selectors={})
+    principal = session("web").principal
+    with pytest.raises(NotFoundError):
+        await inspect_position(principal, page, {"subscription": str(uuid4())})
+    snapshot = await inspect_position(principal, page, {})
+    assert snapshot.item is None
+    wrong = AsyncMock(side_effect=NotFoundError())
+    monkeypatch.setattr(visits, "read_progress", wrong)
+    login = session("web")
+    response = Response()
+    with pytest.raises(NotFoundError):
+        await visits.verify_supply(pos, login, "s", response)
+    wrong.assert_awaited_once_with(evt, login, "s", response)

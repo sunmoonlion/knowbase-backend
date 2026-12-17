@@ -36,6 +36,7 @@ from app.interfaces.http.middleware.auth import (
     get_web_browser_session,
     web_auth_service,
 )
+from app.interfaces.http.web.subscription_orders import read_progress
 from core.config import get_settings
 
 router = APIRouter(prefix="/web/v1")
@@ -48,6 +49,14 @@ SID = Annotated[
 class Restored(Position):
     changed: bool
     tab_draft: UUID | None
+
+
+async def verify_supply(
+    position: Position, login: BrowserSession, sid: str, response: Response
+):
+    if position.page.startswith("supply/"):
+        event = UUID(position.page.removeprefix("supply/"))
+        await read_progress(event, login, sid, response)
 
 
 async def _caller(login: BrowserSession, sid: str):
@@ -99,6 +108,7 @@ async def begin_visit(
     if "knowservice" not in get_settings().cross_app_targets():
         raise ServiceUnavailableError(code="visit_unconfigured")
     snapshot = await inspect_position(login.principal, body.page, body.selectors)
+    await verify_supply(body, login, sid, response)
     store = get_redis().client
     key = prefix(login.principal.actor_id, login.principal.session_epoch)
     op = key + "request:" + str(body.operation_id)
@@ -145,6 +155,7 @@ async def resume(ref: UUID, response: Response, login: Login, sid: SID) -> Resto
         raise NotFoundError()
     body = bookmark.request
     now = await inspect_position(login.principal, body.page, body.selectors)
+    await verify_supply(body, login, sid, response)
     await _current(login, sid)
     return Restored(
         locale=body.locale,

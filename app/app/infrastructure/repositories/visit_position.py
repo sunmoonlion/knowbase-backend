@@ -14,7 +14,10 @@ from app.domain.security import Principal
 from app.infrastructure.repositories.authorizations import list_authorizations
 from app.infrastructure.storage.postgres import get_postgres
 
-PAGES = r"(?:library|upload|settings|consents|subscriptions)"
+PAGES = (
+    r"(?:library|upload|settings|consents|subscriptions|"
+    r"supply/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
+)
 SELECTORS = {
     "subscription",
     "revision",
@@ -34,6 +37,12 @@ SELECTORS = {
 async def inspect_position(
     p: Principal | Visitor, page: str, selectors: dict[str, str]
 ) -> Snapshot:
+    if page.startswith("supply/"):
+        if selectors:
+            raise NotFoundError()
+        # The browser session rechecks ownership at both ends of the visit.
+        # No order information, including its identifier, goes to the service hall.
+        return Snapshot("supply")
     if page == "subscriptions":
         if not selectors:
             return Snapshot("subscriptions")
