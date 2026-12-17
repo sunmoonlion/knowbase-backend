@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from app.interfaces.http.web.visits import Bookmark, OpenVisit
+from app.infrastructure.repositories.visit_bookmarks import Bookmark, OpenVisit
 
 
 def test_only_the_source_can_resolve_a_draft_marker():
