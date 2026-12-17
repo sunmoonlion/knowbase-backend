@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     app_slug: str = "knowbase"
     knowservice_internal_url: str = ""
     knowservice_user_audience: str = ""
+    knowfeed_internal_origin: str = ""
+    knowfeed_user_audience: str = ""
 
     # 跨应用跳转（app/domain/cross_app.py）。都可不配：不配就是不带人来、也不带人去。
     # 哪些应用可以把用户带到这里，各自的回跳地址。回跳地址只从这里取，从不从链接里取。
@@ -111,8 +113,7 @@ class Settings(BaseSettings):
     web_frontend_allowed_origins: str | None = None
     web_auth_default_return_to: str = "/zh-CN/dashboard"
     web_auth_allowed_return_paths: str = (
-        "/zh-CN/resume,/en/resume,"
-        "/zh-CN/dashboard,/en/dashboard,/zh-CN/login,/en/login"
+        "/zh-CN/resume,/en/resume,/zh-CN/dashboard,/en/dashboard,/zh-CN/login,/en/login"
     )
     web_frontend_default_locale: str = "zh-CN"
 

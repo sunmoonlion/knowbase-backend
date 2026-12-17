@@ -36,6 +36,9 @@ from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
 from app.interfaces.http.web.platform_preferences import router as preferences_router
+from app.interfaces.http.web.subscription_orders import (
+    router as subscription_orders_router,
+)
 from app.interfaces.http.web.visits import router as visits_router
 from core.config import get_settings
 
@@ -68,3 +71,4 @@ router.include_router(build_function_router(get_settings(), data_functions))
 router.include_router(preferences_router)
 router.include_router(visits_router)
 router.include_router(grants_router)
+router.include_router(subscription_orders_router)

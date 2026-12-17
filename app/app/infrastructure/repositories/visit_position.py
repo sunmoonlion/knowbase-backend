@@ -13,8 +13,10 @@ from app.domain.security import Principal
 from app.infrastructure.repositories.authorizations import list_authorizations
 from app.infrastructure.storage.postgres import get_postgres
 
-PAGES = r"(?:library|upload|settings|consents)"
+PAGES = r"(?:library|upload|settings|consents|subscriptions)"
 SELECTORS = {
+    "subscription",
+    "revision",
     "category",
     "material",
     "view",
@@ -29,6 +31,29 @@ SELECTORS = {
 
 
 async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
+    if page == "subscriptions":
+        if not selectors:
+            return "subscriptions"
+        if selectors.keys() != {"subscription", "revision"}:
+            raise NotFoundError()
+        try:
+            item = UUID(selectors["subscription"])
+            version = int(selectors["revision"])
+        except ValueError:
+            raise NotFoundError() from None
+        if version < 1 or str(version) != selectors["revision"]:
+            raise NotFoundError()
+        async with get_postgres().session_factory() as db:
+            receipt = await db.scalar(
+                text("""
+                SELECT concat_ws('/', id, created_at, withdrawn_at)
+                FROM user_data_use WHERE subject=:owner AND use=:scope
+                ORDER BY created_at DESC LIMIT 1
+                """),
+                dict(owner=p.subject, scope=f"subscription:{item}@{version}"),
+            )
+        # The order can outlive consent. The page rechecks its exact version on entry.
+        return receipt or "no-consent"
     if page == "consents":
         if selectors.keys() & {"material", "category"}:
             raise NotFoundError()
