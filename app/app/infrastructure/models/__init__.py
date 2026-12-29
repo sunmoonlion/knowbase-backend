@@ -6,6 +6,17 @@ from app.infrastructure.models.knowledge import (
     KnowledgeIngestionJob,
 )
 from app.infrastructure.models.outbox import InboxMessage, OutboxMessage
+from app.infrastructure.models.semantic_catalog import (
+    SemanticConcept,
+    SemanticIndex,
+    SemanticLabel,
+    SemanticPreset,
+    SemanticReference,
+    SemanticRelease,
+    SemanticReleaseSource,
+    SemanticSource,
+    SemanticUse,
+)
 from app.infrastructure.models.user_data import UserDataItem, UserDataRead
 
 __all__ = [
@@ -16,6 +27,15 @@ __all__ = [
     "KnowledgeDocumentVersion",
     "KnowledgeIngestionJob",
     "OutboxMessage",
+    "SemanticConcept",
+    "SemanticLabel",
+    "SemanticPreset",
+    "SemanticRelease",
+    "SemanticReleaseSource",
+    "SemanticIndex",
+    "SemanticReference",
+    "SemanticUse",
+    "SemanticSource",
     "UserDataItem",
     "UserDataRead",
 ]

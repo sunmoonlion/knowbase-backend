@@ -77,6 +77,8 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261216_0031_platform_decisions.py",
         "20261216_0032_version_display.py",
         "20261216_0033_material_fields.py",
+        "20261229_0034_semantic_catalog.py",
+        "20261229_0035_semantic_usage.py",
     ]
     contents = [path.read_text() for path in revisions]
     assert (
@@ -107,6 +109,8 @@ def test_one_linear_canonical_migration_chain() -> None:
     assert 'down_revision = "20261029_0019"' in contents[19]
     assert 'down_revision = "20261029_0020"' in contents[20]
     assert 'down_revision = "20261101_0021"' in contents[21]
+    assert 'down_revision = "20261216_0033"' in contents[33]
+    assert 'down_revision = "20261229_0034"' in contents[34]
 
 
 def test_uuid_mixin_has_client_and_database_defaults() -> None:
