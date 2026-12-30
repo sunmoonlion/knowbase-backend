@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+from display_support import choose_display
 from sqlalchemy import text
 from test_durable_delivery_db import db as db  # noqa: F401
 from test_user_library_http import BASE, CSV  # noqa: F401
@@ -54,7 +55,7 @@ async def upload(client, year, content=CSV):
 
 async def test_refresh_only_rechecks_gaps_and_preserves_selected_materials(api, db):
     client, state = api
-    await client.put(f"{BASE}/account", json={"default_display": True})
+    await choose_display(state["library"], "alice")
     await upload(client, 2025)
     original = await create_list(client)
     path = f"{BASE}/resolutions/{original['resolution_id']}/refresh"

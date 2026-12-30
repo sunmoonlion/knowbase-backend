@@ -617,6 +617,15 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
             "/en/upload?from=knowbench&ref=case%3A1",
         ),
         ("/en/library?version_no=3", "/en/library"),
+        (
+            "/en/settings?preferenceOperation=4bdb21a3-b4df-448e-a782-926310765030&search=private",
+            "/en/settings?preferenceOperation=4bdb21a3-b4df-448e-a782-926310765030",
+        ),
+        (
+            "/en/settings?preferenceOperation=4bdb21a3-b4df-448e-a782-926310765030&preferenceOperation=x",
+            "/en/settings",
+        ),
+        ("/en/settings?preferenceOperation=x", "/en/settings"),
         ("/en/settings?search=private", "/en/settings"),
         (
             "/en/consents?view=issued&view=received",

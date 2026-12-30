@@ -23,9 +23,11 @@ from app.application.services.user_run_service import UserRunService
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.display import (
     DisplayDecision,
+    DisplayPreference,
     DisplayPreview,
     DisplayReceipt,
     DisplayRequest,
+    PreferenceDecision,
 )
 from app.domain.library_reader import ReadingPage, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery
@@ -38,7 +40,6 @@ from app.domain.user_library import Description
 from app.domain.vocabulary import class_of, snapshot
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
-    _account,
     _body,
     _description,
     _entry,
@@ -49,8 +50,6 @@ from app.interfaces.endpoints.user_library_routes import (
 from app.interfaces.endpoints.user_run_routes import _rendition, get_user_run_service
 from app.interfaces.http.middleware.auth import get_web_current_user
 from app.interfaces.schemas.user_library import (
-    AccountIn,
-    AccountRead,
     DescriptionIn,
     ExpertRead,
     HistoryEntryRead,
@@ -611,21 +610,23 @@ async def convert(
 # —— 设置、名下专家 ——
 
 
-@router.get("/account", response_model=AccountRead)
-async def get_account(user: WebUser, service: Library):
-    return _account(await _call(lambda: service.account(user.subject)))
+@router.get("/display-preference")
+async def display_preference(
+    user: WebUser,
+    service: Library,
+    response: Response,
+    operation_id: UUID | None = None,
+) -> DisplayPreference:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _call(lambda: service.display_preference(user.subject, operation_id))
 
 
-@router.put("/account", response_model=AccountRead)
-async def acknowledge_account(payload: AccountIn, user: WebUser, service: Library):
-    """第一次进来把「新数据默认展示给我的全部应用」亮出来，本人点一下就是依据。"""
-    return _account(
-        await _call(
-            lambda: service.acknowledge_default_display(
-                user.subject, payload.default_display
-            )
-        )
-    )
+@router.put("/display-preference")
+async def change_preference(
+    payload: PreferenceDecision, user: WebUser, service: Library, response: Response
+) -> DisplayPreference:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _call(lambda: service.change_preference(user.subject, payload))
 
 
 @router.get("/experts", response_model=list[ExpertRead])

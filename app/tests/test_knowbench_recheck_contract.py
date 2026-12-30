@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from display_support import choose_display
 from test_durable_delivery_db import db as db  # noqa: F401
 from test_user_library_http import BASE  # noqa: F401
 from test_user_library_http import api as api
@@ -76,7 +77,7 @@ def consumer_app():
 async def test_real_consumer_refresh_reaches_provider(api, consumer_app):
     consumer, python = consumer_app
     client, state = api
-    await client.put(f"{BASE}/account", json={"default_display": True})
+    await choose_display(state["library"], "alice")
     original = await create_list(client)
     await upload(client, 2025)
     app = state["app"]

@@ -10,14 +10,15 @@ from typing import Protocol
 
 from app.domain.display import (
     DisplayDecision,
+    DisplayPreference,
     DisplayPreview,
     DisplayReceipt,
     DisplayRequest,
+    PreferenceDecision,
 )
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.personal_table import TablePage, TableWindow
 from app.domain.user_library import (
-    Account,
     ContentVersion,
     Description,
     Expert,
@@ -217,9 +218,13 @@ class UserLibraryRepository(Protocol):
         offset: int = 0,
     ) -> list[Material]: ...
 
-    async def account(self, subject: str) -> Account: ...
+    async def display_preference(
+        self, subject: str, operation_id: uuid.UUID | None
+    ) -> DisplayPreference: ...
 
-    async def save_account(self, account: Account, at: datetime) -> Account: ...
+    async def change_preference(
+        self, subject: str, action: PreferenceDecision, at: datetime
+    ) -> DisplayPreference: ...
 
     async def upsert_expert(self, expert: Expert) -> Expert:
         """专家换了所有者就 409 `expert_owner_changed`。"""

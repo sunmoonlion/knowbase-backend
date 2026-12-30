@@ -169,20 +169,6 @@ class UseRead(BaseModel):
     material_id: str | None = None
 
 
-class AccountIn(BaseModel):
-    """本人第一次进 knowbase web端看过开关、点了一下：开或关都算依据。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    default_display: bool
-
-
-class AccountRead(BaseModel):
-    default_display: bool
-    seen: bool
-    displays_by_default: bool
-
-
 class ExpertIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

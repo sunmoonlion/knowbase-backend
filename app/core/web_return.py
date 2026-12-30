@@ -39,7 +39,7 @@ RETURN_FIELDS = {
     "subscriptions": ("subscription", "revision"),
     "upload": ("from", "ref"),
     "resume": ("ref",),
-    "settings": (),
+    "settings": ("preferenceOperation",),
     "supply": (),
 }
 WEB_RETURN_PATHS = ",".join(
@@ -63,7 +63,11 @@ def web_return(value: str, fallback: str) -> str:
     entries = parse_qsl(parsed.query, keep_blank_values=True)
     params = [(k, v) for k, v in entries if k in fields]
     loc = dict(params)
-    if page in {"library", "upload", "resume"} and len(loc) != len(params):
+    if page in {"library", "upload", "resume", "settings"} and len(loc) != len(params):
+        return parsed.path
+    if page == "settings" and not UUID_PATH.fullmatch(
+        loc.get("preferenceOperation", "")
+    ):
         return parsed.path
     if page == "resume" and not UUID_PATH.fullmatch(loc.get("ref", "")):
         return parsed.path

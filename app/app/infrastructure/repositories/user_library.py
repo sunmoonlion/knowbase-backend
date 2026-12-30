@@ -20,16 +20,17 @@ from sqlalchemy.orm import aliased
 
 from app.domain.display import (
     DisplayDecision,
+    DisplayPreference,
     DisplayPreview,
     DisplayReceipt,
     DisplayRequest,
+    PreferenceDecision,
 )
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.personal_table import TablePage, TableWindow
 from app.domain.user_data import conflict, not_found
 from app.domain.user_library import (
     PUBLIC_OWNER,
-    Account,
     ContentVersion,
     Description,
     Expert,
@@ -43,7 +44,6 @@ from app.domain.user_library import (
     Use,
 )
 from app.infrastructure.models.user_data import (
-    UserDataAccount,
     UserDataBindingFreeze,
     UserDataDeletion,
     UserDataDisplayDecision,
@@ -238,6 +238,17 @@ async def insert_material(
     session.add(_version_row(version))
     session.add(_holding_row(holding))
     await session.flush()
+    if (material.content_origin, holding.basis) in {
+        ("upload", "upload"),
+        ("collected", "collect"),
+    } and material.owner == holding.subject:
+        await display.apply_preference(
+            session,
+            material.owner,
+            row.id,
+            material.content_origin,
+            material.created_at,
+        )
     await session.refresh(row)
     return _material(row)
 
@@ -1190,28 +1201,17 @@ class SqlUserLibraryRepository:
 
     # —— 账号设置、名下专家 ——
 
-    async def account(self, subject: str) -> Account:
+    async def display_preference(
+        self, subject: str, operation_id: uuid.UUID | None
+    ) -> DisplayPreference:
         async with self._sessions()() as session:
-            row = await session.get(UserDataAccount, subject)
-            if row is None:
-                return Account(subject=subject)
-            return Account(
-                subject=subject,
-                default_display=row.default_display,
-                default_display_seen_at=row.default_display_seen_at,
-            )
+            return await display.preference(session, subject, operation_id)
 
-    async def save_account(self, account: Account, at: datetime) -> Account:
-        async with self._sessions()() as session:
-            row = await session.get(UserDataAccount, account.subject)
-            if row is None:
-                row = UserDataAccount(subject=account.subject, updated_at=at)
-                session.add(row)
-            row.default_display = account.default_display
-            row.default_display_seen_at = account.default_display_seen_at
-            row.updated_at = at
-            await session.commit()
-            return account
+    async def change_preference(
+        self, subject: str, action: PreferenceDecision, at: datetime
+    ) -> DisplayPreference:
+        async with self._sessions()() as session, session.begin():
+            return await display.change_preference(session, subject, action, at)
 
     async def upsert_expert(self, expert: Expert) -> Expert:
         async with self._sessions()() as session:

@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from display_support import set_display
+from display_support import choose_display, set_display
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -162,7 +162,8 @@ async def test_describe_logs_and_does_not_make_a_version(db):
     history = await lib.history(ALICE, material.id)
     # 上传时的识别先记一条（规则版本，0049 第六节），改描述再记一条
     assert [h["what"] for h in history] == ["recognized", "description"]
-    assert history[1]["after"]["subject"] == "000001.SZ"
+    after = history[1]["after"]
+    assert isinstance(after, dict) and after["subject"] == "000001.SZ"
     await refused(
         lib.describe(BOB, material.id, Description(), confirm=False),
         404,
@@ -272,6 +273,7 @@ async def test_migration_backfills_old_rows():
         with Operations.context(MigrationContext.configure(connection)):
             for path in chosen:
                 spec = importlib.util.spec_from_file_location(path.stem, path)
+                assert spec is not None and spec.loader is not None
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 module.upgrade()
@@ -390,16 +392,16 @@ async def test_columns_follow_the_display_buttons(db):
 async def test_default_display_needs_the_owner_to_have_seen_it(db):
     lib = library(db)
     first, _ = await lib.upload(ALICE, "a.csv", CSV)
-    assert (await lib.account(ALICE)).displays_by_default is False
+    assert not (await lib.display_preference(ALICE, None)).upload
     assert await lib.uses(ALICE, first.id) == []
-    seen = await lib.acknowledge_default_display(ALICE, True)
-    assert seen.displays_by_default
+    seen = await choose_display(lib, ALICE)
+    assert set(seen.upload) == {"knowbench", "knowlab"}
     second, _ = await lib.upload(ALICE, "b.csv", CSV)
     assert sorted(u.use for u in await lib.uses(ALICE, second.id)) == [
         "app:knowbench",
         "app:knowlab",
     ]
-    await lib.acknowledge_default_display(ALICE, False)
+    await choose_display(lib, ALICE, upload=(), revision=1)
     third, _ = await lib.upload(ALICE, "c.csv", CSV)
     assert await lib.uses(ALICE, third.id) == []
 

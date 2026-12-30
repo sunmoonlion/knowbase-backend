@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from display_support import set_display
+from display_support import choose_display, set_display
 from fastapi import FastAPI
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
@@ -306,17 +306,15 @@ async def _upload(client, name="营收.csv") -> str:
 async def test_show_hide_columns_and_account(api):
     """块 1b：按版本展示；默认展示要本人看过开关；应用只看自己那一栏。"""
     client, state = api
-    account = (await client.get(f"{BASE}/account")).json()
-    assert account == {
-        "default_display": True,
-        "seen": False,
-        "displays_by_default": False,
-    }
+    assert (await client.get(f"{BASE}/account")).status_code == 404
+    assert (
+        await client.put(f"{BASE}/account", json={"default_display": True})
+    ).status_code == 404
+    assert (await client.put(f"{BASE}/display-preference", json={})).status_code == 404
     quiet = await _upload(client, "没看过开关.csv")
     assert (await client.get(f"{BASE}/materials/{quiet}/uses")).json() == []
 
-    account = await client.put(f"{BASE}/account", json={"default_display": True})
-    assert account.json()["displays_by_default"] is True
+    await choose_display(state["library"], "alice")
     shown = await _upload(client, "看过以后.csv")
     uses = (await client.get(f"{BASE}/materials/{shown}/uses")).json()
     assert sorted(u["use"] for u in uses) == ["app:knowbench", "app:knowlab"]
@@ -768,7 +766,7 @@ async def test_knowlab_platform_grants_end_with_the_process(api):
 async def test_resolve_confirm_and_knowfeed_checks(api):
     """块 2：按描述查、解析、确认、knowfeed 核确认、偏好只读。"""
     client, state = api
-    await client.put(f"{BASE}/account", json={"default_display": True})
+    await choose_display(state["library"], "alice")
     created = await client.post(
         f"{BASE}/materials",
         params={

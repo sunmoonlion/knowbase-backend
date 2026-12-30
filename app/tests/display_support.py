@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from app.domain.display import DisplayDecision, DisplayRequest
+from app.domain.display import DisplayDecision, DisplayRequest, PreferenceDecision
 from app.domain.library_search import MaterialTarget
 
 
@@ -20,5 +20,16 @@ async def set_display(lib, subject, material_id, app, visible=True, version_no=1
             operation_id=uuid4(),
             preview_id=impact.preview_id,
             revision=impact.revision,
+        ),
+    )
+
+
+async def choose_display(
+    lib, subject, *, upload=("knowbench", "knowlab"), collected=(), revision=0
+):
+    return await lib.change_preference(
+        subject,
+        PreferenceDecision(
+            revision=revision, operation_id=uuid4(), upload=upload, collected=collected
         ),
     )

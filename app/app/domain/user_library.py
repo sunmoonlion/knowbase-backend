@@ -402,7 +402,6 @@ COLUMN_USES: dict[str, str] = {
     "knowlab": "app:knowlab",
     "knowmart": "market",
 }
-DEFAULT_DISPLAY_USES: tuple[str, ...] = ("app:knowbench", "app:knowlab")
 _EXPERT_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _VERSION_LABEL = re.compile(r"^[0-9][0-9.]{0,31}$")
 
@@ -451,18 +450,6 @@ class LogEntry:
     what: Literal["description", "license", "recognized"]
     before: dict[str, object]
     after: dict[str, object]
-
-
-@dataclass(frozen=True)
-class Account:
-    subject: str
-    default_display: bool = True
-    default_display_seen_at: datetime | None = None
-
-    @property
-    def displays_by_default(self) -> bool:
-        """开关开着、而且本人看过点过，才自动展示给全部应用。"""
-        return self.default_display and self.default_display_seen_at is not None
 
 
 @dataclass(frozen=True)

@@ -418,24 +418,16 @@ class UserDataUse(Base):
     )
 
 
-class UserDataAccount(Base):
-    """账号级设置：新数据默认展示给全部应用（SDD 0043 第 2.3 节）。
+class UserDataDisplayPreference(Base):
+    """每次本人确认留一版，按本人和决定号查回。"""
 
-    `default_display_seen_at` 是用户第一次进 knowbase web端看过这个开关、
-    点了一下的时间：
-    点过才算同意依据，没点过的不自动展示。
-    """
-
-    __tablename__ = "user_data_account"
-
+    __tablename__ = "library_display_preference"
+    __table_args__ = (UniqueConstraint("subject", "operation_id"),)
     subject: Mapped[str] = mapped_column(String(255), primary_key=True)
-    default_display: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    default_display_seen_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True)
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    operation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    choices: Mapped[dict[str, object]] = mapped_column(JSONB)
 
 
 class UserDataExpert(Base):

@@ -47,8 +47,6 @@ MODELS: tuple[type[BaseModel], ...] = (
     models.HistoryEntryRead,
     models.VocabularyRead,
     models.UseRead,
-    models.AccountIn,
-    models.AccountRead,
     models.ExpertIn,
     models.ExpertRead,
     models.PurchaseCheck,

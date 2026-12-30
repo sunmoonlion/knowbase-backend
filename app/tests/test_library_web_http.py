@@ -211,7 +211,19 @@ async def test_upload_navigation_cannot_grant_display(api):
     assert entry["shown"] == added.json()["shown"] == []
     assert (await client.get(path + "/uses")).json() == []
     # 本人明确设置的展示偏好仍有效，不改为来源应用授予。
-    await client.put(f"{WEB}/account", json={"default_display": True})
+    from uuid import uuid4
+
+    assert (
+        await client.put(
+            f"{WEB}/display-preference",
+            json=dict(
+                operation_id=str(uuid4()),
+                revision=0,
+                upload=["knowbench", "knowlab"],
+                collected=[],
+            ),
+        )
+    ).status_code == 200
     both = await _upload(client, "d.csv")
     assert sorted(both["shown"]) == ["app:knowbench", "app:knowlab"]
     uses = await client.get(f"{WEB}/materials/{both['material']['material_id']}/uses")
@@ -372,18 +384,14 @@ async def test_platform_withdrawals_and_subscription_read_scope(api):
 
 async def test_output_converts_to_data_and_account_settings(api):
     client, state, services = api
-    account = (await client.get(f"{WEB}/account")).json()
-    assert account == {
-        "default_display": True,
-        "seen": False,
-        "displays_by_default": False,
-    }
-    acked = await client.put(f"{WEB}/account", json={"default_display": False})
-    assert acked.json() == {
-        "default_display": False,
-        "seen": True,
-        "displays_by_default": False,
-    }
+    assert (await client.get(f"{WEB}/account")).status_code == 404
+    from uuid import uuid4
+
+    url = WEB + "/display-preference"
+    off = dict(operation_id=str(uuid4()), revision=0, upload=[], collected=[])
+    acked = await client.put(url, json=off)
+    assert acked.json()["revision"] == 1 and acked.json()["upload"] == []
+    assert (await client.get(url)).json() == acked.json()
     assert (await client.get(f"{WEB}/experts")).json() == []
 
     from workspace_history import historical_output

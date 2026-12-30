@@ -7,6 +7,7 @@ import uuid
 from datetime import date, timedelta
 
 import pytest
+from display_support import choose_display
 from test_durable_delivery_db import db as db
 from test_library_web_http import INTERNAL
 from test_library_web_http import api as api
@@ -288,11 +289,14 @@ async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
             data={"beneficiaries": json.dumps(people)},
         )
 
-    bad = bob | {"prefill": bob["prefill"] | {"period_end": "invalid-date"}}
+    prefill = bob["prefill"]
+    assert isinstance(prefill, dict)
+    bad = bob | {"prefill": prefill | {"period_end": "invalid-date"}}
     assert (await send(CSV, [alice, bad])).status_code == 422
     lib = services.library
     assert await lib.shelf("alice") == [] and await lib.shelf("bob") == []
 
+    await choose_display(lib, "alice", upload=(), collected=("knowlab",))
     left, right = await asyncio.gather(
         send(changed, [alice, bob]), send(changed, [alice, bob])
     )
@@ -301,6 +305,12 @@ async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
         tuple(r["created"] for r in response.json()) for response in (left, right)
     ) == [(False, False), (True, True)]
     a, b = left.json()
+    assert [x.material.id for x in await lib.column("alice", "knowlab")] == [
+        a["material_id"]
+    ]
+    assert not await lib.column("alice", "knowbench")
+    assert not await lib.column("bob", "knowlab")
+    await choose_display(lib, "alice", upload=(), collected=("knowbench",), revision=1)
     for row in (a, b):
         assert (await lib.download(row["subject"], None, row["material_id"], 1))[
             1
@@ -309,6 +319,7 @@ async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
     await lib.add_version("alice", a["material_id"], "report.csv", CSV)
     replay = await send(changed, [alice])
     assert replay.status_code == 201 and replay.json()[0]["version_no"] == 1
+    assert not await lib.column("alice", "knowbench")
     stranger = bob | {"subject": "carol"}
     refused = await send(CSV, [stranger, alice])
     assert refused.status_code == 409 and await lib.shelf("carol") == []

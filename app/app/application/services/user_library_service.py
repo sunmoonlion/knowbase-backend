@@ -24,9 +24,11 @@ from app.application.ports.user_data import FirstPageReader, UserObjects
 from app.application.ports.user_library import UserLibraryRepository
 from app.domain.display import (
     DisplayDecision,
+    DisplayPreference,
     DisplayPreview,
     DisplayReceipt,
     DisplayRequest,
+    PreferenceDecision,
 )
 from app.domain.library_reader import ReadingPage, ReadingPin, ReadWindow, reading_page
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
@@ -47,9 +49,7 @@ from app.domain.user_data import (
 from app.domain.user_library import (
     CATEGORY_OF_BASIS,
     COLUMN_USES,
-    DEFAULT_DISPLAY_USES,
     PUBLIC_OWNER,
-    Account,
     ContentVersion,
     Description,
     Expert,
@@ -183,7 +183,6 @@ class UserLibraryService:
             license=license_value,
             created_at=now,
         )
-        # 账号级「新数据默认展示给我的全部应用」：本人看过点过才算依据
         logs = [
             LogEntry(
                 "recognized",
@@ -199,20 +198,7 @@ class UserLibraryService:
                     {"license": license_value, "attested": attest, "at": "upload"},
                 )
             )
-        display = (await self.repo.account(subject)).displays_by_default
-        uses = [
-            Use(
-                id=self.new_id(),
-                subject=subject,
-                use=use,
-                created_at=now,
-                created_via="default-display",
-                version_no=version.version_no,
-                material_id=material_id,
-            )
-            for use in DEFAULT_DISPLAY_USES
-            if display
-        ]
+        uses = []
         if process:
             uses.append(self._processing_basis(subject, version))
         saved = await self.repo.add_material(
@@ -832,19 +818,15 @@ class UserLibraryService:
 
     # —— 账号设置 ——
 
-    async def account(self, subject: str) -> Account:
-        return await self.repo.account(subject)
+    async def display_preference(
+        self, subject: str, operation_id: uuid.UUID | None
+    ) -> DisplayPreference:
+        return await self.repo.display_preference(subject, operation_id)
 
-    async def acknowledge_default_display(
-        self, subject: str, default_display: bool
-    ) -> Account:
-        """第一次进 knowbase web端时把开关亮出来，本人点一下（开或关）就是依据。"""
-        account = Account(
-            subject=subject,
-            default_display=default_display,
-            default_display_seen_at=self.now(),
-        )
-        return await self.repo.save_account(account, self.now())
+    async def change_preference(
+        self, subject: str, action: PreferenceDecision
+    ) -> DisplayPreference:
+        return await self.repo.change_preference(subject, action, self.now())
 
     # —— 名下专家（knowlab 推来） ——
 

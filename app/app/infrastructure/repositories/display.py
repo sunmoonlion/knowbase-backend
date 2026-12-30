@@ -2,21 +2,26 @@
 
 import json
 from datetime import datetime
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.display import (
     DisplayDecision,
+    DisplayPreference,
     DisplayPreview,
     DisplayReceipt,
     DisplayRequest,
+    PreferenceDecision,
 )
 from app.domain.platform_consent import AffectedGrant
 from app.domain.user_data import conflict, not_found
 from app.infrastructure.models.user_data import (
     UserDataDisplayDecision as Decision,
+)
+from app.infrastructure.models.user_data import (
+    UserDataDisplayPreference as Preference,
 )
 from app.infrastructure.models.user_data import (
     UserDataRunGrant as Grant,
@@ -171,3 +176,88 @@ async def decide(
     session.add(row)
     await session.flush()
     return receipt(row)
+
+
+async def preference(
+    session: AsyncSession, subject: str, operation_id: UUID | None = None
+) -> DisplayPreference:
+    q = select(Preference).where(Preference.subject == subject, Preference.revision > 0)
+    if operation_id is not None:
+        q = q.where(Preference.operation_id == operation_id)
+    row = await session.scalar(q.order_by(Preference.revision.desc()).limit(1))
+    if row is None:
+        if operation_id is not None:
+            raise not_found("decision")
+        return DisplayPreference(
+            revision=0, decided_at=None, operation_id=None, upload=(), collected=()
+        )
+    return DisplayPreference.model_validate(
+        dict(
+            row.choices,
+            revision=row.revision,
+            decided_at=row.decided_at,
+            operation_id=row.operation_id,
+        )
+    )
+
+
+async def _lock_preference(
+    session: AsyncSession, subject: str, *, writing: bool
+) -> None:
+    # A delivery can have multiple recipients. Shared locks on reads keep independent
+    # deliveries compatible while a settings change locks just its deciding owner.
+    lock = func.pg_advisory_xact_lock if writing else func.pg_advisory_xact_lock_shared
+    await session.execute(
+        select(lock(func.hashtextextended("kb-display:" + subject, 0)))
+    )
+
+
+async def change_preference(
+    session: AsyncSession, subject: str, action: PreferenceDecision, at: datetime
+) -> DisplayPreference:
+    await _lock_preference(session, subject, writing=True)
+    choices = action.model_dump(mode="json", include={"upload", "collected"})
+    previous = await session.scalar(
+        select(Preference).where(
+            Preference.subject == subject,
+            Preference.operation_id == action.operation_id,
+        )
+    )
+    if previous:
+        if previous.revision != action.revision + 1 or previous.choices != choices:
+            raise conflict("decision_conflict", "operation already used")
+    else:
+        if (await preference(session, subject)).revision != action.revision:
+            raise conflict("preview_changed", "review the current preference")
+        session.add(
+            Preference(
+                subject=subject,
+                operation_id=action.operation_id,
+                revision=action.revision + 1,
+                decided_at=at,
+                choices=choices,
+            )
+        )
+        await session.flush()
+    return await preference(session, subject, action.operation_id)
+
+
+async def apply_preference(
+    session: AsyncSession, subject: str, material_id: UUID, source: str, at: datetime
+) -> None:
+    await _lock_preference(session, subject, writing=False)
+    decided = await preference(session, subject)
+    apps = {"upload": decided.upload, "collected": decided.collected}[source]
+    for app in apps:
+        session.add(
+            Use(
+                id=uuid4(),
+                subject=subject,
+                item_id=material_id,
+                version_no=1,
+                use=f"app:{app}",
+                created_at=at,
+                created_via="default-display",
+                scope={"source": source, "revision": decided.revision},
+            )
+        )

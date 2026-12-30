@@ -22,7 +22,6 @@ from app.application.services.user_library_service import (
 from app.domain.table_format import column_status
 from app.domain.user_data import MAX_ITEM_BYTES, Owner
 from app.domain.user_library import (
-    Account,
     Description,
     PurchaseLine,
     ShelfEntry,
@@ -48,8 +47,6 @@ from app.infrastructure.storage.user_objects import S3UserObjects
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.http.internal.host_guard import internal_host_only
 from app.interfaces.schemas.user_library import (
-    AccountIn,
-    AccountRead,
     BeneficiaryIn,
     BindingChecksIn,
     BindingChecksRead,
@@ -435,7 +432,7 @@ async def remove(
     await _call(lambda: service.remove(owner.subject, material_id))
 
 
-# —— 块 1b：按版本展示、账号设置、名下专家 ——
+# —— 块 1b：按版本展示、名下专家 ——
 
 
 def _use(use: Use) -> UseRead:
@@ -445,14 +442,6 @@ def _use(use: Use) -> UseRead:
         created_via=use.created_via,
         version_no=use.version_no,
         material_id=use.material_id,
-    )
-
-
-def _account(account: Account) -> AccountRead:
-    return AccountRead(
-        default_display=account.default_display,
-        seen=account.default_display_seen_at is not None,
-        displays_by_default=account.displays_by_default,
     )
 
 
@@ -482,29 +471,6 @@ async def column(
         )
     entries = await _call(lambda: service.column(owner.subject, app))
     return [_entry(e, owner.subject) for e in entries]
-
-
-@router.get("/account", response_model=AccountRead)
-async def get_account(
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    return _account(await _call(lambda: service.account(owner.subject)))
-
-
-@router.put("/account", response_model=AccountRead)
-async def acknowledge_account(
-    payload: AccountIn,
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    return _account(
-        await _call(
-            lambda: service.acknowledge_default_display(
-                owner.subject, payload.default_display
-            )
-        )
-    )
 
 
 @router.get("/experts", response_model=list[ExpertRead])
