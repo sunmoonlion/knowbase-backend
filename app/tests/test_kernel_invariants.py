@@ -83,42 +83,21 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261231_0037_library_folders.py",
         "20261231_0038_read_scope.py",
         "20261231_0039_reading_marks.py",
+        "20261231_0040_personal_filings.py",
+        "20261231_0041_library_favorite.py",
+        "20261231_0042_reading_offer.py",
+        "20261231_0043_display_preference.py",
+        "20261231_0044_display_outcomes.py",
     ]
-    contents = [path.read_text() for path in revisions]
-    assert (
-        sum(
-            re.search(r"down_revision(?:\s*:[^=]+)?\s*=\s*None", content) is not None
-            for content in contents
-        )
-        == 1
-    )
-    assert 'down_revision = "20260710_0001"' in contents[1]
-    assert 'down_revision = "20260712_0002"' in contents[2]
-    assert 'down_revision = "20260715_0003"' in contents[3]
-    assert 'down_revision = "20260808_0004"' in contents[4]
-    assert 'down_revision = "20260811_0005"' in contents[5]
-    assert 'down_revision = "20260911_0006"' in contents[6]
-    assert 'down_revision = "20260927_0007"' in contents[7]
-    assert 'down_revision = "20261023_0008"' in contents[8]
-    assert 'down_revision = "20261025_0009"' in contents[9]
-    assert 'down_revision = "20261026_0010"' in contents[10]
-    assert 'down_revision = "20261027_0011"' in contents[11]
-    assert 'down_revision = "20261027_0012"' in contents[12]
-    assert 'down_revision = "20261027_0013"' in contents[13]
-    assert 'down_revision = "20261027_0014"' in contents[14]
-    assert 'down_revision = "20261027_0015"' in contents[15]
-    assert 'down_revision = "20261027_0016"' in contents[16]
-    assert 'down_revision = "20261028_0017"' in contents[17]
-    assert 'down_revision = "20261028_0018"' in contents[18]
-    assert 'down_revision = "20261029_0019"' in contents[19]
-    assert 'down_revision = "20261029_0020"' in contents[20]
-    assert 'down_revision = "20261101_0021"' in contents[21]
-    assert 'down_revision = "20261216_0033"' in contents[33]
-    assert 'down_revision = "20261229_0034"' in contents[34]
-    assert 'down_revision = "20261229_0035"' in contents[35]
-    assert 'down_revision = "20261230_0036"' in contents[36]
-    assert 'down_revision = "20261231_0037"' in contents[37]
-    assert 'down_revision = "20261231_0038"' in contents[38]
+    previous = None
+    for path in revisions:
+        content = path.read_text()
+        for field, value in (("revision", path.name[:13]), ("down_revision", previous)):
+            expected = f'"{value}"' if value else "None"
+            assert re.findall(rf"^{field}(?::[^=]+)? = (.+)$", content, re.M) == [
+                expected
+            ], path
+        previous = path.name[:13]
 
 
 def test_uuid_mixin_has_client_and_database_defaults() -> None:

@@ -94,6 +94,7 @@ async def list_methods(
     limit: Annotated[int, Query(ge=1, le=50)] = 30,
     cursor: Annotated[str | None, Query(max_length=100)] = None,
     method_id: UUID | None = None,
+    version: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
 ) -> MethodPage:
     return await methods(
         db,
@@ -105,6 +106,7 @@ async def list_methods(
         limit=limit,
         cursor=cursor,
         method_id=method_id,
+        version=version,
     )
 
 

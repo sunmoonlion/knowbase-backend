@@ -116,6 +116,7 @@ async def methods(
     limit: int = 30,
     cursor: str | None = None,
     method_id: UUID | None = None,
+    version: int | None = None,
 ) -> MethodPage:
     await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     # Select one disclosure for display. Never assemble permissions across origins.
@@ -138,6 +139,8 @@ async def methods(
         query = query.where(Held.kind == kind)
     if method_id:
         query = query.where(Held.method_id == method_id)
+    if version is not None:
+        query = query.where(Held.version == version)
     if source:
         query = query.where(
             select(1)
@@ -173,7 +176,7 @@ async def methods(
         )
     ).one()
     offset, next_cursor = page_window(
-        [subject, kind, source, q, order, str(method_id), str(stamp)],
+        [subject, kind, source, q, order, str(method_id), str(version), str(stamp)],
         total,
         limit,
         cursor,

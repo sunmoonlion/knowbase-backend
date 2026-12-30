@@ -167,6 +167,12 @@ async def test_filter_page_and_version_identity_are_personal(api):
     assert (await c.get(WEB, params={"q": "%_"})).json()["total"] == 1
     assert (await c.get(WEB, params={"kind": "expert"})).json()["total"] == 1
     assert (await c.get(WEB, params={"method_id": method})).json()["total"] == 2
+    exact = {"method_id": method, "version": 1}
+    result = (await c.get(WEB, params=exact)).json()
+    assert result["total"] == 1 and result["items"][0]["version"] == 1
+    assert (await c.get(WEB, params={**more, "version": 2})).status_code == 409
+    assert (await c.get(WEB, params={"version": 0})).status_code == 422
+    assert (await c.get(WEB, params={**exact, "source": "market"})).json()["total"] == 0
     assert (await c.get(WEB, params={"source": "market"})).json()["total"] == 1
     assert (await c.get(WEB, params={"cursor": "bogus"})).status_code == 409
     user.subject = "nobody"
