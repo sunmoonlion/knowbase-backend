@@ -754,12 +754,12 @@ async def test_processing_consent_and_content_roll_back_together(api, append):
     if append:
         assert len((await client.get(path)).json()) == 1
     else:
-        assert not await services.library.shelf("alice")
+        assert not await services.library.repo.shelf("alice")
     retried = await client.post(path, params=params, content=CSV + b"revision")
     assert retried.status_code == 201, retried.text
     if append:
         assert len((await client.get(path)).json()) == 2
-    assert len(await services.library.shelf("alice")) == 1
+    assert len(await services.library.repo.shelf("alice")) == 1
 
 
 async def test_audit_pages_bind_equal_times_to_item_and_viewer(api, db):

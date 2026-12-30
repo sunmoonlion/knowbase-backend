@@ -578,17 +578,8 @@ class DataFunctions:
     async def _list_library(self, token: DataToken, args: dict[str, Any]) -> Any:
         runs, library = self.runs(), self.library()
         await runs.session_grants(token.user, token.executor, _text(args, "session"))
-        shown = await library.column(token.user, token.executor)
-        references = [
-            e for e in await library.shelf(token.user) if e.holding.basis == "reference"
-        ]
         out = []
-        seen = set()
-        for entry in [*shown, *references]:
-            key = (entry.material.id, entry.version.version_no)
-            if key in seen:
-                continue
-            seen.add(key)
+        for entry in await library.session_materials(token.user, token.executor):
             d = entry.material.description
             out.append(
                 {

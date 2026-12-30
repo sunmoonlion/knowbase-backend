@@ -21,7 +21,7 @@ from test_user_data import CSV, Clock, MemoryObjects
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.platform_consent import PlatformAction
-from app.domain.user_data import UserDataError
+from app.domain.user_data import Owner, UserDataError
 from app.domain.user_library import Description
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
 from app.infrastructure.repositories.user_runs import SqlUserRunRepository
@@ -68,7 +68,7 @@ async def test_upload_records_material_first_version_and_owner_holding(db):
     assert material.description.data_format == "pdf"
     assert material.description.resolvable
     assert version.version_no == 1 and material.current_version == 1
-    shelf = await lib.shelf(ALICE)
+    shelf = await lib.repo.shelf(ALICE)
     assert [(e.material.id, e.category, e.version.version_no) for e in shelf] == [
         (material.id, "uploaded", 1)
     ]
@@ -80,7 +80,7 @@ async def test_upload_records_material_first_version_and_owner_holding(db):
         )
         == version.sha256
     )
-    assert await lib.shelf(BOB) == []
+    assert await lib.repo.shelf(BOB) == []
 
 
 async def test_unconfirmed_or_unknown_descriptions(db):
@@ -219,7 +219,7 @@ async def test_remove_is_logical_and_keeps_buyers(db):
     assert [v.version_no for v in await lib.versions(BOB, material.id)] == [1]
     await refused(lib.download(BOB, None, material.id, 2), 404, "version_not_found")
     await lib.remove(ALICE, material.id)
-    assert await lib.shelf(ALICE) == []
+    assert await lib.repo.shelf(ALICE) == []
     with pytest.raises(UserDataError):
         await lib.get(ALICE, material.id)
     # 买家照旧看得到、读得到交易那一版；内容没删
@@ -588,3 +588,21 @@ async def test_processing_consent_is_one_version_of_an_upload(db):
         lib.consent_processing(ALICE, material.id, 9), 404, "version_not_found"
     )
     await refused(lib.consent_processing(BOB, material.id, 1), 404, "item_not_found")
+
+
+async def test_preparation_deduplicates_versions_without_combining_holdings(db):
+    lib = library(db)
+    owner = Owner(BOB, "knowbench")
+    item, _ = await lib.upload(ALICE, "sale.csv", CSV, license_="sale", attest=True)
+    await lib.purchase(ALICE, item.id, BOB, "tx-a")
+    await lib.purchase(ALICE, item.id, BOB, "tx-b")
+    assert [e.version_no for e in await lib.preparation_materials(owner)] == [1]
+    assert len(await lib.repo.shelf(BOB)) == 2
+    await lib.add_version(ALICE, item.id, None, CSV + b"7,8\n")
+    assert [e.version_no for e in await lib.preparation_materials(owner)] == [1]
+    await lib.purchase(ALICE, item.id, BOB, "tx-c")
+    assert sorted(e.version_no for e in await lib.preparation_materials(owner)) == [
+        1,
+        2,
+    ]
+    assert len(await lib.repo.shelf(BOB)) == 3

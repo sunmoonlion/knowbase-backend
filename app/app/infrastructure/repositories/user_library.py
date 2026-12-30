@@ -38,6 +38,7 @@ from app.domain.user_library import (
     HoldingMatch,
     LogEntry,
     Material,
+    PreparationMaterial,
     PurchaseLine,
     Rendition,
     ShelfEntry,
@@ -623,13 +624,35 @@ class SqlUserLibraryRepository:
             window, rows = await library_search.search(session, subject, query)
             return window, [_listed(*row) for row in rows]
 
-    async def shelf(self, subject: str) -> list[ShelfEntry]:
+    async def preparation_materials(self, subject: str) -> list[PreparationMaterial]:
+        # 多笔权源可指向同一版。只合并本次提示，不改持有记录。
+        item, version = UserDataItem, UserDataVersion
+        fields = (item.id, item.name, version.version_no, version.sha256)
+        latest = func.max(UserDataHolding.created_at)
+        stmt = (
+            library_search.held_versions(subject)
+            .with_only_columns(*fields)
+            .where(item.deleted_at.is_(None))
+            .group_by(*fields)
+            .order_by(latest.desc(), item.id, version.version_no.desc())
+        )
+        async with self._sessions()() as session:
+            rows = await session.execute(stmt)
+            return [
+                PreparationMaterial(str(mid), name, number, digest)
+                for mid, name, number, digest in rows
+            ]
+
+    async def shelf(
+        self, subject: str, *, references_only: bool = False
+    ) -> list[ShelfEntry]:
         """内部按取得依据核对，逐项保留不同来源和版本。"""
+        stmt = library_search.held_versions(subject)
+        if references_only:
+            stmt = stmt.where(UserDataHolding.basis == "reference")
         async with self._sessions()() as session:
             rows = await session.execute(
-                library_search.held_versions(subject).order_by(
-                    UserDataHolding.created_at.desc()
-                )
+                stmt.order_by(UserDataHolding.created_at.desc())
             )
             return [
                 ShelfEntry(_material(i), _holding(h), _version(v)) for i, h, v in rows

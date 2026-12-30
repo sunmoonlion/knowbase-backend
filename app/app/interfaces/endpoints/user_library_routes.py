@@ -23,6 +23,7 @@ from app.domain.table_format import column_status
 from app.domain.user_data import MAX_ITEM_BYTES, Owner
 from app.domain.user_library import (
     Description,
+    PreparationMaterial,
     PurchaseLine,
     ShelfEntry,
     SubscriptionScope,
@@ -297,14 +298,13 @@ async def upload_material(
     return _entry(entry, owner.subject)
 
 
-@router.get("/materials", response_model=list[ShelfEntryRead])
-async def shelf(
-    category: str | None = None,
+@router.get("/preparation/materials", response_model=list[PreparationMaterial])
+async def preparation_materials(
     owner: Owner = Depends(require_user_owner),
     service: UserLibraryService = Depends(get_user_library_service),
 ):
-    entries = await _call(lambda: service.shelf(owner.subject, category))
-    return [_entry(e, owner.subject) for e in entries]
+    """工作台选材只取得本人可选的版本提示。实际使用另按原需求核权。"""
+    return await _call(lambda: service.preparation_materials(owner))
 
 
 @router.get("/materials/{material_id}", response_model=ShelfEntryRead)
@@ -456,20 +456,19 @@ async def list_uses(
     ]
 
 
-@router.get("/columns/{app}", response_model=list[ShelfEntryRead])
-async def column(
-    app: str,
+@router.get("/columns/knowmart", response_model=list[ShelfEntryRead])
+async def market_column(
     owner: Owner = Depends(require_user_owner),
     service: UserLibraryService = Depends(get_user_library_service),
 ):
-    """某个应用的知识库栏：只给那个应用自己代办时看（令牌的 azp 就是这个应用）。"""
-    if owner.app != app:
+    """卖家选材只列本人已交给市场的资料。"""
+    if owner.app != "knowmart":
         raise AppException(
             code="column_denied",
             status_code=403,
             msg="an app reads only its own column",
         )
-    entries = await _call(lambda: service.column(owner.subject, app))
+    entries = await _call(lambda: service.column(owner.subject, "knowmart"))
     return [_entry(e, owner.subject) for e in entries]
 
 

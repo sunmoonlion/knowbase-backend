@@ -294,7 +294,7 @@ async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
     bad = bob | {"prefill": prefill | {"period_end": "invalid-date"}}
     assert (await send(CSV, [alice, bad])).status_code == 422
     lib = services.library
-    assert await lib.shelf("alice") == [] and await lib.shelf("bob") == []
+    assert await lib.repo.shelf("alice") == [] and await lib.repo.shelf("bob") == []
 
     await choose_display(lib, "alice", upload=(), collected=("knowlab",))
     left, right = await asyncio.gather(
@@ -322,4 +322,4 @@ async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
     assert not await lib.column("alice", "knowbench")
     stranger = bob | {"subject": "carol"}
     refused = await send(CSV, [stranger, alice])
-    assert refused.status_code == 409 and await lib.shelf("carol") == []
+    assert refused.status_code == 409 and await lib.repo.shelf("carol") == []

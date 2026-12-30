@@ -190,11 +190,8 @@ async def test_upload_describe_version_download_and_remove(api):
     assert body["material"]["description"]["data_format"] == "csv"
     assert body["version"]["sha256"] == hashlib.sha256(CSV).hexdigest()
 
-    listed = await client.get(f"{BASE}/materials", params={"category": "uploaded"})
-    assert [e["material"]["material_id"] for e in listed.json()] == [material_id]
-    assert (await client.get(f"{BASE}/materials", params={"category": "x"})).json()[
-        "code"
-    ] == "category_invalid"
+    listed = await client.get(f"{BASE}/preparation/materials")
+    assert [e["material_id"] for e in listed.json()] == [material_id]
 
     described = await client.put(
         f"{BASE}/materials/{material_id}/description",
@@ -235,7 +232,8 @@ async def test_upload_describe_version_download_and_remove(api):
     assert (await client.get(f"{BASE}/materials/{material_id}")).status_code == 200
 
     assert (await client.delete(f"{BASE}/materials/{material_id}")).status_code == 204
-    assert (await client.get(f"{BASE}/materials")).json() == []
+    state["owner"] = Owner("alice", "knowbench")
+    assert (await client.get(f"{BASE}/preparation/materials")).json() == []
 
 
 async def test_vocabulary(api):
@@ -312,6 +310,35 @@ async def _upload(client, name="营收.csv") -> str:
     return created.json()["material"]["material_id"]
 
 
+async def test_only_current_callers_can_list_materials(api):
+    client, state = api
+    mid = await _upload(client, "private.csv")
+    for acting in ("knowbench", "knowlab", "knowmart"):
+        state["owner"] = Owner("alice", acting)
+        assert (await client.get(f"{BASE}/materials")).status_code == 405
+        for old in ("knowbench", "knowlab"):
+            assert (await client.get(f"{BASE}/columns/{old}")).status_code == 404
+        response = await client.get(f"{BASE}/preparation/materials")
+        if acting == "knowbench":
+            assert response.json() == [
+                dict(
+                    material_id=mid,
+                    name="private.csv",
+                    version_no=1,
+                    sha256=hashlib.sha256(CSV).hexdigest(),
+                )
+            ]
+        else:
+            assert response.status_code == 403
+        market = await client.get(f"{BASE}/columns/knowmart")
+        if acting == "knowmart":
+            assert market.json() == []
+        else:
+            assert market.status_code == 403
+    state["owner"] = Owner("bob", "knowbench")
+    assert (await client.get(f"{BASE}/preparation/materials")).json() == []
+
+
 async def test_show_hide_columns_and_account(api):
     """块 1b：按版本展示；默认展示要本人看过开关；应用只看自己那一栏。"""
     client, state = api
@@ -327,20 +354,20 @@ async def test_show_hide_columns_and_account(api):
     shown = await _upload(client, "看过以后.csv")
     uses = (await client.get(f"{BASE}/materials/{shown}/uses")).json()
     assert sorted(u["use"] for u in uses) == ["app:knowbench", "app:knowlab"]
-    assert [
-        e["material"]["material_id"]
-        for e in (await client.get(f"{BASE}/columns/knowbench")).json()
-    ] == [shown]
+
+    async def displayed():
+        return sorted(
+            e.material.id for e in await state["library"].column("alice", "knowbench")
+        )
+
+    assert await displayed() == [shown]
 
     made = await client.post(
         f"{BASE}/materials/{quiet}/uses", json={"use": "app:knowbench"}
     )
     assert made.status_code == 405
     await set_display(state["library"], "alice", quiet, "knowbench")
-    column = (await client.get(f"{BASE}/columns/knowbench")).json()
-    assert sorted(e["material"]["material_id"] for e in column) == sorted(
-        [quiet, shown]
-    )
+    assert await displayed() == sorted([quiet, shown])
     bad = await client.post(f"{BASE}/materials/{quiet}/uses", json={"use": "app:x"})
     assert bad.status_code == 405
 
@@ -349,8 +376,7 @@ async def test_show_hide_columns_and_account(api):
     )
     assert gone.status_code == 405
     await set_display(state["library"], "alice", shown, "knowbench", visible=False)
-    column = (await client.get(f"{BASE}/columns/knowbench")).json()
-    assert [e["material"]["material_id"] for e in column] == [quiet]
+    assert await displayed() == [quiet]
 
     bulk = await client.post(
         f"{BASE}/uses/bulk",
@@ -401,10 +427,9 @@ async def test_purchase_and_expert_directory(api):
     again = await client.post(f"{BASE}/purchases", json=deal)
     assert again.status_code == 201
     state["owner"] = Owner("bob", "knowbench")
-    shelf = (
-        await client.get(f"{BASE}/materials", params={"category": "purchased"})
-    ).json()
-    assert [e["material"]["material_id"] for e in shelf] == [material_id]
+    shelf = (await client.get(f"{BASE}/preparation/materials")).json()
+    assert [(e["material_id"], e["version_no"]) for e in shelf] == [(material_id, 1)]
+    assert (await state["library"].repo.shelf("bob"))[0].category == "purchased"
 
     # 买家的格式权限也只能到成交那一版；卖家后来上传不能扩权。
     await set_display(
@@ -417,6 +442,7 @@ async def test_purchase_and_expert_directory(api):
         f"{BASE}/materials/{material_id}/versions", content=CSV + b"2024,20\n"
     )
     state["owner"] = Owner("bob", "knowbench")
+    assert (await client.get(f"{BASE}/preparation/materials")).json() == shelf
     assert (await client.get(first_format)).status_code == 200
     assert (await client.get(first_format.replace("/1/", "/2/"))).status_code == 404
 
@@ -943,11 +969,12 @@ async def test_knowfeed_delivers_public_originals_and_references(api):
         json={"version_no": 1, "references": [{"subject": "alice", "ref": "basis-1"}]},
     )
     assert refs.json() == {"recorded": 1}
-    shelf = (
-        await client.get(f"{BASE}/materials", params={"category": "collected"})
-    ).json()
-    assert [e["material"]["material_id"] for e in shelf] == [made.json()["material_id"]]
-    assert shelf[0]["material"]["content_origin"] == "disclosure"
+    shelf = await state["library"].repo.shelf("alice")
+    assert [(e.material.id, e.category, e.material.content_origin) for e in shelf] == [
+        (made.json()["material_id"], "collected", "disclosure")
+    ]
+    listed = (await client.get(f"{BASE}/preparation/materials")).json()
+    assert [e["material_id"] for e in listed] == [made.json()["material_id"]]
 
 
 async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):

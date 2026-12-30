@@ -872,7 +872,7 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
         403,
         "service_scope_denied",
     )
-    shelf = await world.lib.shelf(ALICE, "output")
+    shelf = [e for e in await world.lib.repo.shelf(ALICE) if e.category == "output"]
     assert [e.material.id for e in shelf] == [material.id]
     await refused(
         world.lib.add_version(ALICE, material.id, None, b"# changed\n"),

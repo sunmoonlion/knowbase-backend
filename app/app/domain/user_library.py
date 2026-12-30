@@ -371,6 +371,16 @@ class Holding:
 
 
 @dataclass(frozen=True)
+class PreparationMaterial:
+    """工作台本人主动选材时的版本提示，不能凭此读取资料。"""
+
+    material_id: str
+    name: str
+    version_no: int
+    sha256: str
+
+
+@dataclass(frozen=True)
 class ShelfEntry:
     """总栏里的一行：这个用户名下的一份资料，按他的取得依据分类。"""
 

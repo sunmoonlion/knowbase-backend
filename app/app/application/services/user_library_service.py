@@ -38,6 +38,7 @@ from app.domain.table_format import TableFormat, table_formats
 from app.domain.user_data import (
     MAX_ITEM_BYTES,
     QUOTA_BYTES,
+    Owner,
     UserDataError,
     check_size,
     clean_name,
@@ -47,7 +48,6 @@ from app.domain.user_data import (
     refused,
 )
 from app.domain.user_library import (
-    CATEGORY_OF_BASIS,
     COLUMN_USES,
     PUBLIC_OWNER,
     ContentVersion,
@@ -58,6 +58,7 @@ from app.domain.user_library import (
     License,
     LogEntry,
     Material,
+    PreparationMaterial,
     PurchaseLine,
     ShelfEntry,
     SubscriptionScope,
@@ -292,15 +293,21 @@ class UserLibraryService:
             raise not_found()
         return window, entries
 
-    async def shelf(
-        self, subject: str, category: str | None = None
-    ) -> list[ShelfEntry]:
-        if category is not None and category not in set(CATEGORY_OF_BASIS.values()):
-            raise refused("category_invalid", "category is invalid")
-        entries = await self.repo.shelf(subject)
-        if category is None:
-            return entries
-        return [e for e in entries if e.category == category]
+    async def preparation_materials(self, owner: Owner) -> list[PreparationMaterial]:
+        if owner.app != "knowbench":
+            raise UserDataError(
+                403, "column_denied", "only knowbench can prepare materials"
+            )
+        return await self.repo.preparation_materials(owner.subject)
+
+    async def session_materials(self, subject: str, app: str) -> list[ShelfEntry]:
+        """按应用展示及公开引用列出可选版本，不能据此推断读取权。"""
+        shown = await self.column(subject, app)
+        references = await self.repo.shelf(subject, references_only=True)
+        by_version = {}
+        for entry in [*shown, *references]:
+            by_version.setdefault((entry.material.id, entry.version.version_no), entry)
+        return list(by_version.values())
 
     async def get(
         self,

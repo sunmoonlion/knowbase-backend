@@ -26,6 +26,7 @@ from app.domain.user_library import (
     HoldingMatch,
     LogEntry,
     Material,
+    PreparationMaterial,
     PurchaseLine,
     Rendition,
     ShelfEntry,
@@ -130,7 +131,13 @@ class UserLibraryRepository(Protocol):
         self, subject: str, query: ShelfQuery
     ) -> tuple[ShelfWindow, list[ListedEntry]]: ...
 
-    async def shelf(self, subject: str) -> list[ShelfEntry]: ...
+    async def preparation_materials(
+        self, subject: str
+    ) -> list[PreparationMaterial]: ...
+
+    async def shelf(
+        self, subject: str, *, references_only: bool = False
+    ) -> list[ShelfEntry]: ...
 
     async def bytes_used(self, subject: str) -> int: ...
 
