@@ -16,6 +16,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from app.domain.library_favorites import FavoriteDecision, FavoriteReceipt, PublicCards
 from app.domain.method_reads import (
     MethodParentRequest,
     MethodReadLookup,
@@ -62,6 +63,9 @@ MODELS: tuple[type[BaseModel], ...] = (
     models.SubscriptionRead,
     models.FreezeIn,
     models.PublicOriginalRead,
+    FavoriteDecision,
+    FavoriteReceipt,
+    PublicCards,
     models.CollectedOriginalRead,
     models.ReferenceIn,
     models.ReferencesIn,

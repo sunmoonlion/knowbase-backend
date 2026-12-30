@@ -21,6 +21,7 @@ RETURN_FIELDS = {
         "folder",
         "folderOperation",
         "markOperation",
+        "favoriteOperation",
         "method_kind",
         "method_holding",
     ),
@@ -90,7 +91,12 @@ def web_return(value: str, fallback: str) -> str:
             or (
                 any(
                     key in loc and not UUID_PATH.fullmatch(loc[key])
-                    for key in ("displayOperation", "folderOperation", "markOperation")
+                    for key in (
+                        "displayOperation",
+                        "folderOperation",
+                        "markOperation",
+                        "favoriteOperation",
+                    )
                 )
             )
             or (

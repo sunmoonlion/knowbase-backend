@@ -5,6 +5,7 @@ from app.infrastructure.models.knowledge import (
     KnowledgeDocumentVersion,
     KnowledgeIngestionJob,
 )
+from app.infrastructure.models.library_favorite import FavoriteRecord
 from app.infrastructure.models.library_folders import (
     FolderMember,
     FolderRecord,
@@ -28,6 +29,7 @@ from app.infrastructure.models.user_data import UserDataItem, UserDataRead
 
 __all__ = [
     "ReadingMarkRecord",
+    "FavoriteRecord",
     "FolderMember",
     "FolderRecord",
     "LibraryFolder",

@@ -374,7 +374,7 @@ class UserLibraryService:
         content = (
             await prepared(entry.version.id, query.rendition)
             if query.rendition
-            else await self._verified_blob(entry.version)
+            else await self.verified_blob(entry.version)
         )
         result = await asyncio.to_thread(reading_page, entry.version, content, query)
         await self._record_personal_read(
@@ -401,9 +401,9 @@ class UserLibraryService:
                 await self._held_version(subject, material_id, version_no)
                 raise not_found("version")
             raise not_found()
-        return entry, await self._verified_blob(entry.version)
+        return entry, await self.verified_blob(entry.version)
 
-    async def _verified_blob(self, version: ContentVersion) -> bytes:
+    async def verified_blob(self, version: ContentVersion) -> bytes:
         content = await self.objects.get(version.object_key)
         if hashlib.sha256(content).hexdigest() != version.sha256:
             raise UserDataError(
