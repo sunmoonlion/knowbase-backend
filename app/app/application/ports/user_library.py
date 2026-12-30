@@ -15,6 +15,7 @@ from app.domain.display import (
     DisplayRequest,
 )
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
+from app.domain.personal_table import TablePage, TableWindow
 from app.domain.user_library import (
     Account,
     ContentVersion,
@@ -119,6 +120,10 @@ class UserLibraryRepository(Protocol):
         version_no: int | None,
         holding_id: str | None,
     ) -> ListedEntry | None: ...
+
+    async def personal_table(
+        self, entry: ListedEntry, query: TableWindow
+    ) -> TablePage: ...
 
     async def search(
         self, subject: str, query: ShelfQuery

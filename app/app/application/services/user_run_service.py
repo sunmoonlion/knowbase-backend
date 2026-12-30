@@ -1173,7 +1173,9 @@ class UserRunService:
                     "raw_rows": len(raw),
                     "standard_rows": len(standard),
                     "quality": checks,
-                    "quality_passed": all(c["passed"] for c in checks),
+                    "quality_passed": all(c["passed"] for c in checks)
+                    if checks
+                    else None,
                 },
                 ready_at=now,
             ),

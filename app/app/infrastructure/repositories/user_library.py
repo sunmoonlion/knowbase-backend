@@ -25,6 +25,7 @@ from app.domain.display import (
     DisplayRequest,
 )
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
+from app.domain.personal_table import TablePage, TableWindow
 from app.domain.user_data import conflict, not_found
 from app.domain.user_library import (
     PUBLIC_OWNER,
@@ -58,7 +59,12 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
-from app.infrastructure.repositories import display, library_search, platform_consent
+from app.infrastructure.repositories import (
+    display,
+    library_search,
+    personal_table,
+    platform_consent,
+)
 
 
 def _rendition(row: UserDataRendition) -> Rendition:
@@ -595,6 +601,10 @@ class SqlUserLibraryRepository:
             )
             return _listed(*row) if row else None
 
+    async def personal_table(self, entry: ListedEntry, query: TableWindow) -> TablePage:
+        async with self._sessions()() as session:
+            return await personal_table.query(session, entry, query)
+
     async def search(
         self, subject: str, query: ShelfQuery
     ) -> tuple[ShelfWindow, list[ListedEntry]]:
@@ -741,6 +751,24 @@ class SqlUserLibraryRepository:
                 str(row.id) == holding_id and row.sha256 == sha256 for row in held
             ):
                 raise not_found()
+            if reading and (pin := reading.get("rendition")):
+                if not isinstance(pin, dict) or not await session.scalar(
+                    select(UserDataRendition.id)
+                    .join(
+                        UserDataVersion,
+                        UserDataVersion.id == UserDataRendition.version_id,
+                    )
+                    .where(
+                        UserDataVersion.item_id == key,
+                        UserDataVersion.version_no == version_no,
+                        UserDataRendition.kind == pin["kind"],
+                        UserDataRendition.rendition_no == pin["rendition_no"],
+                        UserDataRendition.status == "ready",
+                        UserDataRendition.sha256 == pin["sha256"],
+                    )
+                    .with_for_update(read=True)
+                ):
+                    raise not_found("rendition")
             if display_id:
                 shown = await session.get(
                     UserDataUse, uuid.UUID(display_id), with_for_update=True

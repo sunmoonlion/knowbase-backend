@@ -1,0 +1,168 @@
+"""个人表格始终限定到收到的持有依据、内容版和加工修订。"""
+
+from datetime import date
+from decimal import Decimal
+from uuid import uuid4
+
+from test_durable_delivery_db import db as db
+from test_library_web_http import WEB
+from test_library_web_http import api as api
+from test_user_data import CSV
+
+from app.domain.user_facts import RawFact, StandardFact
+
+
+async def sample(s):
+    item, v = await s.library.upload(
+        "alice", "multi.csv", CSV, process=True, license_="sale", attest=True
+    )
+    grant = await s.runs.issue_processing("knowfeed", "alice", item.id, 1)
+    first = date(2024, 12, 31)
+    second = date(2025, 12, 31)
+    raw = [
+        RawFact(
+            "原值",
+            Decimal(2),
+            "万元",
+            period_end=first,
+            sheet="清单",
+            cell="A4",
+            row_no=4,
+        ),
+        RawFact("原值", Decimal(3), "万元", period_end=first, page=6, row_no=12),
+        RawFact("当年", Decimal(5), "万元", period_end=second, page=7),
+        RawFact("未披露", None, "元"),
+    ]
+    standard = [
+        StandardFact(
+            "IS.REVENUE", Decimal(50000), d, "year", "consolidated", indices, "rows-v1"
+        )
+        for d, indices in ((first, (0, 1)), (second, (2,)))
+    ]
+    table = await s.runs.write_facts(
+        "knowfeed", grant.id, "processor-test", raw, standard
+    )
+    return item, v, table, grant
+
+
+async def test_personal_table_scope_and_lineage(api):
+    client, state, s = api
+    item, v, table, grant = await sample(s)
+    base = f"{WEB}/materials/{item.id}"
+    path = base + "/versions/1/facts"
+    async with client:
+        pin = (await client.get(base)).json()["holding_id"]
+        q = {
+            "sha256": v.sha256,
+            "rendition_no": table.rendition_no,
+            "table_sha256": table.sha256,
+            "limit": 1,
+            "order": "value",
+        }
+
+        async def read(holding=pin, **opts):
+            return await client.post(
+                path, params={"holding_id": holding}, json=q | opts
+            )
+
+        r = await read()
+        assert r.status_code == 200
+        page = r.json()
+        assert page["quality_passed"] is None and table.detail["quality_passed"] is None
+        assert page["total"] == 2 and page["next_cursor"]
+        assert (
+            page["holding_id"] == pin and page["processor_version"] == "processor-test"
+        )
+        first = page["rows"][0]
+        assert (
+            Decimal(first["value"]) == 50000
+            and first["unit"] == "元"
+            and first["rule"] == "rows-v1"
+        )
+        cursor = page["next_cursor"]
+        other = (await read(cursor=cursor)).json()
+        assert first["id"] != other["rows"][0]["id"] and other["next_cursor"] is None
+        assert (await read(cursor=cursor, field="营业")).status_code == 409
+        picked = (await read(period_to="2024-12-31", field="IS.REVENUE")).json()
+        assert picked["total"] == 1
+        ref = picked["rows"][0]["id"]
+        trace = (await read(layer="raw", source_of=ref, limit=20)).json()
+        assert [
+            (a["number"], Decimal(a["value"]), a["unit"]) for a in trace["rows"]
+        ] == [(1, 2, "万元"), (2, 3, "万元")]
+        assert trace["rows"][0]["cell"] == "A4" and trace["rows"][1]["page"] == 6
+        assert (await read(layer="raw", field="未披露")).json()["rows"][0][
+            "value"
+        ] is None
+        assert (await read(source_of=ref)).status_code == 422
+        assert (await read(layer="raw", source_of=str(uuid4()))).status_code == 404
+        assert (await read(table_sha256="0" * 64)).status_code == 409
+        assert (await read(holding=str(uuid4()))).status_code == 404
+        assert (await client.post(path, json=q)).status_code == 422
+        state["user"] = "bob"
+        assert (await read()).status_code == 404
+
+
+async def test_table_revision_and_credential_cannot_be_substituted(api, monkeypatch):
+    client, state, s = api
+    item, v, table, grant = await sample(s)
+    lib = s.library
+    old = await lib.purchase("alice", item.id, "bob", "one")
+    live = await lib.purchase("alice", item.id, "bob", "two")
+    changed = await s.runs.write_facts(
+        "knowfeed", grant.id, "processor-2", [RawFact("更正", Decimal(23), "元")], []
+    )
+    state["user"] = "bob"
+    path = f"{WEB}/materials/{item.id}"
+
+    async def read(h, pin, **extra):
+        return await client.post(
+            path + "/versions/1/facts",
+            params={"holding_id": h.id},
+            json={
+                "sha256": v.sha256,
+                "rendition_no": pin.rendition_no,
+                "table_sha256": pin.sha256,
+                "layer": "raw",
+                "order": "value",
+                "descending": True,
+            }
+            | extra,
+        )
+
+    get = lib.repo.personal_table
+
+    async def withdraw(entry, query):
+        result = await get(entry, query)
+        await lib.revoke_purchase("alice", item.id, "bob", "one")
+        return result
+
+    async with client:
+        with monkeypatch.context() as ctx:
+            ctx.setattr(lib.repo, "personal_table", withdraw)
+            assert (await read(old, table)).status_code == 404
+        assert (await read(old, changed)).status_code == 404
+        assert (await read(live, changed, table_sha256=table.sha256)).status_code == 409
+        assert (
+            await read(live, table, period_from="2025-01-01", period_to="2024-01-01")
+        ).status_code == 422
+        recent = await read(live, changed, field="更正")
+        assert recent.json()["rows"][0]["label"] == "更正"
+        earlier = await read(live, table)
+        assert earlier.headers["Cache-Control"] == "private, no-store"
+        assert [r["number"] for r in earlier.json()["rows"]] == [3, 2, 1, 4]
+        events = (await client.get(WEB + "/my-reads")).json()["items"]
+        assert len(events) == 2
+        assert {e["reading"]["rendition"]["sha256"] for e in events} == {
+            table.sha256,
+            changed.sha256,
+        }
+        assert all(
+            e["reading"]["holding"] == live.id and "更正" not in str(e["reading"])
+            for e in events
+        )
+        state["user"] = "alice"
+        assert all(
+            e["reading"] is None
+            for e in (await client.get(path + "/reads")).json()["items"]
+        )

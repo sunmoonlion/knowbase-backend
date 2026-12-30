@@ -29,6 +29,7 @@ from app.domain.display import (
 )
 from app.domain.library_reader import ReadingPage, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery
+from app.domain.personal_table import TablePage, TableWindow
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.recognition import Recognition
 from app.domain.security import Principal
@@ -421,6 +422,30 @@ async def read_window(
             query,
             runs.prepared_content,
             holding_id,
+        )
+    )
+
+
+@router.post(
+    "/materials/{material_id}/versions/{version_no}/facts", response_model=TablePage
+)
+async def table_window(
+    material_id: str,
+    version_no: int,
+    query: TableWindow,
+    holding_id: PinnedHolding,
+    user: WebUser,
+    service: Library,
+    response: Response,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    if not holding_id:
+        raise AppException(
+            code="holding_invalid", status_code=422, msg="Expected one holding"
+        )
+    return await _call(
+        lambda: service.personal_table(
+            user.subject, material_id, version_no, query, holding_id
         )
     )
 

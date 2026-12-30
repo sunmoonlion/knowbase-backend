@@ -30,6 +30,7 @@ from app.domain.display import (
 )
 from app.domain.library_reader import ReadingPage, ReadingPin, ReadWindow, reading_page
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
+from app.domain.personal_table import TablePage, TableWindow
 from app.domain.recognition import Recognition, recognize
 from app.domain.table_format import TableFormat, table_formats
 from app.domain.user_data import (
@@ -356,6 +357,30 @@ class UserLibraryService:
         )
         await self._record_personal_read(subject, actor, entry, "owner-download")
         return entry.version, content
+
+    async def personal_table(
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int,
+        query: TableWindow,
+        holding_id: str,
+    ) -> TablePage:
+        entry = await self.get(
+            subject, material_id, version_no=version_no, holding_id=holding_id
+        )
+        if query.sha256 != entry.version.sha256:
+            raise conflict("sha256_mismatch", "wrong original version")
+        page = await self.repo.personal_table(entry, query)
+        await self._record_personal_read(
+            subject,
+            "knowbase",
+            entry,
+            "rendition",
+            read_id=page.read_id,
+            reading=page.evidence(query),
+        )
+        return page
 
     async def read_window(
         self,
