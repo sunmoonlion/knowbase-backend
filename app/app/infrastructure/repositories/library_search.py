@@ -21,12 +21,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
-from app.domain.library_search import ShelfQuery, ShelfWindow
+from app.domain.library_search import READING_KINDS, ShelfQuery, ShelfWindow
 from app.domain.user_library import BASES, CATEGORY_OF_BASIS
 from app.domain.vocabulary import DOC_CLASSES, DOC_TYPES, PERIODIC, TOPICS
 from app.infrastructure.models.library_folders import FolderMember, LibraryFolder
 from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
+from app.infrastructure.models.user_data import UserDataRendition as Rendition
 from app.infrastructure.models.user_data import UserDataUse as Use
 from app.infrastructure.models.user_data import UserDataVersion as Version
 
@@ -151,7 +152,19 @@ def listed_versions(owner: str, version_no: int | None = None):
         .correlate(Item, Version)
         .scalar_subquery()
     )
-    return held_versions(owner, version_no).add_columns(count, tags)
+    # 与选中的内容版同一次查询。卡片只列可打开的种类，具体修订到详情再取。
+    readings = (
+        select(func.array_agg(distinct(Rendition.kind)))
+        .where(
+            Rendition.version_id == Version.id,
+            Rendition.kind.in_(READING_KINDS),
+            Rendition.status == "ready",
+            Rendition.sha256.regexp_match("^[0-9a-f]{64}$"),
+        )
+        .correlate(Version)
+        .scalar_subquery()
+    )
+    return held_versions(owner, version_no).add_columns(count, tags, readings)
 
 
 def preferred():

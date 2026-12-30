@@ -26,7 +26,12 @@ from app.domain.display import (
     DisplayRequest,
     PreferenceDecision,
 )
-from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
+from app.domain.library_search import (
+    READING_KINDS,
+    ListedEntry,
+    ShelfQuery,
+    ShelfWindow,
+)
 from app.domain.personal_table import TablePage, TableWindow
 from app.domain.user_data import conflict, not_found
 from app.domain.user_library import (
@@ -176,9 +181,15 @@ def _listed(
     version: UserDataVersion,
     count: int,
     shown: list[str] | None,
+    readings: list[str] | None,
 ) -> ListedEntry:
     return ListedEntry(
-        _material(item), _holding(claim), _version(version), count, tuple(shown or ())
+        _material(item),
+        _holding(claim),
+        _version(version),
+        count,
+        tuple(shown or ()),
+        tuple(k for k in READING_KINDS if readings and k in readings),
     )
 
 

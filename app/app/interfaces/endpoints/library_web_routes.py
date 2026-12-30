@@ -105,6 +105,7 @@ def _entry_read(entry: ListedEntry, subject: str) -> WebEntryRead:
         **_entry(entry, subject).model_dump(),
         holding_id=UUID(entry.holding.id),
         visible_version_count=entry.visible_version_count,
+        ready_readings=entry.ready_readings,
         shown=list(entry.shown),
     )
 

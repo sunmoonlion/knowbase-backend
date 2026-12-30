@@ -1217,6 +1217,8 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
         b'[{"page":2,"text":""},{"page":6,"text":"price per box"},'
         b'{"page":8,"text":"price per kg"}]',
     )
+    listed = (await client.get(f"{WEB}/materials")).json()["items"]
+    assert [e["ready_readings"] for e in listed] == [["text", "pages"]]
     view = await read(original, term="price")
     assert view.status_code == 200
     assert view.json()["rows"] == [{"number": 3, "values": ["food price"]}]
@@ -1234,6 +1236,13 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
         original["sha256"],
         pages["sha256"],
     }
+    await services.library.add_version(
+        "alice", material.id, None, b"%PDF-1.4\n%new version"
+    )
+    current = (await client.get(f"{WEB}/materials")).json()["items"][0]
+    assert current["version"]["version_no"] == 2 and current["ready_readings"] == []
+    first = await client.get(f"{WEB}/materials/{material.id}?version_no=1")
+    assert first.json()["ready_readings"] == ["text", "pages"]
     state["user"] = "bob"
     assert (await read(pages)).status_code == 404
 

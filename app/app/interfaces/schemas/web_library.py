@@ -11,7 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.library_search import ShelfWindow
+from app.domain.library_search import ReadingKind, ShelfWindow
 from app.interfaces.schemas.user_library import DescriptionFields, ShelfEntryRead
 from app.interfaces.schemas.user_runs import ConvertIn
 
@@ -34,6 +34,7 @@ class AddVersionQuery(BaseModel):
 class WebEntryRead(ShelfEntryRead):
     holding_id: UUID
     visible_version_count: int = Field(ge=1)
+    ready_readings: tuple[ReadingKind, ...]
     # 这份资料展示到哪里：有效的用途（app:knowbench、app:knowlab、market、expert:…）
     shown: list[str]
 

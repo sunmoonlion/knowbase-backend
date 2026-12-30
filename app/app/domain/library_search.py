@@ -1,7 +1,7 @@
 """本人知识清单的检索条件和分栏统计。"""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -16,10 +16,15 @@ class MaterialTarget(BaseModel):
     version_no: int = Field(ge=1, strict=True)
 
 
+ReadingKind = Literal["text", "pages", "table"]
+READING_KINDS: tuple[ReadingKind, ...] = get_args(ReadingKind)
+
+
 @dataclass(frozen=True)
 class ListedEntry(ShelfEntry):
     visible_version_count: int
     shown: tuple[str, ...]
+    ready_readings: tuple[ReadingKind, ...]
 
 
 class ShelfQuery(BaseModel):
