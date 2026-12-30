@@ -18,8 +18,8 @@ async def set_display(lib, subject, material_id, app, visible=True, version_no=1
         DisplayDecision(
             request=request,
             operation_id=uuid4(),
+            checks=impact.checks,
             preview_id=impact.preview_id,
-            revision=impact.revision,
         ),
     )
 

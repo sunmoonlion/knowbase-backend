@@ -498,9 +498,9 @@ class UserLibraryService:
         return await self.repo.display_preview(subject, request, self.now())
 
     async def decide_display(
-        self, subject: str, action: DisplayDecision
+        self, subject: str, action: DisplayDecision | uuid.UUID
     ) -> DisplayReceipt:
-        return await self.repo.decide_display(subject, action, self.now())
+        return await self.repo.decide_display(subject, action, self.now)
 
     async def display_receipt(
         self, subject: str, operation_id: uuid.UUID

@@ -1036,10 +1036,13 @@ class SqlUserLibraryRepository:
             return await display.impact(session, subject, request, at)
 
     async def decide_display(
-        self, subject: str, action: DisplayDecision, at: datetime
+        self,
+        subject: str,
+        action: DisplayDecision | uuid.UUID,
+        now: Callable[[], datetime],
     ) -> DisplayReceipt:
-        async with self._sessions()() as session, session.begin():
-            return await display.decide(session, subject, action, at)
+        async with self._sessions()() as session:
+            return await display.decide(session, subject, action, now)
 
     async def display_receipt(
         self, subject: str, operation_id: uuid.UUID

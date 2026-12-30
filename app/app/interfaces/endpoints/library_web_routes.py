@@ -519,6 +519,14 @@ async def decide_display(payload: DisplayDecision, user: WebUser, service: Libra
     return await _call(lambda: service.decide_display(user.subject, payload))
 
 
+@router.post(
+    "/display/decisions/{operation_id}/continue", response_model=DisplayReceipt
+)
+async def continue_display(operation_id: UUID, user: WebUser, service: Library):
+    """本人从原回执继续，只办理尚未提交的行，仍须通过原先的核对。"""
+    return await _call(lambda: service.decide_display(user.subject, operation_id))
+
+
 @router.get("/display/decisions/{operation_id}", response_model=DisplayReceipt)
 async def display_receipt(operation_id: UUID, user: WebUser, service: Library):
     return await _call(lambda: service.display_receipt(user.subject, operation_id))

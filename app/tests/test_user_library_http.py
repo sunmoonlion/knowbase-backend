@@ -38,10 +38,11 @@ BASE = "/api/internal/v2/user-data"
 async def test_format_requires_display_holding_and_exact_version_and_logs(api):
     client, state = api
     state["owner"] = Owner("alice", "knowlab")
+    source = b"metric,2024\nrevenue,999\n"
     first = await client.post(
         f"{BASE}/materials",
         params={"name": "metrics.csv"},
-        content=b"metric,2024\nrevenue,999\n",
+        content=source,
     )
     mid = first.json()["material"]["material_id"]
     path = f"{BASE}/materials/{mid}/versions/1/format"
@@ -53,7 +54,15 @@ async def test_format_requires_display_holding_and_exact_version_and_logs(api):
     assert got.json()["tables"] == [
         {"name": "", "columns": ["metric", "2024"], "rows": ["revenue"]}
     ]
-    assert "999" not in got.text
+    # 资料号和摘要也可能包含 999，逐项核准其余格式字段。
+    metadata = got.json()
+    metadata.pop("tables")
+    assert metadata == dict(
+        material_id=mid,
+        version_no=1,
+        sha256=hashlib.sha256(source).hexdigest(),
+        media_type="text/csv; charset=utf-8",
+    )
     await client.post(
         f"{BASE}/materials/{mid}/versions", content=b"different,2025\nprofit,333\n"
     )

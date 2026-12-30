@@ -832,7 +832,7 @@ async def test_display_decision_by_version_no_batch_shortcut(api):
     assert (
         await client.post(web + "/preview", json={**request, "app": "knowmart"})
     ).status_code == 422
-    assert (
+    partial = (
         await client.post(
             web + "/preview",
             json={
@@ -840,20 +840,30 @@ async def test_display_decision_by_version_no_batch_shortcut(api):
                 "targets": targets + [{"material_id": mid, "version_no": 3}],
             },
         )
+    ).json()
+    assert partial["checks"][2] == {"state": "unavailable", "revision": None}
+    assert (
+        await client.post(
+            web + "/preview",
+            json={**request, "targets": [{"material_id": mid, "version_no": 3}]},
+        )
     ).status_code == 404
     preview = (await client.post(web + "/preview", json=request)).json()
-    assert preview["changes"] == targets
+    assert [c["state"] for c in preview["checks"]] == ["change", "change"]
     assert (await client.get(f"{WEB}/materials/{mid}/uses")).json() == []
     payload = {
         "request": request,
         "operation_id": str(uuid.uuid4()),
         "preview_id": preview["preview_id"],
-        "revision": preview["revision"],
+        "checks": preview["checks"],
     }
     forged = {**payload, "request": {**request, "app": "knowlab"}}
     assert (await client.post(web + "/decisions", json=forged)).status_code == 409
     result = await client.post(web + "/decisions", json=payload)
-    assert result.status_code == 200 and result.json()["preview"] == preview
+    assert result.status_code == 200 and result.json()["outcomes"] == [
+        "changed",
+        "changed",
+    ]
     assert (await client.post(web + "/decisions", json=payload)).json() == result.json()
     lookup = web + "/decisions/" + payload["operation_id"]
     assert (await client.get(lookup)).json() == result.json()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime
 from typing import Protocol
@@ -192,7 +192,10 @@ class UserLibraryRepository(Protocol):
         self, subject: str, request: DisplayRequest, at: datetime
     ) -> DisplayPreview: ...
     async def decide_display(
-        self, subject: str, action: DisplayDecision, at: datetime
+        self,
+        subject: str,
+        action: DisplayDecision | uuid.UUID,
+        now: Callable[[], datetime],
     ) -> DisplayReceipt: ...
     async def display_receipt(
         self, subject: str, operation_id: uuid.UUID

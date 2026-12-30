@@ -1618,8 +1618,8 @@ async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(worl
         return DisplayDecision(
             operation_id=uuid.uuid4(),
             request=request,
+            checks=preview.checks,
             preview_id=preview.preview_id,
-            revision=preview.revision,
         )
 
     earlier = await lib.display_preview(ALICE, request)

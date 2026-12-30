@@ -22,26 +22,41 @@ class DisplayRequest(BaseModel):
         return self
 
 
-class DisplayPreview(BaseModel):
+class DisplayCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    state: Literal["change", "unchanged", "unavailable"]
+    revision: UUID | None
+
+
+class DisplayPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     request: DisplayRequest
-    revision: UUID
     preview_id: UUID
-    changes: list[MaterialTarget]
+    checks: tuple[DisplayCheck, ...]
+
+    @model_validator(mode="after")
+    def complete(self) -> Self:
+        if len(self.checks) != len(self.request.targets):
+            raise ValueError("need one check per version")
+        return self
+
+
+class DisplayPreview(DisplayPlan):
     unchanged_grants: list[AffectedGrant]
 
 
-class DisplayDecision(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class DisplayDecision(DisplayPlan):
     operation_id: UUID
-    request: DisplayRequest
-    revision: UUID
-    preview_id: UUID
+
+
+Outcome = Literal["changed", "unchanged", "review", "unavailable", "pending"]
 
 
 class DisplayReceipt(BaseModel):
     operation_id: UUID
-    preview: DisplayPreview
-    effective_at: AwareDatetime
+    request: DisplayRequest
+    outcomes: list[Outcome]
+    accepted_at: AwareDatetime
 
 
 class DisplayChoices(BaseModel):

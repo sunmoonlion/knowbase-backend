@@ -347,6 +347,7 @@ class UserDataDisplayDecision(Base):
         UUID(as_uuid=True), primary_key=True
     )
     preview: Mapped[dict] = mapped_column(JSONB)
+    outcomes: Mapped[list[str]] = mapped_column(JSONB)
     effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
