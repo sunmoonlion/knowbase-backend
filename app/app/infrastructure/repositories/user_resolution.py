@@ -123,6 +123,7 @@ class SqlUserResolutionRepository:
                 or_(
                     UserDataItem.content_origin != "output",
                     UserDataItem.provenance.has_key("converted_from"),
+                    UserDataItem.provenance.has_key("workspace"),
                 ),
                 *_key_conditions(key),
             )
@@ -251,6 +252,7 @@ class SqlUserResolutionRepository:
                 or_(
                     UserDataItem.content_origin != "output",
                     UserDataItem.provenance.has_key("converted_from"),
+                    UserDataItem.provenance.has_key("workspace"),
                 ),
                 *visible,
             )

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from test_durable_delivery_db import ROOT, sql
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
+from workspace_history import historical_output
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
@@ -825,23 +826,49 @@ async def test_text_and_pages_live_in_postgres(world):
 
 
 async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
-    material, version = await world.runs.write_output(
-        "knowbench", ALICE, "task-1", "run-1", "report.md", b"# result\n"
+    for caller, flag in (("knowbench", False), ("knowbench", True), ("knowlab", False)):
+        await refused(
+            world.runs.record_evidence(
+                caller,
+                ALICE,
+                "task-1",
+                "run-1",
+                "report.md",
+                b"# result\n",
+                evidence=flag,
+            ),
+            403,
+            "service_scope_denied",
+        )
+    assert not world.objects.data
+    material, version = await world.runs.record_evidence(
+        "knowlab", ALICE, "task-1", "run-1", "report.md", b"# result\n", evidence=True
+    )
+    await refused(
+        world.runs.filings.convert(ALICE, material.id, operation=uuid.uuid4()),
+        403,
+        "evidence_only",
     )
     assert (material.content_origin, material.in_output_zone) == ("output", True)
-    again, _ = await world.runs.write_output(
-        "knowbench", ALICE, "task-1", "run-1", "report.md", b"# result\n"
+    again, _ = await world.runs.record_evidence(
+        "knowlab", ALICE, "task-1", "run-1", "report.md", b"# result\n", evidence=True
     )
     assert again.id == material.id
     await refused(
-        world.runs.write_output(
-            "knowbench", ALICE, "task-1", "run-1", "report.md", b"# other\n"
+        world.runs.record_evidence(
+            "knowlab",
+            ALICE,
+            "task-1",
+            "run-1",
+            "report.md",
+            b"# other\n",
+            evidence=True,
         ),
         409,
         "output_exists",
     )
     await refused(
-        world.runs.write_output("knowmart", ALICE, "t", "r", "x.md", b"x"),
+        world.runs.record_evidence("knowmart", ALICE, "t", "r", "x.md", b"x"),
         403,
         "service_scope_denied",
     )
@@ -875,8 +902,8 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
         "t-2",
         [item(data_v1, "display", "app:knowbench")],
     )
-    derived, _ = await world.runs.write_output(
-        "knowbench",
+    derived, _ = await historical_output(
+        world.runs,
         ALICE,
         "t-2",
         "run-1",
@@ -885,16 +912,24 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
         provenance={"expert_id": "fa-1", "input_set_id": grant.input_set_id},
     )
     await refused(
-        world.runs.convert(ALICE, derived.id, license_="sale", attest=True),
+        world.runs.filings.convert(
+            ALICE, derived.id, operation=uuid.uuid4(), license_="sale", attest=True
+        ),
         422,
         "license_above_upstream",
     )
     stored = dict(world.objects.data)
     await refused(
-        world.runs.convert(ALICE, derived.id, name="bad/name.csv"), 422, "name_invalid"
+        world.runs.filings.convert(
+            ALICE, derived.id, operation=uuid.uuid4(), name="bad/name.csv"
+        ),
+        422,
+        "name_invalid",
     )
     assert world.objects.data == stored
-    converted, _ = await world.runs.convert(ALICE, derived.id)
+    converted, _ = await world.runs.filings.convert(
+        ALICE, derived.id, operation=uuid.uuid4()
+    )
     assert converted.license == "self" and not converted.in_output_zone
     assert converted.provenance["converted_from"] == derived.id
     entry = await world.lib.get(ALICE, converted.id)
@@ -904,7 +939,7 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
 
 async def test_reuse_requires_a_live_output_and_the_original_beneficiary(world):
     args = ("knowbench", ALICE, "task-1", "run-1", "report.md")
-    material, version = await world.runs.write_output(*args, b"# approved")
+    material, version = await historical_output(world.runs, *args[1:], b"# approved")
     assert (await world.runs.lookup_output(*args, require_available=True))[
         "sha256"
     ] == version.sha256
@@ -923,8 +958,7 @@ async def test_reuse_requires_a_live_output_and_the_original_beneficiary(world):
 
 
 async def test_output_license_cap_follows_what_was_read_under_its_basis(world):
-    """产出转为数据的许可上限（knowbench 与 knowbase 10-30 约定，见 knowbench
-    knowbase_data_v2.write_output）：grant_ref 下签过的授权里真读过的才算；ref 下一份
+    """历史成稿收入时核对许可上限。grant_ref 下签过的授权里真读过的才算；ref 下一份
     没读就不设上限；不带 grant_ref 只许本人用；委托起止之间经 knowbench 会话读过的也算。
     （opus-qwen 第 1、2、21 条）"""
     sale, s1 = await world.upload(ALICE, "sale.csv", license_="sale", attest=True)
@@ -934,8 +968,8 @@ async def test_output_license_cap_follows_what_was_read_under_its_basis(world):
     both = [item(s1, "display", "app:knowbench"), item(o1, "display", "app:knowbench")]
 
     async def output(run, **provenance):
-        material, _ = await world.runs.write_output(
-            "knowbench",
+        material, _ = await historical_output(
+            world.runs,
             ALICE,
             "task-c",
             run,
@@ -949,12 +983,22 @@ async def test_output_license_cap_follows_what_was_read_under_its_basis(world):
         better = {"self": "via_expert", "via_expert": "sale", "sale": None}[top]
         if better:
             await refused(
-                world.runs.convert(ALICE, material.id, license_=better, attest=True),
+                world.runs.filings.convert(
+                    ALICE,
+                    material.id,
+                    operation=uuid.uuid4(),
+                    license_=better,
+                    attest=True,
+                ),
                 422,
                 "license_above_upstream",
             )
-        converted, _ = await world.runs.convert(
-            ALICE, material.id, license_=top, attest=top != "self"
+        converted, _ = await world.runs.filings.convert(
+            ALICE,
+            material.id,
+            operation=uuid.uuid4(),
+            license_=top,
+            attest=top != "self",
         )
         assert converted.license == top
 
@@ -996,26 +1040,28 @@ async def test_output_license_cap_follows_what_was_read_under_its_basis(world):
 async def test_output_basis_is_what_was_stored_and_knowlab_refs_are_found(world):
     """回显的出处依据按存下来的出处算，重放也回原来那份；knowlab 写的产出凭 grant_ref
     也查得到授权（授权的执行方是 knowbench，不按写产出的应用查）。"""
-    first, _ = await world.runs.write_output(
-        "knowbench",
+    first, _ = await world.runs.record_evidence(
+        "knowlab",
         ALICE,
         "task-e",
         "run-1",
         "a.md",
         b"a",
+        evidence=True,
         provenance={
             "grant_ref": "task-e",
             "task_started_at": "2026-10-23T12:00:00+00:00",
             "task_finished_at": "2026-10-23T13:00:00+00:00",
         },
     )
-    again, _ = await world.runs.write_output(
-        "knowbench",
+    again, _ = await world.runs.record_evidence(
+        "knowlab",
         ALICE,
         "task-e",
         "run-1",
         "a.md",
         b"a",
+        evidence=True,
         provenance={"grant_ref": "other"},
     )
     assert again.id == first.id
@@ -1033,19 +1079,27 @@ async def test_output_basis_is_what_was_stored_and_knowlab_refs_are_found(world)
         "knowlab", "test", ALICE, "lab-1", [item(o1, "display", "app:knowlab")]
     )
     await world.runs.read(grant.executor_app, "r", grant.id, own.id, None, "content")
-    evidence, _ = await world.runs.write_output(
+    evidence, _ = await world.runs.record_evidence(
         "knowlab",
         ALICE,
         "lab-1",
         "run-1",
         "e.md",
         b"e",
+        evidence=True,
         provenance={"grant_ref": "lab-1"},
     )
+    assert (await world.runs.filings.limits(ALICE, evidence.provenance))[0] == "self"
     await refused(
-        world.runs.convert(ALICE, evidence.id, license_="via_expert", attest=True),
-        422,
-        "license_above_upstream",
+        world.runs.filings.convert(
+            ALICE,
+            evidence.id,
+            operation=uuid.uuid4(),
+            license_="via_expert",
+            attest=True,
+        ),
+        403,
+        "evidence_only",
     )
 
 
@@ -1626,3 +1680,57 @@ async def test_display_change_between_format_fetch_and_release(world, monkeypatc
         world.lib.read_format(ALICE, "knowlab", material.id, 1), 404, "item_not_found"
     )
     assert not await sql(world.db, "select count(*) from user_data_read")
+
+
+async def test_same_historical_delivery_in_two_windows_is_one_holding(world):
+    item, _ = await historical_output(
+        world.runs, ALICE, "hist", "old", "report.md", b"report"
+    )
+    first, second = await asyncio.gather(
+        *(
+            world.runs.filings.convert(ALICE, item.id, operation=uuid.uuid4())
+            for _ in range(2)
+        )
+    )
+    assert first[0].id == second[0].id
+
+
+async def test_retention_ends_if_last_covering_right_is_lost_before_commit(
+    world, monkeypatch
+):
+    upstream, v = await world.upload(ALICE, "原始报价.csv")
+    await set_display(world.lib, ALICE, upstream.id, "knowbench")
+    grant = await world.runs.grant_by_user(
+        ALICE,
+        "knowbench",
+        "delegation",
+        "quote-12",
+        [item(v, "display", "app:knowbench")],
+    )
+    await world.runs.read("knowbench", "r", grant.id, upstream.id, None, "content")
+    source, _ = await historical_output(
+        world.runs,
+        ALICE,
+        "quote-12",
+        "run12",
+        "价格.md",
+        b"result",
+        provenance={"grant_ref": "quote-12"},
+    )
+    before = set(world.objects.data)
+    op = uuid.uuid4()
+    put = world.objects.put
+
+    async def withdraw(key, content, media):
+        await put(key, content, media)
+        await world.lib.remove(ALICE, upstream.id)
+
+    monkeypatch.setattr(world.objects, "put", withdraw)
+    await refused(
+        world.runs.filings.convert(ALICE, source.id, operation=op),
+        403,
+        "retention_denied",
+    )
+    assert await world.runs.runs.filing(ALICE, operation=op) is None
+    assert set(world.objects.data) == before
+    await refused(world.runs.filings.history(ALICE, source.id), 403, "retention_denied")

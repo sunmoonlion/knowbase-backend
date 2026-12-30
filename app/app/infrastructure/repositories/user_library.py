@@ -191,6 +191,23 @@ def _apply_description(row: UserDataItem, description: Description) -> None:
     row.attributes = dict(description.attributes)
 
 
+async def space_used(session: AsyncSession, subject: str) -> int:
+    others = exists().where(
+        UserDataHolding.item_id == UserDataItem.id,
+        UserDataHolding.subject != UserDataItem.owner_subject,
+        UserDataHolding.ended_at.is_(None),
+    )
+    total = await session.scalar(
+        select(func.coalesce(func.sum(UserDataVersion.size_bytes), 0))
+        .join(UserDataItem, UserDataItem.id == UserDataVersion.item_id)
+        .where(
+            UserDataItem.owner_subject == subject,
+            or_(UserDataItem.deleted_at.is_(None), others),
+        )
+    )
+    return int(total or 0)
+
+
 async def insert_material(
     session: AsyncSession, material: Material, version: ContentVersion, holding: Holding
 ) -> Material:
@@ -600,21 +617,8 @@ class SqlUserLibraryRepository:
     async def bytes_used(self, subject: str) -> int:
         """他名下的资料占的空间：所有版本都算；自己删了、但还有别人的使用权的，照算
         （SDD 0043 第 2.2 节：资料算所有者的空间，直到最后一条别人的使用权失效）。"""
-        others = exists().where(
-            UserDataHolding.item_id == UserDataItem.id,
-            UserDataHolding.subject != UserDataItem.owner_subject,
-            UserDataHolding.ended_at.is_(None),
-        )
         async with self._sessions()() as session:
-            total = await session.scalar(
-                select(func.coalesce(func.sum(UserDataVersion.size_bytes), 0))
-                .join(UserDataItem, UserDataItem.id == UserDataVersion.item_id)
-                .where(
-                    UserDataItem.owner_subject == subject,
-                    or_(UserDataItem.deleted_at.is_(None), others),
-                )
-            )
-            return int(total or 0)
+            return await space_used(session, subject)
 
     async def set_description(
         self,

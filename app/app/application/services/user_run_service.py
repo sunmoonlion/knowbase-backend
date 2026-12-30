@@ -7,7 +7,7 @@ SDD 0043 块 1c。
   把产出转为数据；看自己资料的读数留痕；撤回平台过程的依据（授权一并撤）。
 - knowlab（服务身份）：凭展示依据签测试授权，凭 `platform:` 依据签平台过程授权
   （运营、机器分开签）；过程结束、不受理时撤。
-- knowbench、knowlab（服务身份）：替用户往产出区写，按（任务，运行，名字）幂等。
+- KnowLab 按送测任务、运行和名称存证。KnowBench 仅查历史产出。
 - knowfeed（服务身份）：凭本人的加工依据领加工授权，读那一版、写回读法。正文、按页文字
   存进 PostgreSQL（0043 第五节，数据拓扑第 16.2 节），表格读法是一批事实行。
 - 执行的应用：凭授权读钉住的那一版（或那个读法），用完交还。
@@ -28,6 +28,7 @@ from typing import Literal
 from app.application.ports.user_data import UserObjects
 from app.application.ports.user_library import UserLibraryRepository
 from app.application.ports.user_runs import UserRunRepository
+from app.application.services.personal_filing import PersonalFilings
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.chart_of_accounts import CHART_VERSION, METRICS
 from app.domain.library_reader import ReadingPin
@@ -70,10 +71,8 @@ from app.domain.user_library import (
     ContentVersion,
     Description,
     Holding,
-    License,
     Material,
     Rendition,
-    check_license,
     frozen_expert_use,
     license_rank,
     platform_use,
@@ -112,7 +111,7 @@ from app.domain.user_runs import (
 )
 from app.domain.vocabulary import VOCAB_VERSION, format_of_media
 
-OUTPUT_CALLERS = ("knowbench", "knowlab")
+OUTPUT_READERS = ("knowbench", "knowlab")
 # 专家与测试的运行方（knowbot-test-run 契约）：模型经它读数据
 RUNTIME_APP = "knowbench"
 PROCESSORS = ("knowfeed",)
@@ -169,6 +168,7 @@ class UserRunService:
         new_id: Callable[[], str] = lambda: str(uuid.uuid4()),
         gate: PublicGate | None = None,
     ) -> None:
+        self.filings = PersonalFilings(library, runs, objects, prefix, clock, new_id)
         self.library = library
         self.runs = runs
         self.objects = objects
@@ -1347,7 +1347,11 @@ class UserRunService:
 
     # —— 产出区 ——
 
-    async def write_output(
+    @staticmethod
+    def accepts_evidence(caller: str, evidence: bool) -> bool:
+        return caller == "knowlab" and evidence is True
+
+    async def record_evidence(
         self,
         caller: str,
         beneficiary: str,
@@ -1364,8 +1368,10 @@ class UserRunService:
         同一次运行同名的再写一次：内容一样回原来那份（出处也是原来那份），不一样 409
         （测试证据只增不改）。回显给调用方的出处依据按存下来的出处算（`output_basis`）。
         """
-        if caller not in OUTPUT_CALLERS:
-            raise denied("service_scope_denied", "this app does not write outputs")
+        if not self.accepts_evidence(caller, evidence):
+            raise denied(
+                "service_scope_denied", "only KnowLab trial evidence is accepted"
+            )
         check_ref(task_ref)
         check_ref(run_ref)
         filename = clean_name(name)
@@ -1373,8 +1379,11 @@ class UserRunService:
             beneficiary, caller, task_ref, run_ref, filename
         )
         if found is not None:
-            _, version = found
-            if version.sha256 != hashlib.sha256(content).hexdigest():
+            record, version = found
+            if (
+                not record.evidence
+                or version.sha256 != hashlib.sha256(content).hexdigest()
+            ):
                 raise conflict("output_exists", "this run already wrote another one")
             material = await self.library.get_material(version.material_id)
             assert material is not None
@@ -1441,7 +1450,7 @@ class UserRunService:
                 raise
             # 并发的另一次先写上了：按幂等的规矩再判一次
             await self.objects.delete(key)
-            return await self.write_output(
+            return await self.record_evidence(
                 caller,
                 beneficiary,
                 task_ref,
@@ -1464,7 +1473,7 @@ class UserRunService:
         require_available: bool = False,
     ) -> dict[str, object]:
         """查询同一次运行写下的产出：返回真实 material_id, version_no, sha256。"""
-        if caller not in OUTPUT_CALLERS:
+        if caller not in OUTPUT_READERS:
             raise denied("service_scope_denied", "this app does not lookup outputs")
         check_ref(task_ref)
         check_ref(run_ref)
@@ -1486,80 +1495,6 @@ class UserRunService:
             "version_no": version.version_no,
             "sha256": version.sha256,
         }
-
-    async def convert(
-        self,
-        subject: str,
-        material_id: str,
-        *,
-        name: str | None = None,
-        license_: str = "self",
-        attest: bool = False,
-    ) -> tuple[Material, ContentVersion]:
-        """本人把一份产出转为数据：新建一份资料（产出转来，带出处），进第一区、能被解析。
-
-        许可默认「只许本人用」；上游有受限数据的不得高于上游；改高要勾「我有权」。
-        """
-        source = await self.library.get_material(material_id)
-        if (
-            source is None
-            or source.owner != subject
-            or not source.live
-            or not source.in_output_zone
-        ):
-            raise not_found()
-        target: License = check_license(license_)
-        cap = await self._upstream_cap(subject, source)
-        if license_rank(target) > license_rank(cap):
-            raise refused("license_above_upstream", f"upstream allows at most {cap}")
-        if license_rank(target) > license_rank("self") and not attest:
-            raise refused("attest_required", "raising the license needs an attestation")
-        filename = clean_name(name or source.name)
-        old = await self.library.version(source.id, source.current_version)
-        if old is None:
-            raise not_found("version")
-        content = await self._fetch(old.object_key, old.sha256)
-        check_size(len(content), await self.library.bytes_used(subject))
-        new_id = self.new_id()
-        now = self.now()
-        key = version_object_key(self.prefix, subject, new_id, 1)
-        await self.objects.put(key, content, old.media_type)
-        version = ContentVersion(
-            id=self.new_id(),
-            material_id=new_id,
-            version_no=1,
-            sha256=old.sha256,
-            size_bytes=old.size_bytes,
-            media_type=old.media_type,
-            object_key=key,
-            created_at=now,
-            created_by=subject,
-        )
-        material = Material(
-            id=new_id,
-            owner=subject,
-            name=filename,
-            content_origin="output",
-            license=target,
-            description=source.description,
-            current_version=1,
-            created_at=now,
-            provenance={
-                "converted_from": source.id,
-                "converted_version": old.version_no,
-                "source": dict(source.provenance or {}),
-            },
-        )
-        holding = Holding(
-            id=self.new_id(),
-            subject=subject,
-            material_id=new_id,
-            basis="convert",
-            license=target,
-            created_at=now,
-        )
-        saved = await self.library.add_material(material, version, holding)
-        return saved, version
 
     # —— 禁用、清除 ——
 
@@ -1957,49 +1892,6 @@ class UserRunService:
             raise not_found("input_set")
         return {k: v for k, v in given.items() if v is not None}
 
-    async def _upstream_cap(self, subject: str, source: Material) -> License:
-        """上游的许可上限（knowbench 与 knowbase 10-30 约定，knowbench
-        `knowbase_data_v2.write_output`）。参与算上限的资料：
-
-        - 出处带输入组合（`input_set_id`）：组合里钉的每一份；
-        - 带 `grant_ref`：受益人在这个 ref 下签过的授权（含已交还、过期的）里真读过的；
-          不按写产出的应用查（knowlab 写的测试证据，授权的执行方是 knowbench）；
-        - 带委托起止：这段时间里受益人经 knowbench 会话授权读过的（委托里的模型可能
-          借别的对话读了数据，宁严勿松）。
-
-        每份取他那条使用权的档，没有使用权的（作者绑定、公开原件凭门读的）只许本人用；
-        几份里取最低。带了 `grant_ref` 却一份都没读：不设上限。既没有输入组合、也没有
-        `grant_ref` 的：说不清用了什么，只许本人用。
-        """
-        prov = source.provenance or {}
-        set_id = prov.get("input_set_id")
-        grant_ref = prov.get("grant_ref")
-        if not set_id and not grant_ref:
-            return "self"
-        pins: set[tuple[str, int]] = set()
-        if set_id:
-            input_set = await self.runs.input_set(str(set_id))
-            if input_set is None:
-                return "self"
-            pins |= {(p.material_id, p.version_no) for p in input_set.pins}
-        window = _task_window(prov)
-        if grant_ref or window:
-            pins |= set(
-                await self.runs.items_read(
-                    subject,
-                    ref=str(grant_ref) if grant_ref else None,
-                    session_window=window,
-                )
-            )
-        cap: License = "sale"
-        for material_id, version_no in sorted(pins):
-            holdings = await self.library.holdings_of(subject, material_id)
-            held = [h for h in holdings if h.covers(version_no)]
-            rank = max((license_rank(h.license) for h in held), default=0)
-            if rank < license_rank(cap):
-                cap = ("self", "via_expert", "sale")[rank]  # type: ignore[assignment]
-        return cap
-
     async def _own_session(self, subject: str, app: str, session_id: str) -> Session:
         session = await self.runs.get_session(session_id)
         if session is None or session.subject != subject or session.executor_app != app:
@@ -2026,14 +1918,3 @@ def _platform_kind(use: str) -> str:
 def _check_reason(reason: str) -> None:
     if not reason or len(reason) > 80:
         raise refused("reason_invalid", "say why, in at most 80 characters")
-
-
-def _task_window(prov: dict[str, object]) -> tuple[datetime, datetime] | None:
-    """出处里记的委托起止；缺一头或写坏了就当没有。"""
-    started, finished = prov.get("task_started_at"), prov.get("task_finished_at")
-    if not isinstance(started, str) or not isinstance(finished, str):
-        return None
-    try:
-        return datetime.fromisoformat(started), datetime.fromisoformat(finished)
-    except ValueError:
-        return None

@@ -129,7 +129,12 @@ def api(db):
     app.include_router(user_run_routes.router, prefix="/api")
     app.include_router(user_resolution_routes.router, prefix="/api")
     app.include_router(user_fact_routes.router, prefix="/api")
-    state = {"owner": Owner("alice", "knowbench"), "app": app, "library": service}
+    state = {
+        "owner": Owner("alice", "knowbench"),
+        "app": app,
+        "library": service,
+        "runs": runs,
+    }
     overrides = app.dependency_overrides
     overrides[user_library_routes.internal_host_only] = lambda: None
     overrides[user_library_routes.require_user_owner] = lambda: state["owner"]
@@ -604,12 +609,42 @@ async def test_run_grants_reads_outputs_and_processing(api):
         },
         content=b"# done\n",
     )
-    assert written.status_code == 201, written.text
-    output_id = written.json()["material_id"]
-    converted = await client.post(f"{BASE}/materials/{output_id}/convert", json={})
-    assert converted.status_code == 201, converted.text
-    assert converted.json()["category"] == "uploaded"
-    assert converted.json()["material"]["provenance"]["converted_from"] == output_id
+    assert written.status_code == 403, written.text
+    assert written.json()["code"] == "service_scope_denied"
+    state["service"] = "knowlab"
+    evidence = await client.post(
+        f"{BASE}/outputs",
+        params={
+            "beneficiary": "alice",
+            "task_ref": "lab-t1",
+            "run_ref": "lab-r1",
+            "name": "proof.md",
+            "evidence": True,
+        },
+        content=b"# evidence",
+    )
+    assert evidence.status_code == 201, evidence.text
+    state["service"] = "knowbench"
+    from workspace_history import historical_output
+
+    previous, _ = await historical_output(
+        state["runs"],
+        "alice",
+        "task-1",
+        "run-1",
+        "report.md",
+        b"# done\n",
+        provenance={"input_set_id": grant.json()["input_set_id"]},
+    )
+    output_id = previous.id
+    converted = await client.post(
+        f"{BASE}/materials/{output_id}/convert",
+        json={
+            "operation": "d4683a6b-f673-4fd3-a4c1-852e7684019b",
+        },
+    )
+    assert converted.status_code == 404
+    assert not await state["runs"].runs.conversions("alice", output_id, 1)
 
     state["service"] = "knowfeed"
     pending = (await client.get(f"{BASE}/processing/pending")).json()
@@ -1082,3 +1117,61 @@ async def test_market_rechecks_each_trade_without_regranting(api):
     await lib.revoke_purchase("alice", material.id, "bob", "T1")
     assert await read() == {"T1": None, "T2": two.id}
     assert len(await lib.repo.holdings_of("bob", material.id)) == 1
+
+
+async def test_owner_confirmed_filing_matches_origin_not_name(api):
+    from uuid import uuid4
+
+    client, state = api
+    base = f"{BASE}/personal-filings"
+    path = f"{base}/{uuid4()}"
+    content = b"price,weight\n15,20\n"
+    file = dict(
+        beneficiary="alice",
+        task=str(uuid4()),
+        run=str(uuid4()),
+        delivery=str(uuid4()),
+        revision=1,
+        file=str(uuid4()),
+        version=2,
+        name="price.csv",
+        sha256=hashlib.sha256(content).hexdigest(),
+        incomplete=False,
+        can_retain=True,
+        task_started_at="2026-11-10T12:30:00+08:00",
+        task_finished_at="2026-11-10T12:45:00+08:00",
+    )
+    state["service"] = "knowlab"
+    assert (await client.put(path, params=file, content=content)).status_code == 403
+    state["service"] = "knowbench"
+    denied = await client.post(base + "/check", json={**file, "can_retain": False})
+    assert denied.status_code == 403, denied.text
+    assert (
+        await client.put(path, params={**file, "can_retain": False}, content=content)
+    ).status_code == 403
+    assert (await client.post(base + "/check", json=file)).json() is None
+    bad = await client.put(path, params=file, content=content + b"changed")
+    assert bad.status_code == 409, bad.text
+    assert (await client.get(path, params={"beneficiary": "alice"})).json() is None
+    saved = await client.put(path, params=file, content=content)
+    assert saved.status_code == 200, saved.text
+    receipt = saved.json()
+    assert receipt["sha256"] == file["sha256"]
+    assert (await client.get(path, params={"beneficiary": "alice"})).json() == receipt
+    assert (await client.get(path, params={"beneficiary": "bob"})).json() is None
+    assert (await client.post(base + "/check", json=file)).json() == receipt
+    assert (await client.put(path, params=file, content=content)).json() == receipt
+    assert (
+        await client.put(path, params={**file, "name": "price2.csv"}, content=content)
+    ).status_code == 409
+    other = {**file, "file": str(uuid4())}
+    assert (await client.put(path, params=other, content=content)).status_code == 409
+    second = await client.put(f"{base}/{uuid4()}", params=other, content=content)
+    assert second.json()["material_id"] != receipt["material_id"]
+    entry = await state["library"].get("alice", receipt["material_id"])
+    assert entry.material.provenance["workspace"]["version"] == 2
+    assert not entry.material.in_output_zone
+    assert entry.material.license == "self"
+    await state["library"].remove("alice", receipt["material_id"])
+    assert (await client.get(path, params={"beneficiary": "alice"})).json() == receipt
+    assert (await client.post(base + "/check", json=file)).json() == receipt

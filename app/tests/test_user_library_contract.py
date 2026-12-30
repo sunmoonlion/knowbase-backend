@@ -22,6 +22,7 @@ from app.domain.method_reads import (
     MethodReadReceipt,
     MethodWithdrawal,
 )
+from app.domain.personal_filing import Delivery, Filing
 from app.interfaces.schemas import user_facts as facts
 from app.interfaces.schemas import user_library as models
 from app.interfaces.schemas import user_resolution as resolution
@@ -92,6 +93,8 @@ MODELS: tuple[type[BaseModel], ...] = (
     runs.PlatformEndIn,
     runs.PlatformProcessRead,
     runs.ConvertIn,
+    Delivery,
+    Filing,
     runs.RenditionRead,
     runs.GrantedFormatRead,
     runs.OutputWritten,

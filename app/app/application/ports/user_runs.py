@@ -12,9 +12,16 @@ from app.domain.method_reads import (
     MethodReadReceipt,
     MethodWithdrawal,
 )
+from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
-from app.domain.user_library import ContentVersion, Holding, Material, Rendition
+from app.domain.user_library import (
+    ContentVersion,
+    Holding,
+    License,
+    Material,
+    Rendition,
+)
 from app.domain.user_readings import Page, TextReading
 from app.domain.user_runs import InputSet, Output, RunGrant, Session
 
@@ -187,6 +194,31 @@ class UserRunRepository(Protocol):
     async def find_output(
         self, owner: str, caller: str, task_ref: str, run_ref: str, name: str
     ) -> tuple[Output, ContentVersion] | None: ...
+
+    async def filing(
+        self,
+        subject: str,
+        *,
+        operation: uuid.UUID | None = None,
+        origin: str | None = None,
+    ) -> Filing | None: ...
+
+    async def conversions(
+        self, subject: str, source: str, version: int
+    ) -> list[str | None]: ...
+
+    async def retention_ceiling(
+        self, subject: str, pins: list[tuple[str, int]]
+    ) -> License: ...
+
+    async def file_personal(
+        self,
+        receipt: Filing,
+        material: Material,
+        version: ContentVersion,
+        holding: Holding,
+        pins: list[tuple[str, int]],
+    ) -> Filing: ...
 
     async def add_output(
         self,

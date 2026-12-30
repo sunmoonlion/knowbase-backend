@@ -60,9 +60,11 @@ from app.interfaces.schemas.user_library import (
     VersionRead,
     VocabularyRead,
 )
-from app.interfaces.schemas.user_runs import ConvertIn, RenditionRead
+from app.interfaces.schemas.user_runs import RenditionRead
 from app.interfaces.schemas.web_library import (
     AddVersionQuery,
+    ConfirmedConversion,
+    ConversionStatus,
     ImpactRead,
     ReadPage,
     RecognitionRead,
@@ -526,19 +528,52 @@ async def hide(
     await _call(lambda: service.hide(user.subject, material_id, use))
 
 
+@router.get("/materials/{material_id}/conversion")
+async def conversion_status(
+    material_id: str, user: WebUser, runs: Runs, operation: UUID | None = None
+) -> ConversionStatus:
+    """原号及原产出版号复核，列出仍可打开的各份旧转换，不抹除历史重复。"""
+    source, cap, _ = await _call(
+        lambda: runs.filings.history(user.subject, material_id)
+    )
+    origin = f"history:{source.id}:{source.current_version}"
+    prior = await _call(
+        lambda: runs.runs.filing(user.subject, operation=operation, origin=origin)
+    )
+    if prior and prior.origin != origin:
+        raise AppException(
+            code="filing_conflict", status_code=409, msg="Not this source"
+        )
+    matches = await runs.runs.conversions(
+        user.subject, source.id, source.current_version
+    )
+    return ConversionStatus(
+        source=source.id,
+        version=source.current_version,
+        maximum=cap,
+        saved=bool(prior or matches),
+        available=[x for x in matches if x],
+    )
+
+
 @router.post(
     "/materials/{material_id}/convert",
     response_model=WebEntryRead,
     status_code=status.HTTP_201_CREATED,
 )
 async def convert(
-    material_id: str, payload: ConvertIn, user: WebUser, runs: Runs, service: Library
+    material_id: str,
+    payload: ConfirmedConversion,
+    user: WebUser,
+    runs: Runs,
+    service: Library,
 ):
     """把一份产出转为数据：新建一份资料，带出处，许可不升档（0044 第 2.5 节）。"""
     material, version = await _call(
-        lambda: runs.convert(
+        lambda: runs.filings.convert(
             user.subject,
             material_id,
+            operation=payload.operation,
             name=payload.name,
             license_=payload.license,
             attest=payload.attest,

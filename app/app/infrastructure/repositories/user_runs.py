@@ -25,16 +25,20 @@ from app.domain.method_reads import (
     MethodReadReceipt,
     MethodWithdrawal,
 )
+from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
-from app.domain.user_data import UserDataError, conflict, not_found
+from app.domain.user_data import UserDataError, check_size, conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
 from app.domain.user_library import (
     PUBLIC_OWNER,
     ContentVersion,
     Description,
     Holding,
+    License,
     Material,
     Rendition,
+    check_license,
+    license_rank,
 )
 from app.domain.user_readings import Page, TextReading
 from app.domain.user_runs import (
@@ -77,6 +81,7 @@ from app.infrastructure.repositories.user_library import (
     _version,
     covering_holding,
     insert_material,
+    space_used,
 )
 
 
@@ -1277,6 +1282,195 @@ class SqlUserRunRepository:
             )
             assert version is not None
             return _output(row), _version(version)
+
+    @staticmethod
+    async def _filing(
+        session: AsyncSession,
+        subject: str,
+        operation: uuid.UUID | None,
+        origin: str | None,
+    ) -> Filing | None:
+        rows = (
+            (
+                await session.execute(
+                    text("""
+            SELECT operation,origin,request_digest,item_id::text AS material_id,
+                   version_no,sha256,created_at
+            FROM library_filing WHERE subject=:subject
+             AND (operation=CAST(:op AS uuid) OR origin=:origin)
+        """),
+                    {"subject": subject, "op": operation, "origin": origin},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if len(rows) > 1:
+            raise conflict(
+                "filing_conflict", "The operation belongs to a different file"
+            )
+        return Filing(**rows[0]) if rows else None
+
+    async def filing(
+        self,
+        subject: str,
+        *,
+        operation: uuid.UUID | None = None,
+        origin: str | None = None,
+    ) -> Filing | None:
+        async with self._sessions()() as session:
+            return await self._filing(session, subject, operation, origin)
+
+    @staticmethod
+    async def _conversions(
+        session: AsyncSession, subject: str, source: str, version: int
+    ) -> list[str | None]:
+        visible = exists().where(
+            UserDataHolding.item_id == UserDataItem.id,
+            UserDataHolding.subject == subject,
+            UserDataHolding.ended_at.is_(None),
+            or_(UserDataHolding.version_no.is_(None), UserDataHolding.version_no == 1),
+        )
+        rows = await session.execute(
+            select(
+                UserDataItem.id,
+                and_(
+                    UserDataItem.deleted_at.is_(None),
+                    UserDataItem.disabled_at.is_(None),
+                    UserDataItem.purged_at.is_(None),
+                    visible,
+                ),
+            )
+            .where(
+                UserDataItem.owner_subject == subject,
+                UserDataItem.content_origin == "output",
+                UserDataItem.provenance["converted_from"].astext == source,
+                UserDataItem.provenance["converted_version"].astext == str(version),
+            )
+            .order_by(UserDataItem.created_at, UserDataItem.id)
+        )
+        return [str(item) if live else None for item, live in rows]
+
+    async def conversions(
+        self, subject: str, source: str, version: int
+    ) -> list[str | None]:
+        async with self._sessions()() as session:
+            return await self._conversions(session, subject, source, version)
+
+    async def retention_ceiling(
+        self, subject: str, pins: list[tuple[str, int]]
+    ) -> License:
+        async with self._sessions()() as session:
+            return await self._ceiling(session, subject, pins)
+
+    @staticmethod
+    async def _ceiling(
+        session: AsyncSession, subject: str, pins: list[tuple[str, int]]
+    ) -> License:
+        """Keep source versions and rights locked through commit."""
+        if not pins:
+            return "sale"
+        keys = {(uuid.UUID(item), number) for item, number in pins}
+        i, v, h = UserDataItem, UserDataVersion, UserDataHolding
+        rows = await session.execute(
+            select(i.id, v.version_no, h.license)
+            .select_from(v)
+            .join(i, i.id == v.item_id)
+            .join(h, h.item_id == i.id)
+            .where(
+                tuple_(v.item_id, v.version_no).in_(keys),
+                i.disabled_at.is_(None),
+                i.purged_at.is_(None),
+                i.provenance["can_retain"].astext.is_distinct_from("false"),
+                h.subject == subject,
+                h.ended_at.is_(None),
+                or_(h.version_no.is_(None), h.version_no == v.version_no),
+            )
+            .order_by(i.id, v.version_no, h.id)
+            .with_for_update(read=True)
+        )
+        covered: dict[tuple[uuid.UUID, int], License] = {}
+        for item, number, level in rows:
+            key = (item, number)
+            covered[key] = max(
+                covered.get(key, "self"), check_license(level), key=license_rank
+            )
+        if keys != covered.keys():
+            raise denied("retention_denied", "Missing permission for a source version")
+        return min(covered.values(), key=license_rank)
+
+    async def file_personal(
+        self,
+        receipt: Filing,
+        material: Material,
+        version: ContentVersion,
+        holding: Holding,
+        pins: list[tuple[str, int]],
+    ) -> Filing:
+        subject = material.owner
+        async with self._sessions()() as session, session.begin():
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                {"key": f"filing:{subject}"},
+            )
+            prior = await self._filing(
+                session, subject, receipt.operation, receipt.origin
+            )
+            if prior:
+                return prior.verify(receipt.origin, receipt.request_digest)
+            provenance = material.provenance or {}
+            original = provenance.get("converted_from")
+            if original:
+                # Do not recopy, delete or merge pre-receipt conversions.
+                previous = await self._conversions(
+                    session,
+                    subject,
+                    str(original),
+                    int(str(provenance["converted_version"])),
+                )
+                if previous:
+                    raise conflict(
+                        "converted_before",
+                        "This original was converted before receipts were introduced",
+                    )
+                source = await session.get(
+                    UserDataItem, uuid.UUID(str(original)), with_for_update=True
+                )
+                if (
+                    not source
+                    or source.owner_subject != subject
+                    or source.disabled_at
+                    or source.deleted_at
+                    or source.current_version != provenance["converted_version"]
+                    or source.sha256 != version.sha256
+                ):
+                    raise conflict(
+                        "filing_conflict",
+                        "The historical source is no longer available",
+                    )
+            ceiling = await self._ceiling(session, subject, pins)
+            if license_rank(material.license) > license_rank(ceiling):
+                raise denied("retention_denied", "Input permissions changed")
+            check_size(version.size_bytes, await space_used(session, subject))
+            await insert_material(session, material, version, holding)
+            await session.execute(
+                text("""
+                INSERT INTO library_filing
+                 (subject,operation,origin,request_digest,item_id,version_no,sha256,created_at)
+                VALUES (:subject,:operation,:origin,:digest,:item,:version,:sha,:at)
+            """),
+                dict(
+                    subject=subject,
+                    operation=receipt.operation,
+                    origin=receipt.origin,
+                    digest=receipt.request_digest,
+                    item=uuid.UUID(material.id),
+                    version=version.version_no,
+                    sha=version.sha256,
+                    at=receipt.created_at,
+                ),
+            )
+            return receipt
 
     async def add_output(
         self,

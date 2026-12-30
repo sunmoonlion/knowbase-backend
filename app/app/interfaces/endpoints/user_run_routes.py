@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import hashlib
 from datetime import date, datetime
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.application.errors.exceptions import AppException
-from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_resolution_service import UserResolutionService
 from app.application.services.user_run_service import UserRunService
 from app.domain.method_reads import (
@@ -25,6 +25,7 @@ from app.domain.method_reads import (
     MethodReadReceipt,
     MethodWithdrawal,
 )
+from app.domain.personal_filing import Delivery, Filing
 from app.domain.user_data import Owner
 from app.domain.user_library import Rendition
 from app.domain.user_runs import (
@@ -51,17 +52,14 @@ from app.interfaces.endpoints.public_access import public_gate
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
     _body,
-    _entry,
-    get_user_library_service,
 )
 from app.interfaces.endpoints.user_resolution_routes import (
     get_user_resolution_service,
 )
 from app.interfaces.http.internal.host_guard import internal_host_only
-from app.interfaces.schemas.user_library import FreezeIn, FrozenVoidRead, ShelfEntryRead
+from app.interfaces.schemas.user_library import FreezeIn, FrozenVoidRead
 from app.interfaces.schemas.user_runs import (
     ConfirmedRunGrantIn,
-    ConvertIn,
     GrantedFormatRead,
     GrantItemIn,
     GrantItemRead,
@@ -246,32 +244,6 @@ async def revoke_by_user(
     service: UserRunService = Depends(get_user_run_service),
 ):
     await _call(lambda: service.revoke_by_user(owner.subject, grant_id))
-
-
-@router.post(
-    "/materials/{material_id}/convert",
-    response_model=ShelfEntryRead,
-    status_code=status.HTTP_201_CREATED,
-)
-async def convert(
-    material_id: str,
-    payload: ConvertIn,
-    owner: Owner = Depends(require_user_owner),
-    service: UserRunService = Depends(get_user_run_service),
-    library: UserLibraryService = Depends(get_user_library_service),
-):
-    """把一份产出转为数据：新建一份资料，带出处，许可不升档。"""
-    material, _ = await _call(
-        lambda: service.convert(
-            owner.subject,
-            material_id,
-            name=payload.name,
-            license_=payload.license,
-            attest=payload.attest,
-        )
-    )
-    entry = await _call(lambda: library.get(owner.subject, material.id))
-    return _entry(entry, owner.subject)
 
 
 @router.get(
@@ -572,13 +544,68 @@ async def release_ref(
     await _call(lambda: service.release_ref(executor[1], ref, beneficiary=beneficiary))
 
 
-# —— 产出区：knowbench、knowlab 替用户写 ——
+def require_workbench_filing(
+    caller: ServiceCaller = Depends(require_output_service),
+) -> None:
+    if caller.caller != "knowbench":
+        raise AppException(
+            code="service_scope_denied",
+            status_code=403,
+            msg="Only KnowBench confirms workspace deliveries",
+        )
+
+
+@router.get(
+    "/personal-filings/{operation}", dependencies=[Depends(require_workbench_filing)]
+)
+async def filing_receipt(
+    operation: UUID,
+    beneficiary: str = Query(min_length=1, max_length=255),
+    service: UserRunService = Depends(get_user_run_service),
+) -> Filing | None:
+    """Resolve the original owner decision even after a local file disappeared."""
+    return await _call(lambda: service.runs.filing(beneficiary, operation=operation))
+
+
+@router.post(
+    "/personal-filings/check", dependencies=[Depends(require_workbench_filing)]
+)
+async def filing_preview(
+    file: Delivery, service: UserRunService = Depends(get_user_run_service)
+) -> Filing | None:
+    """Check the exact source and retention conditions before reading any bytes."""
+    return await _call(lambda: service.filings.workspace(file.beneficiary, file))
+
+
+@router.put(
+    "/personal-filings/{operation}", dependencies=[Depends(require_workbench_filing)]
+)
+async def file_delivery(
+    operation: UUID,
+    request: Request,
+    file: Annotated[Delivery, Query()],
+    service: UserRunService = Depends(get_user_run_service),
+) -> Filing:
+    content = await _body(request)
+    receipt = await _call(
+        lambda: service.filings.workspace(
+            file.beneficiary, file, operation=operation, content=content
+        )
+    )
+    if not receipt:
+        raise AppException(
+            code="filing_unresolved", status_code=503, msg="Missing receipt"
+        )
+    return receipt
+
+
+# —— 工坊送测存证及原产出只读回查 ——
 
 
 @router.post(
     "/outputs", response_model=OutputWritten, status_code=status.HTTP_201_CREATED
 )
-async def write_output(
+async def record_evidence(
     request: Request,
     beneficiary: str = Query(min_length=1, max_length=255),
     task_ref: str = Query(min_length=1, max_length=255),
@@ -595,7 +622,13 @@ async def write_output(
     caller: ServiceCaller = Depends(require_output_service),
     service: UserRunService = Depends(get_user_run_service),
 ):
-    """请求体就是文件；同一次运行同名的重放回原来那份，内容不同 409。"""
+    """Reject retired writers before taking trial evidence."""
+    if not service.accepts_evidence(caller.caller, evidence):
+        raise AppException(
+            code="service_scope_denied",
+            status_code=403,
+            msg="Only KnowLab trial evidence is accepted",
+        )
     content = await _body(request)
     provenance = {
         "expert_id": expert_id,
@@ -607,7 +640,7 @@ async def write_output(
         "task_finished_at": task_finished_at.isoformat() if task_finished_at else None,
     }
     material, version = await _call(
-        lambda: service.write_output(
+        lambda: service.record_evidence(
             caller.caller,
             beneficiary,
             task_ref,

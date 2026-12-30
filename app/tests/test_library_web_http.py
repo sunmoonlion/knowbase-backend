@@ -384,20 +384,41 @@ async def test_output_converts_to_data_and_account_settings(api):
     }
     assert (await client.get(f"{WEB}/experts")).json() == []
 
-    output, _ = await services.runs.write_output(
-        "knowbench", "alice", "task-1", "run-1", "结论.md", "# 结论\n".encode()
+    from workspace_history import historical_output
+
+    output, _ = await historical_output(
+        services.runs, "alice", "task-1", "run-1", "结论.md", "# 结论\n".encode()
     )
     outputs = (
         await client.get(f"{WEB}/materials", params={"category": "output"})
     ).json()["items"]
     assert [e["material"]["material_id"] for e in outputs] == [output.id]
+    base = f"{WEB}/materials/{output.id}"
+    assert (await client.post(base + "/convert", json={})).status_code == 422
+    check = await client.get(base + "/conversion")
+    assert check.json() == dict(
+        source=output.id, version=1, maximum="self", saved=False, available=[]
+    )
     converted = await client.post(
-        f"{WEB}/materials/{output.id}/convert", json={"name": "结论（数据）.md"}
+        f"{WEB}/materials/{output.id}/convert",
+        json={
+            "operation": "d4683a6b-f673-4fd3-a4c1-852e7684019b",
+            "name": "结论（数据）.md",
+        },
     )
     assert converted.status_code == 201, converted.text
     body = converted.json()
     assert body["category"] == "uploaded"
     assert body["material"]["provenance"]["converted_from"] == output.id
+    check = await client.get(
+        base + "/conversion",
+        params={"operation": "d4683a6b-f673-4fd3-a4c1-852e7684019b"},
+    )
+    assert check.json()["available"] == [body["material"]["material_id"]]
+    assert check.json()["saved"]
+    await services.library.remove("alice", body["material"]["material_id"])
+    check = await client.get(base + "/conversion")
+    assert check.json()["saved"] and check.json()["available"] == []
 
 
 async def test_market_offer_states_for_knowmart(api):

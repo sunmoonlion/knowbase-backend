@@ -278,9 +278,10 @@ class Material:
     @property
     def in_output_zone(self) -> bool:
         """产出区的不参与解析；转为数据的另是一份（内容来源也是产出，但带转来的出处）。"""
-        return self.content_origin == "output" and not (self.provenance or {}).get(
-            "converted_from"
-        )
+        return self.content_origin == "output" and not {
+            "converted_from",
+            "workspace",
+        }.intersection(self.provenance or {})
 
     def with_description(self, description: Description) -> Material:
         return replace(self, description=description)

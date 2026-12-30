@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.library_search import ShelfWindow
 from app.interfaces.schemas.user_library import DescriptionFields, ShelfEntryRead
+from app.interfaces.schemas.user_runs import ConvertIn
 
 
 class UploadQuery(DescriptionFields):
@@ -108,3 +110,15 @@ class ReadReceipt(BaseModel):
 class ReadPage(BaseModel):
     items: list[ReadReceipt]
     next_before: str | None
+
+
+class ConversionStatus(BaseModel):
+    source: str
+    version: int
+    maximum: str
+    saved: bool
+    available: list[str]
+
+
+class ConfirmedConversion(ConvertIn):
+    operation: UUID
