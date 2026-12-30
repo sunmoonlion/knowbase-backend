@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import date
 from typing import Annotated
 from uuid import UUID
 
@@ -22,7 +21,6 @@ from app.application.errors.exceptions import AppException
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
-from app.domain.cross_app import clean_origin, known_apps
 from app.domain.display import (
     DisplayDecision,
     DisplayPreview,
@@ -33,7 +31,7 @@ from app.domain.platform_consent import PlatformAction, PlatformPreview, Platfor
 from app.domain.recognition import Recognition
 from app.domain.security import Principal
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES
-from app.domain.user_library import DIRECT_UPLOAD_APPS, Description
+from app.domain.user_library import Description
 from app.domain.vocabulary import class_of, snapshot
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
@@ -62,38 +60,35 @@ from app.interfaces.schemas.user_library import (
 )
 from app.interfaces.schemas.user_runs import ConvertIn, RenditionRead
 from app.interfaces.schemas.web_library import (
+    AddVersionQuery,
     ImpactRead,
     ReadPage,
     RecognitionRead,
     RecognizedDescription,
+    UploadQuery,
     UsageRead,
     WebEntryRead,
 )
-from core.config import Settings, get_settings
 
 router = APIRouter(prefix="/web/v1/library", tags=["Web 资料库"])
 
 # 本人在 knowbase 网页上自己做的：读数留痕里代办的应用写它
 ACTING_APP = "knowbase"
-MAX_ATTRIBUTES_CHARS = 4000
 
 WebUser = Annotated[Principal, Depends(get_web_current_user)]
 Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
 Runs = Annotated[UserRunService, Depends(get_user_run_service)]
 
 
-def web_library_settings() -> Settings:
-    """测试用依赖覆盖换配置（直达上传认哪些来源应用）。"""
-    return get_settings()
-
-
-Config = Annotated[Settings, Depends(web_library_settings)]
-
-
 async def _web_entry(
-    service: UserLibraryService, subject: str, material_id: str
+    service: UserLibraryService,
+    subject: str,
+    material_id: str,
+    version_no: int | None = None,
 ) -> WebEntryRead:
-    entry = await _call(lambda: service.get(subject, material_id))
+    entry = await _call(
+        lambda: service.get(subject, material_id, version_no=version_no)
+    )
     shown = await service.shown(subject, [entry])
     return WebEntryRead(
         **_entry(entry, subject).model_dump(),
@@ -138,17 +133,6 @@ def _attributes(raw: str | None) -> dict[str, object]:
             code="attributes_invalid", status_code=422, msg="attributes is an object"
         )
     return parsed
-
-
-def _display_to(settings: Settings, source: str | None, ref: str | None) -> str | None:
-    """直达上传的来源应用（0044 第 2.4 节）：链接带来的 `from` 不可信，只认配置里登记的
-    来源；认得、又有知识库栏的才顺带展示给它，别的当作没带。"""
-    found = clean_origin(
-        source, ref, known_apps=known_apps(settings.cross_app_sources())
-    )
-    if found is None or found.app not in DIRECT_UPLOAD_APPS:
-        return None
-    return found.app
 
 
 # —— 词表、用量、识别 ——
@@ -207,62 +191,55 @@ async def upload(
     request: Request,
     user: WebUser,
     service: Library,
-    settings: Settings = Depends(get_settings),
-    name: str = Query(min_length=1, max_length=200),
-    subject: str | None = Query(default=None, max_length=64),
-    doc_type: str | None = Query(default=None, max_length=32),
-    period_start: date | None = None,
-    period_end: date | None = None,
-    disclosed_on: date | None = None,
-    edition: str = Query(default="full", max_length=16),
-    topics: list[str] = Query(default_factory=list, max_length=12),
-    industry: str | None = Query(default=None, max_length=16),
-    language: str | None = Query(default=None, max_length=8),
-    attributes: str | None = Query(default=None, max_length=MAX_ATTRIBUTES_CHARS),
-    confirm: bool = False,
-    license: str = Query(default="self", max_length=16),
-    attest: bool = False,
-    process: bool = False,
-    source: str | None = Query(default=None, alias="from", max_length=64),
-    ref: str | None = Query(default=None, max_length=256),
+    query: Annotated[UploadQuery, Query()],
 ):
     """上传：请求体是文件本身，描述在查询参数里（研报的几维 `attributes` 是一段 JSON）。
 
     勾了 `confirm` 才算本人确认过；许可档选高档要勾 `attest`；`process` 是本人采用加工。
-    直达上传带 `from`、`ref`：来源应用认得就在同一个事务里记「展示给来源应用」。
     """
     content = await _body(request)
     description = Description(
-        subject=subject,
-        doc_type=doc_type,
-        period_start=period_start,
-        period_end=period_end,
-        disclosed_on=disclosed_on,
-        edition=edition,
-        topics=tuple(topics),
-        industry=industry,
-        language=language,
-        attributes=_attributes(attributes),
+        subject=query.subject,
+        doc_type=query.doc_type,
+        period_start=query.period_start,
+        period_end=query.period_end,
+        disclosed_on=query.disclosed_on,
+        edition=query.edition,
+        topics=tuple(query.topics),
+        industry=query.industry,
+        language=query.language,
+        attributes=_attributes(query.attributes),
     )
-    material, _ = await _call(
+    material, version = await _call(
         lambda: service.upload(
             user.subject,
-            name,
+            query.name,
             content,
             description=description,
-            confirm=confirm,
-            license_=license,
-            attest=attest,
-            process=process,
-            display_to=_display_to(settings, source, ref),
+            confirm=query.confirm,
+            license_=query.license,
+            attest=query.attest,
+            process=query.process,
         )
     )
-    return await _web_entry(service, user.subject, material.id)
+    return await _web_entry(service, user.subject, material.id, version.version_no)
 
 
 @router.get("/materials/{material_id}", response_model=WebEntryRead)
-async def get_material(material_id: str, user: WebUser, service: Library):
-    return await _web_entry(service, user.subject, material_id)
+async def get_material(
+    material_id: str,
+    user: WebUser,
+    service: Library,
+    request: Request,
+    version_no: str | None = Query(default=None, pattern=r"^[1-9][0-9]{0,8}$"),
+):
+    if len(request.query_params.getlist("version_no")) > 1:
+        raise AppException(
+            code="version_invalid", status_code=422, msg="Expected one version"
+        )
+    return await _web_entry(
+        service, user.subject, material_id, int(version_no) if version_no else None
+    )
 
 
 @router.delete("/materials/{material_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -376,24 +353,19 @@ async def add_version(
     request: Request,
     user: WebUser,
     service: Library,
-    settings: Settings = Depends(get_settings),
-    name: str | None = Query(default=None, max_length=200),
-    process: bool = False,
-    source: str | None = Query(default=None, alias="from", max_length=64),
-    ref: str | None = Query(default=None, max_length=256),
+    query: Annotated[AddVersionQuery, Query()],
 ):
     content = await _body(request)
-    await _call(
+    _, version = await _call(
         lambda: service.add_version(
             user.subject,
             material_id,
-            name,
+            query.name,
             content,
-            process=process,
-            display_to=_display_to(settings, source, ref),
+            process=query.process,
         )
     )
-    return await _web_entry(service, user.subject, material_id)
+    return await _web_entry(service, user.subject, material_id, version.version_no)
 
 
 @router.get("/materials/{material_id}/versions/{version_no}/content")
@@ -493,7 +465,7 @@ async def convert(
     material_id: str, payload: ConvertIn, user: WebUser, runs: Runs, service: Library
 ):
     """把一份产出转为数据：新建一份资料，带出处，许可不升档（0044 第 2.5 节）。"""
-    material, _ = await _call(
+    material, version = await _call(
         lambda: runs.convert(
             user.subject,
             material_id,
@@ -502,7 +474,7 @@ async def convert(
             attest=payload.attest,
         )
     )
-    return await _web_entry(service, user.subject, material.id)
+    return await _web_entry(service, user.subject, material.id, version.version_no)
 
 
 # —— 设置、名下专家 ——

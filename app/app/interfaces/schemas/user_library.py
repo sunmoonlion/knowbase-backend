@@ -11,8 +11,8 @@ Category = Literal["uploaded", "collected", "purchased", "output"]
 LicenseName = Literal["self", "via_expert", "sale"]
 
 
-class DescriptionIn(BaseModel):
-    """本人填的描述；整份替换。`confirm` 勾了才算用户确认过（参与解析）。"""
+class DescriptionFields(BaseModel):
+    """上传和修改描述共用的业务栏位。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -21,14 +21,19 @@ class DescriptionIn(BaseModel):
     period_start: date | None = None
     period_end: date | None = None
     disclosed_on: date | None = None
-    data_format: str | None = Field(default=None, max_length=16)
     # 词表第 2 版的几维（SDD 0049）：版本形态进键；事项、行业、语言、研报的几维只筛选
     edition: str = Field(default="full", max_length=16)
     topics: list[str] = Field(default_factory=list, max_length=12)
     industry: str | None = Field(default=None, max_length=16)
     language: str | None = Field(default=None, max_length=8)
-    attributes: dict[str, object] = Field(default_factory=dict)
     confirm: bool = False
+
+
+class DescriptionIn(DescriptionFields):
+    """本人填的描述；整份替换。`confirm` 勾了才算用户确认过（参与解析）。"""
+
+    data_format: str | None = Field(default=None, max_length=16)
+    attributes: dict[str, object] = Field(default_factory=dict)
 
 
 class DescriptionRead(BaseModel):

@@ -45,7 +45,6 @@ from app.domain.user_library import (
     CATEGORY_OF_BASIS,
     COLUMN_USES,
     DEFAULT_DISPLAY_USES,
-    DIRECT_UPLOAD_APPS,
     PUBLIC_OWNER,
     Account,
     ContentVersion,
@@ -141,7 +140,6 @@ class UserLibraryService:
         license_: str = "self",
         attest: bool = False,
         process: bool = False,
-        display_to: str | None = None,
     ) -> tuple[Material, ContentVersion]:
         """用户上传一份新资料：记资料、第 1 版、所有者的使用权（取得依据 upload）。
 
@@ -149,9 +147,6 @@ class UserLibraryService:
         许可档选高于「只许本人用」的要本人勾「我有权」，和改高一样留痕（0044 第 2.2、
         2.3 节）。上传时按文件名与首页识别一次，把用的规则版本与认出的值记进留痕
         （0049 第六节）。`process`：本人按页面说明采用加工，就是这一版的加工依据。
-
-        `display_to`：直达上传的来源应用（0044 第 2.4 节）。本人在 knowbase 页面上传就是
-        依据，「展示给来源应用」和资料在同一个事务里记下，应用不能事后调接口声明。
         """
         filename = clean_name(name)
         media_type = kind_of(filename, content)
@@ -159,8 +154,6 @@ class UserLibraryService:
         license_value = check_license(license_)
         if license_rank(license_value) > license_rank("self") and not attest:
             raise refused("attest_required", "raising the license needs an attestation")
-        if display_to is not None and display_to not in DIRECT_UPLOAD_APPS:
-            raise refused("display_app_invalid", "no column in this app")
         checked = self._description(description, media_type, confirm)
         # 读 PDF 首页是算力活，放到线程里
         recognition = await asyncio.to_thread(self.recognize, filename, content)
@@ -186,11 +179,6 @@ class UserLibraryService:
             created_at=now,
         )
         # 账号级「新数据默认展示给我的全部应用」：本人看过点过才算依据
-        shown: dict[str, str] = {}
-        if (await self.repo.account(subject)).displays_by_default:
-            shown = dict.fromkeys(DEFAULT_DISPLAY_USES, "default-display")
-        if display_to is not None:
-            shown[f"app:{display_to}"] = "direct-upload"
         logs = [
             LogEntry(
                 "recognized",
@@ -206,17 +194,19 @@ class UserLibraryService:
                     {"license": license_value, "attested": attest, "at": "upload"},
                 )
             )
+        display = (await self.repo.account(subject)).displays_by_default
         uses = [
             Use(
                 id=self.new_id(),
                 subject=subject,
                 use=use,
                 created_at=now,
-                created_via=via,
+                created_via="default-display",
                 version_no=version.version_no,
                 material_id=material_id,
             )
-            for use, via in shown.items()
+            for use in DEFAULT_DISPLAY_USES
+            if display
         ]
         if process:
             uses.append(self._processing_basis(subject, version))
@@ -233,7 +223,6 @@ class UserLibraryService:
         content: bytes,
         *,
         process: bool = False,
-        display_to: str | None = None,
     ) -> tuple[Material, ContentVersion]:
         """所有者传这份资料的新内容版本；旧版本照旧留着，钉住旧版的照旧读旧的。
 
@@ -242,8 +231,6 @@ class UserLibraryService:
         material = await self._owned(subject, material_id)
         if material.in_output_zone:
             raise refused("output_immutable", "outputs are not revised")
-        if display_to is not None and display_to not in DIRECT_UPLOAD_APPS:
-            raise refused("display_app_invalid", "no column in this app")
         media_type = kind_of(clean_name(name or material.name), content)
         check_size(len(content), await self.repo.bytes_used(subject))
         version = await self._store(
@@ -255,18 +242,6 @@ class UserLibraryService:
             self.now(),
         )
         uses = []
-        if display_to is not None:
-            uses.append(
-                Use(
-                    id=self.new_id(),
-                    subject=subject,
-                    material_id=material.id,
-                    use=f"app:{display_to}",
-                    version_no=version.version_no,
-                    created_at=version.created_at,
-                    created_via="direct-upload",
-                )
-            )
         if process and material.content_origin == "upload":
             uses.append(self._processing_basis(subject, version))
         saved = await self._register_version(version, uses=uses)
@@ -325,10 +300,16 @@ class UserLibraryService:
             return entries
         return [e for e in entries if e.category == category]
 
-    async def get(self, subject: str, material_id: str) -> ShelfEntry:
+    async def get(
+        self, subject: str, material_id: str, *, version_no: int | None = None
+    ) -> ShelfEntry:
         """他有使用权的一份：资料、他的使用权、他能看到的那一版。"""
-        material, holding = await self._held(subject, material_id)
-        number = holding.version_no or material.current_version
+        material, holding = await self._held_version(subject, material_id, version_no)
+        number = (
+            version_no
+            if version_no is not None
+            else holding.version_no or material.current_version
+        )
         version = await self.repo.version(material.id, number)
         if version is None:
             raise not_found()
@@ -467,7 +448,7 @@ class UserLibraryService:
         交给 knowmart：只有所有者能点（上架时 knowmart 再核许可）。
         """
         checked = check_material_use(use)
-        material, _ = await self._held(subject, material_id)
+        material, _ = await self._held_version(subject, material_id, None)
         if checked == "market" and material.owner != subject:
             raise refused("not_owner", "only the owner can hand material to knowmart")
         if checked.startswith("expert:"):
@@ -482,11 +463,11 @@ class UserLibraryService:
         取消「绑给专家」只影响下一版，已冻结的 `expert:<专家>@<版本>` 不撤。
         """
         checked = check_material_use(use)
-        material, _ = await self._held(subject, material_id)
+        material, _ = await self._held_version(subject, material_id, None)
         await self.repo.withdraw_use(subject, material.id, checked, self.now())
 
     async def uses(self, subject: str, material_id: str) -> list[Use]:
-        material, _ = await self._held(subject, material_id)
+        material, _ = await self._held_version(subject, material_id, None)
         return await self.repo.uses_of(subject, material.id)
 
     async def column(self, subject: str, app: str) -> list[ShelfEntry]:
@@ -1476,9 +1457,7 @@ class UserLibraryService:
     async def _held_version(
         self, subject: str, material_id: str, version_no: int | None
     ) -> tuple[Material, Holding]:
-        """同 `_held`，但按版本挑使用权：所有者的那条（不限版本）优先；给了版本就挑覆盖
-        这一版的；没给就挑版本最新的那条（多次买、多版本引用时 `holdings[0]` 可能不覆盖
-        要的那一版）。"""
+        """优先所有权。指定版必须有覆盖该版的权源，未指定时取本人持有的最新版。"""
         material = await self.repo.get_material(material_id)
         if material is None or material.disabled_at is not None:
             raise not_found()
@@ -1494,17 +1473,6 @@ class UserLibraryService:
                 raise not_found("version")
             return material, found
         return material, max(holdings, key=lambda h: h.version_no or 0)
-
-    async def _held(self, subject: str, material_id: str) -> tuple[Material, Holding]:
-        material = await self.repo.get_material(material_id)
-        if material is None or material.disabled_at is not None:
-            raise not_found()
-        holdings = await self.repo.holdings_of(subject, material.id)
-        if not holdings:
-            raise not_found()
-        # 所有者的那条（不限版本）优先；没有就是买来的
-        holding = next((h for h in holdings if h.version_no is None), holdings[0])
-        return material, holding
 
 
 def _collected_description(prefill: dict[str, Any], media_type: str) -> Description:

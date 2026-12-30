@@ -12,6 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.cross_app import APP, Source, Target, parse_sources, parse_targets
 from core.ingestion_policy import parse_bindings
+from core.web_return import WEB_RETURN_PATHS
 
 BrowserSurface = Literal["admin", "web"]
 # 本人令牌认的代办应用（SDD 0043 第十节）
@@ -111,10 +112,8 @@ class Settings(BaseSettings):
     web_auth_scope_allowlist: str = ""
     web_frontend_base_url: str = "http://localhost:3000"
     web_frontend_allowed_origins: str | None = None
-    web_auth_default_return_to: str = "/zh-CN/dashboard"
-    web_auth_allowed_return_paths: str = (
-        "/zh-CN/resume,/en/resume,/zh-CN/dashboard,/en/dashboard,/zh-CN/login,/en/login"
-    )
+    web_auth_default_return_to: str = "/zh-CN/library"
+    web_auth_allowed_return_paths: str = WEB_RETURN_PATHS
     web_frontend_default_locale: str = "zh-CN"
 
     auth_http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)

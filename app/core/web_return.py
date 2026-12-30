@@ -1,0 +1,88 @@
+"""KnowBase browser locations. No bearer token, document text or free-text search."""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from app.domain.cross_app import APP, REF
+
+UUID_PATH = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
+
+# Scope conflicts must reach their owner intact. In particular, do not pick the
+# first consent or subscription revision out of an ambiguous address.
+RETURN_FIELDS = {
+    "library": ("category", "material", "version_no", "displayOperation"),
+    "consents": (
+        "material_id",
+        "version_no",
+        "view",
+        "withdrawal",
+        "authorization_id",
+        "kind",
+        "state",
+        "days",
+    ),
+    "subscriptions": ("subscription", "revision"),
+    "upload": ("from", "ref"),
+    "resume": ("ref",),
+    "settings": (),
+    "supply": (),
+}
+WEB_RETURN_PATHS = ",".join(
+    f"/{locale}/{page}" for page in RETURN_FIELDS for locale in ("zh-CN", "en")
+)
+
+
+def web_return(value: str, fallback: str) -> str:
+    """Narrow a profile-approved location before storing it and after SSO."""
+    parsed = urlsplit(value)
+    parts = parsed.path.split("/")
+    if len(parts) < 3 or parts[1] not in ("zh-CN", "en"):
+        return fallback
+    page = parts[2]
+    if page == "supply":
+        if len(parts) != 4 or not UUID_PATH.fullmatch(parts[3]):
+            return fallback
+    elif len(parts) != 3 or page not in RETURN_FIELDS:
+        return fallback
+    fields = RETURN_FIELDS[page]
+    params = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k in fields
+    ]
+    loc = dict(params)
+    if page in {"library", "upload", "resume"} and len(loc) != len(params):
+        return parsed.path
+    if page == "resume" and not UUID_PATH.fullmatch(loc.get("ref", "")):
+        return parsed.path
+    if page == "upload" and (
+        not APP.fullmatch(loc.get("from", ""))
+        or ("ref" in loc and not REF.fullmatch(loc["ref"]))
+    ):
+        return parsed.path
+    if page == "library":
+        if (
+            (
+                "displayOperation" in loc
+                and not UUID_PATH.fullmatch(loc["displayOperation"])
+            )
+            or (
+                "material" in loc
+                and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", loc["material"])
+            )
+            or (
+                "category" in loc and not re.fullmatch(r"[a-z_]{1,32}", loc["category"])
+            )
+            or (
+                "version_no" in loc
+                and (
+                    "material" not in loc
+                    or not re.fullmatch(r"[1-9][0-9]{0,8}", loc["version_no"])
+                )
+            )
+        ):
+            return parsed.path
+    query = urlencode(params)
+    return parsed.path + ("?" + query if query else "")

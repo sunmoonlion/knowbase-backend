@@ -30,12 +30,10 @@ from app.interfaces.endpoints import (
 )
 from app.interfaces.errors.exception_handlers import register_exception_handlers
 from app.main import app as real_app
-from core.config import Settings
 
 WEB = "/api/web/v1/library"
 ADMIN = "/api/admin/v1/user-data"
 INTERNAL = "/api/internal/v2/user-data"
-SOURCES = '{"knowbench": {}, "knowfeed": {}}'
 
 
 @pytest.fixture
@@ -69,9 +67,6 @@ def api(db):
     overrides = app.dependency_overrides
     overrides[library_web_routes.get_web_current_user] = lambda: SimpleNamespace(
         subject=state["user"]
-    )
-    overrides[library_web_routes.web_library_settings] = lambda: Settings(
-        _env_file=None, cross_app_sources_json=SOURCES
     )
     overrides[user_data_admin_routes.require_knowbase_admin] = lambda: SimpleNamespace(
         subject=state["admin"]
@@ -185,23 +180,32 @@ async def test_raising_the_license_at_upload_needs_and_logs_the_attestation(api)
     ]
 
 
-async def test_direct_upload_shows_to_the_source_app_in_the_same_upload(api):
-    """直达上传（0044 第 2.4 节）：来源应用认得就顺带展示给它；认不得当作没带。"""
+async def test_upload_navigation_cannot_grant_display(api):
     client, _, _ = api
-    entry = await _upload(client, "缺的那份.csv", **{"from": "knowbench", "ref": "t:1"})
-    assert entry["shown"] == ["app:knowbench"]
-    material_id = entry["material"]["material_id"]
-    uses = (await client.get(f"{WEB}/materials/{material_id}/uses")).json()
-    assert [(u["use"], u["created_via"]) for u in uses] == [
-        ("app:knowbench", "direct-upload")
-    ]
-    # knowfeed 认得（能回跳）但没有知识库栏；没登记的应用整个当作没带
-    assert (await _upload(client, "b.csv", **{"from": "knowfeed"}))["shown"] == []
-    assert (await _upload(client, "c.csv", **{"from": "evil"}))["shown"] == []
-    # 账号默认展示开着、本人点过：默认的两个加上来源应用，不重复
+    origin = {"from": "knowbench", "ref": "t:1"}
+    rejected = await client.post(
+        f"{WEB}/materials", params={"name": "old.csv", **origin}, content=CSV
+    )
+    assert rejected.status_code == 422
+    assert (await client.get(f"{WEB}/materials")).json() == []
+    entry = await _upload(client, "缺的那份.csv")
+    path = f"{WEB}/materials/{entry['material']['material_id']}"
+    for source in ("knowbench", "knowfeed", "evil"):
+        old = await client.post(
+            path + "/versions", params={"from": source}, content=CSV
+        )
+        assert old.status_code == 422
+    added = await client.post(path + "/versions", content=CSV + b"2024,11\n")
+    assert added.status_code == 201
+    assert added.json()["version"]["version_no"] == 2
+    assert entry["shown"] == added.json()["shown"] == []
+    assert (await client.get(path + "/uses")).json() == []
+    # 本人明确设置的展示偏好仍有效，不改为来源应用授予。
     await client.put(f"{WEB}/account", json={"default_display": True})
-    both = await _upload(client, "d.csv", **{"from": "knowbench"})
+    both = await _upload(client, "d.csv")
     assert sorted(both["shown"]) == ["app:knowbench", "app:knowlab"]
+    uses = await client.get(f"{WEB}/materials/{both['material']['material_id']}/uses")
+    assert {u["created_via"] for u in uses.json()} == {"default-display"}
 
 
 async def test_shelf_detail_buttons_impact_and_delete(api):
@@ -821,3 +825,28 @@ async def test_display_decision_by_version_no_batch_shortcut(api):
     state["user"] = "bob"
     assert (await client.get(lookup)).status_code == 404
     assert (await client.post(web + "/decisions", json=payload)).status_code == 404
+
+
+async def test_open_same_material_by_version_checks_holding_without_reading(api):
+    client, state, services = api
+    lib = services.library
+    material, _ = await lib.upload(
+        "alice", "report.csv", CSV, license_="sale", attest=True
+    )
+    await lib.purchase("alice", material.id, "bob", "tx-1")
+    await lib.add_version("alice", material.id, None, CSV + b"2024,11\n")
+    path = f"{WEB}/materials/{material.id}"
+    async with client:
+        assert (await client.get(path)).json()["version"]["version_no"] == 2
+        original = await client.get(path + "?version_no=1")
+        assert original.json()["version"]["version_no"] == 1
+        assert (await client.get(path + "?version_no=3")).status_code == 404
+        for query in ("0", "1&version_no=2", "", "-1", "1.0", "2147483648"):
+            assert (await client.get(path + "?version_no=" + query)).status_code == 422
+        state["user"] = "bob"
+        assert (await client.get(path + "?version_no=1")).status_code == 200
+        assert (await client.get(path + "?version_no=2")).status_code == 404
+        state["user"] = "other"
+        assert (await client.get(path + "?version_no=1")).status_code == 404
+        state["user"] = "alice"
+        assert (await client.get(path + "/reads")).json()["items"] == []

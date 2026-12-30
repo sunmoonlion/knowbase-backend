@@ -442,10 +442,6 @@ class LogEntry:
     after: dict[str, object]
 
 
-# 直达上传能顺带展示给的应用：来源应用就是要这份资料的那个（0044 第 2.4 节）
-DIRECT_UPLOAD_APPS: tuple[str, ...] = ("knowbench", "knowlab")
-
-
 @dataclass(frozen=True)
 class Account:
     subject: str

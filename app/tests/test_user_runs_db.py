@@ -1476,7 +1476,8 @@ async def test_competing_versions_keep_the_registered_object(world, monkeypatch)
 
 @pytest.mark.parametrize("same_bytes", [True, False])
 async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes):
-    material, first = await world.upload(ALICE, display_to="knowbench")
+    material, first = await world.upload(ALICE)
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     _, second = await world.lib.add_version(
         ALICE, material.id, "report.csv", CSV if same_bytes else CSV + b"2"
     )
@@ -1546,7 +1547,8 @@ async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(worl
     from app.domain.display import DisplayDecision, DisplayRequest, DisplayTarget
 
     lib = world.lib
-    material, v1 = await world.upload(ALICE, display_to="knowbench")
+    material, v1 = await world.upload(ALICE)
+    await set_display(world.lib, ALICE, material.id, "knowbench")
     _, v2 = await lib.add_version(ALICE, material.id, None, CSV + b"2026,3")
     request = DisplayRequest(
         app="knowbench",
@@ -1606,7 +1608,8 @@ async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(worl
 
 
 async def test_display_change_between_format_fetch_and_release(world, monkeypatch):
-    material, _ = await world.upload(ALICE, display_to="knowlab")
+    material, _ = await world.upload(ALICE)
+    await set_display(world.lib, ALICE, material.id, "knowlab")
     fetch = world.objects.get
 
     async def hide(key):

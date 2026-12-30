@@ -8,9 +8,24 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.interfaces.schemas.user_library import ShelfEntryRead
+from app.interfaces.schemas.user_library import DescriptionFields, ShelfEntryRead
+
+
+class UploadQuery(DescriptionFields):
+    name: str = Field(min_length=1, max_length=200)
+    attributes: str | None = Field(default=None, max_length=4000)
+    license: str = Field(default="self", max_length=16)
+    attest: bool = False
+    process: bool = False
+
+
+class AddVersionQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=200)
+    process: bool = False
 
 
 class WebEntryRead(ShelfEntryRead):

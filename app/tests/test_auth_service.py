@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -550,3 +551,61 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
         }
     )
     assert int(principal.expires_at.timestamp()) == now + expected_seconds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wanted", "expected"),
+    [
+        (None, "/zh-CN/library"),
+        (
+            "/en/library?material=m-1&version_no=2",
+            "/en/library?material=m-1&version_no=2",
+        ),
+        (
+            "/zh-CN/library?private=notes&material=m-2&next=other",
+            "/zh-CN/library?material=m-2",
+        ),
+        ("/en/library?material=x&version_no=2&version_no=3", "/en/library"),
+        ("/en/library?displayOperation=private", "/en/library"),
+        ("/en/resume?ref=bad", "/en/resume"),
+        ("/en/upload?from=knowbench&ref=a&ref=b", "/en/upload"),
+        (
+            "/en/upload?from=knowbench&ref=case%3A1",
+            "/en/upload?from=knowbench&ref=case%3A1",
+        ),
+        ("/en/library?version_no=3", "/en/library"),
+        ("/en/settings?search=private", "/en/settings"),
+        (
+            "/en/consents?view=issued&view=received",
+            "/en/consents?view=issued&view=received",
+        ),
+        (
+            "/zh-CN/subscriptions?subscription=bad&revision=1&next=external",
+            "/zh-CN/subscriptions?subscription=bad&revision=1",
+        ),
+        ("/en/library/../login", "/zh-CN/library"),
+        ("/en/library/bad", "/zh-CN/library"),
+        ("/en/login", "/zh-CN/library"),
+        (
+            "/en/resume?ref=dc1df0fd-b8a3-457a-b488-88667714b39f&foo=x",
+            "/en/resume?ref=dc1df0fd-b8a3-457a-b488-88667714b39f",
+        ),
+    ],
+)
+async def test_personal_asset_return_is_scoped_to_registered_destination(
+    monkeypatch: pytest.MonkeyPatch, wanted: str | None, expected: str
+) -> None:
+    store = FakeRedis()
+    monkeypatch.setattr(
+        session_store_module, "get_redis", lambda: FakeRedisHolder(store)
+    )
+    web = build(StubAuthService, "web", settings())
+    start = await web.begin_login(wanted)
+    raw = store.values[web.profile.transaction_key_prefix + start.transaction_id]
+    assert json.loads(raw)["return_to"] == expected
+    state = parse_qs(urlsplit(start.authorization_url).query)["state"][0]
+    _, destination = await web.complete_login(
+        code="code", state=state, transaction_id=start.transaction_id
+    )
+    assert destination == expected

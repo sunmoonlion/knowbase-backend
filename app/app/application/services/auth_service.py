@@ -27,6 +27,7 @@ from app.application.ports.auth import (
 )
 from app.domain.security import BrowserSession, LoginStart, Principal, SessionStart
 from core.config import BrowserSurface, BrowserSurfaceProfile, Settings
+from core.web_return import web_return
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # 用户的访问令牌另存一个键，和会话同寿命；只在服务端，换令牌时用（SDD 0042）
@@ -74,7 +75,7 @@ class AuthService:
             for allowed in self._profile.allowed_return_paths
         ):
             return fallback
-        return normalized
+        return web_return(normalized, fallback) if self.surface == "web" else normalized
 
     @staticmethod
     def _new_secret(bytes_count: int = 32) -> str:

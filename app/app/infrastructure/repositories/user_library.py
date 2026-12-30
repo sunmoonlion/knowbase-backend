@@ -323,7 +323,7 @@ class SqlUserLibraryRepository:
         logs: Sequence[LogEntry] = (),
     ) -> Material:
         """一个事务里记资料、第 1 版、所有者的使用权，连同上传时的同意依据（账号默认
-        展示、直达上传的来源应用）与留痕（识别、上传时选的许可档）。"""
+        展示）与留痕（识别、上传时选的许可档）。"""
         async with self._sessions()() as session:
             entity = await insert_material(session, material, version, holding)
             key = uuid.UUID(material.id)
