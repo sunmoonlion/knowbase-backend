@@ -103,6 +103,7 @@ async def _web_entry(
 def _entry_read(entry: ListedEntry, subject: str) -> WebEntryRead:
     return WebEntryRead(
         **_entry(entry, subject).model_dump(),
+        holding_id=UUID(entry.holding.id),
         visible_version_count=entry.visible_version_count,
         shown=list(entry.shown),
     )

@@ -22,8 +22,8 @@ from sqlalchemy.orm import aliased
 
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
 from app.domain.library_search import ShelfQuery, ShelfWindow
-from app.domain.user_library import CATEGORY_OF_BASIS
-from app.domain.vocabulary import DOC_CLASSES, DOC_TYPES, TOPICS
+from app.domain.user_library import BASES, CATEGORY_OF_BASIS
+from app.domain.vocabulary import DOC_CLASSES, DOC_TYPES, PERIODIC, TOPICS
 from app.infrastructure.models.library_folders import FolderMember, LibraryFolder
 from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
@@ -187,12 +187,15 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
     await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     base = held_versions(owner)
     category = case(CATEGORY_OF_BASIS, value=Holding.basis)
-    year = extract("year", func.coalesce(Item.period_end, Item.disclosed_on)).cast(
-        Integer
-    )
+    year = extract(
+        "year",
+        case(
+            (Item.doc_type.in_(tuple(PERIODIC)), Item.period_end),
+            else_=Item.disclosed_on,
+        ),
+    ).cast(Integer)
     pending = Item.description_status == "unconfirmed"
-    # 分栏统计独立于当前页及筛选，每栏只数一次。不同依据的许可不合并。
-    groups = sorted(set(CATEGORY_OF_BASIS.values()))
+    # 同一资料可有多项来源。不同来源不合并使用许可。
     stats = (
         await db.execute(
             base.with_only_columns(
@@ -202,8 +205,8 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
                     pending & (Item.owner_subject == owner)
                 ),
                 *(
-                    func.count(distinct(Item.id)).filter(category == group)
-                    for group in groups
+                    func.count(distinct(Item.id)).filter(Holding.basis == basis)
+                    for basis in BASES
                 ),
             )
         )
@@ -224,6 +227,24 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
             query = query.where(member.where(FolderMember.folder == p.folder))
     if p.category:
         query = query.where(category == p.category)
+    if p.basis:
+        query = query.where(Holding.basis == p.basis)
+    if p.topic:
+        query = query.where(Item.topics.contains([p.topic]))
+    if p.industry:
+        query = query.where(Item.industry == p.industry)
+    if p.data_format:
+        query = query.where(Item.data_format == p.data_format)
+    if p.institution:
+        query = query.where(
+            Item.attributes["institution"].astext.icontains(
+                p.institution, autoescape=True
+            )
+        )
+    if p.analyst:
+        query = query.where(Item.attributes.contains({"analysts": [p.analyst]}))
+    if p.rating:
+        query = query.where(Item.attributes["rating"].astext == p.rating)
     if p.same_name:
         query = query.where(
             Item.name == p.same_name,
@@ -250,7 +271,7 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
             ~active if p.shown_to == "none" else active.where(Use.use == p.shown_to)
         )
     if p.unconfirmed:
-        query = query.where(pending)
+        query = query.where(pending, Item.owner_subject == owner)
 
     # 同一版多笔凭据撤回其一也会更换可用依据，不能只看资料总数或最新时间。
     changed = case(
@@ -301,7 +322,7 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
         overall=stats[0],
         years=sorted(stats[1] or [], reverse=True),
         unconfirmed=stats[2],
-        counts=dict(zip(groups, stats[3:], strict=True)),
+        basis_counts=dict(zip(BASES, stats[3:], strict=True)),
         total=total,
         next_cursor=cursor,
     ), rows.tuples().all()

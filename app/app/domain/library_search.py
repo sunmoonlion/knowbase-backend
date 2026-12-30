@@ -6,7 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.domain.user_library import CATEGORY_OF_BASIS, ShelfEntry
+from app.domain.user_library import CATEGORY_OF_BASIS, Basis, ShelfEntry
+from app.domain.vocabulary import MAX_OPEN_TEXT
 
 
 class MaterialTarget(BaseModel):
@@ -26,6 +27,13 @@ class ShelfQuery(BaseModel):
 
     folder: UUID | Literal["unfiled"] | None = None
     category: str | None = None
+    basis: Basis | None = None
+    topic: str = Field(default="", max_length=32)
+    industry: str = Field(default="", max_length=16)
+    data_format: str = Field(default="", max_length=16)
+    institution: str = Field(default="", max_length=MAX_OPEN_TEXT)
+    analyst: str = Field(default="", max_length=MAX_OPEN_TEXT)
+    rating: str = Field(default="", max_length=MAX_OPEN_TEXT)
     q: str = Field(default="", max_length=200)
     subject: str = Field(default="", max_length=64)
     doc_class: str = Field(default="", max_length=32)
@@ -48,7 +56,7 @@ class ShelfQuery(BaseModel):
 
 class ShelfWindow(BaseModel):
     overall: int
-    counts: dict[str, int]
+    basis_counts: dict[str, int]
     years: list[int]
     unconfirmed: int
     total: int

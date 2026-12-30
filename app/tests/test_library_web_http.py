@@ -958,7 +958,7 @@ async def test_web_shelf_pages_distinct_assets_and_invalidates_changed_access(ap
         params = {"limit": 1, "order": "name", "category": "purchased"}
         page = (await client.get(url, params=params)).json()
         assert isinstance(page, dict), [r["material"]["name"] for r in page]
-        assert page["overall"] == page["total"] == page["counts"]["purchased"] == 2
+        assert page["overall"] == page["total"] == page["basis_counts"]["purchase"] == 2
         assert [r["material"]["name"] for r in page["items"]] == ["A_%.csv"]
         assert page["next_cursor"]
         after = {**params, "cursor": page["next_cursor"]}
@@ -1218,3 +1218,77 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
     }
     state["user"] = "bob"
     assert (await read(pages)).status_code == 404
+
+
+async def test_shelf_cross_year_and_research_sources(api):
+    c, state, _ = api
+    url = WEB + "/materials"
+    async with c:
+        await _upload(
+            c,
+            "报告期.csv",
+            doc_type="annual_report",
+            period_start="2024-01-01",
+            period_end="2024-12-31",
+            disclosed_on="2025-03-10",
+        )
+        await _upload(
+            c,
+            "研究.csv",
+            doc_type="research_company",
+            topics=["results"],
+            industry="银行",
+            period_start="2024-01-01",
+            period_end="2024-12-31",
+            disclosed_on="2025-03-10",
+            attributes=json.dumps(
+                {
+                    "institution": "乙_所",
+                    "analysts": ["林冬", "张华"],
+                    "rating": "谨慎增持",
+                }
+            ),
+        )
+
+        async def listing(**params):
+            result = await c.get(url, params=params)
+            assert result.status_code == 200
+            return result.json()
+
+        annual = await listing(year=2024)
+        assert [e["material"]["name"] for e in annual["items"]] == ["报告期.csv"]
+        filters = dict(
+            year=2025,
+            doc_class="research",
+            basis="upload",
+            institution="_所",
+            topic="results",
+            industry="银行",
+            data_format="csv",
+            analyst="林冬",
+            rating="谨慎增持",
+        )
+        page = await listing(**filters)
+        assert page["years"] == [2025, 2024]
+        assert page["basis_counts"]["upload"] == 2
+        assert page["total"] == 1
+        item = page["items"][0]
+        assert item["material"]["name"] == "研究.csv"
+        assert uuid.UUID(item["holding_id"])
+        for change in [
+            dict(basis="convert"),
+            dict(topic="ipo"),
+            dict(industry="非银行金融"),
+            dict(data_format="pdf"),
+            dict(analyst="林"),
+            dict(institution="%所"),
+            dict(rating="增持"),
+        ]:
+            assert (await listing(**(filters | change)))["total"] == 0
+        state["user"] = "bob"
+        other = await listing(**filters)
+        assert (
+            other["total"] == 0
+            and not other["years"]
+            and not any(other["basis_counts"].values())
+        )
