@@ -3,7 +3,7 @@
 import json
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import Text, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +24,8 @@ from app.domain.library_folders import (
 from app.infrastructure.models.library_folders import FolderMember as Member
 from app.infrastructure.models.library_folders import FolderRecord as Record
 from app.infrastructure.models.library_folders import LibraryFolder as Node
-from app.infrastructure.repositories.library_search import lock_materials
+from app.infrastructure.models.user_data import UserDataItem as Item
+from app.infrastructure.repositories.library_search import held_versions, lock_materials
 
 
 async def tree(db: AsyncSession, subject: str) -> FolderTree:
@@ -112,20 +113,44 @@ async def _plan(db: AsyncSession, subject: str, req: Organize) -> FolderImpact:
         contained = select(Member.item_id).where(
             Member.subject == subject, Member.folder.in_(subtree)
         )
-        per_item = (
-            select(func.bool_and(Member.folder.in_(subtree)).label("last"))
-            .where(Member.subject == subject, Member.item_id.in_(contained))
-            .group_by(Member.item_id)
-        ).subquery()
-        affected, last = (
-            await db.execute(
-                select(func.count(), func.count().filter(per_item.c.last)).select_from(
-                    per_item
+        if req.action == "move":
+            affected = (
+                await db.scalar(
+                    select(func.count()).select_from(contained.distinct().subquery())
                 )
+            ) or 0
+        else:
+            # 子树会移除所有目录关系。只有本人仍可见且没有其他目录的资料才进未归档。
+            per_item = (
+                select(
+                    Member.item_id,
+                    func.bool_and(Member.folder.in_(subtree)).label("last"),
+                )
+                .where(Member.subject == subject, Member.item_id.in_(contained))
+                .group_by(Member.item_id)
+            ).subquery()
+            visible = (
+                held_versions(subject)
+                .with_only_columns(Item.id)
+                .where(Item.id.in_(contained))
+                .distinct()
+                .subquery()
             )
-        ).one()
-        if req.action == "delete":
-            unfiled = last
+            affected, unfiled, stamp = (
+                await db.execute(
+                    select(
+                        func.count(),
+                        func.count(visible.c.id),
+                        func.sum(func.hashtextextended(visible.c.id.cast(Text), 0)),
+                    )
+                    .select_from(per_item)
+                    .outerjoin(
+                        visible, per_item.c.last & (visible.c.id == per_item.c.item_id)
+                    )
+                )
+            ).one()
+            # 撤权与重新取得可能使数量不变，仍需重看实际将转入的资料。
+            evidence.append((stamp,))
     preview_id = uuid5(
         NAMESPACE_URL,
         json.dumps(

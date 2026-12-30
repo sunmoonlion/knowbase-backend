@@ -190,3 +190,40 @@ async def test_folders_competing_changes_and_revocation_after_preview(folders):
         *(c.post(F + "/decisions", json=req) for req in [x, y])
     )
     assert sorted(r.status_code for r in replies) == [200, 409]
+
+
+async def test_delete_preview_counts_only_currently_visible_unfiled_and_rechecks_them(
+    folders,
+):
+    c, user, lib = folders
+    user.subject = "bob"
+    folder = (await apply(c, "create", name="本月"))["selected"]
+    items = []
+    for ref in ("one", "two"):
+        m, _ = await lib.upload(
+            "alice", ref + ".csv", CSV, license_="sale", attest=True
+        )
+        await lib.purchase("alice", m.id, "bob", ref)
+        items.append(m.id)
+    await apply(
+        c,
+        "add",
+        destination=folder,
+        targets=[{"material_id": i, "version_no": 1} for i in items],
+    )
+    a, b = items
+    await lib.purchase("alice", b, "bob", "second-basis")
+    await lib.revoke_purchase("alice", a, "bob", "one")
+    assert (await c.get(M, params={"folder": folder})).json()["total"] == 1
+    decision, impact = await prepare(c, "delete", folder=folder)
+    # 两条目录关系都要清除，只有仍能查看的一份会进入未归档。
+    assert (impact["affected"], impact["unfiled"]) == (2, 1)
+    await lib.revoke_purchase("alice", b, "bob", "second-basis")
+    _, still_held = await prepare(c, "delete", folder=folder)
+    assert still_held == impact
+    await lib.purchase("alice", a, "bob", "three")
+    await lib.revoke_purchase("alice", b, "bob", "two")
+    assert (await c.post(F + "/decisions", json=decision)).status_code == 409
+    await apply(c, "delete", folder=folder)
+    rows = (await c.get(M, params={"folder": "unfiled"})).json()["items"]
+    assert [row["material"]["material_id"] for row in rows] == [a]
