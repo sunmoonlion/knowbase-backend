@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -272,13 +273,24 @@ async def test_migration_backfills_only_inflight_and_preserves_unknowns(db):
         await run("downgrade")
 
 
-async def test_acceptance_and_command_roll_back_together(db, monkeypatch):
+@pytest.mark.parametrize("missing", [True, False])
+async def test_acceptance_and_command_roll_back_together(db, monkeypatch, missing):
     async def fail(*args, **kwargs):
         raise RuntimeError("command insert failed")
 
-    monkeypatch.setattr(service, "enqueue_task", fail)
-    with pytest.raises(RuntimeError):
+    info = db.kw["info"]
+    if missing:
+        monkeypatch.delitem(info, "task_delivery")
+    else:
+        monkeypatch.setitem(
+            info, "task_delivery", replace(info["task_delivery"], enqueue=fail)
+        )
+    expected = (
+        "Missing transaction delivery port" if missing else "command insert failed"
+    )
+    with pytest.raises(RuntimeError, match=expected):
         await submit(db)
+    assert await sql(db, "SELECT count(*) FROM outbox_message") == 0
     assert await sql(db, "SELECT count(*) FROM knowledge_ingestion_job") == 0
 
 
@@ -522,7 +534,10 @@ async def test_retry_and_command_failure_restore_original_terminal_state(
     async def fail(*args, **kwargs):
         raise RuntimeError("queue unavailable")
 
-    monkeypatch.setattr(service, "enqueue_task", fail)
+    info = db.kw["info"]
+    monkeypatch.setitem(
+        info, "task_delivery", replace(info["task_delivery"], enqueue=fail)
+    )
     with pytest.raises(RuntimeError):
         async with db() as session:
             await service.retry_ingestion_job(session, ingestion_id=job_id)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -513,7 +514,10 @@ async def test_enqueue_failure_does_not_ack_or_persist_advanced_cursor(
         raise error("injected enqueue failure")
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(service, "enqueue_task", reject)
+        info = db.kw["info"]
+        scoped.setitem(
+            info, "task_delivery", replace(info["task_delivery"], enqueue=reject)
+        )
         with pytest.raises(error, match="injected enqueue failure"):
             await runtime(db).consume(mid)
     assert await state(db) == before

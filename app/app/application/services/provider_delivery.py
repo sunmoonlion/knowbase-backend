@@ -12,6 +12,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ports.delivery import delivery_for
 from app.application.ports.knowledge_provider import (
     ArtifactContent,
     KnowledgeProvider,
@@ -25,7 +26,6 @@ from app.application.ports.knowledge_provider import (
     ProviderParseError,
     ProviderProtocolError,
 )
-from app.application.services.durable_tasks import assert_execution_current
 from app.application.services.ingestion_authorization import (
     require_job_binding,
     resolve_binding,
@@ -80,7 +80,7 @@ async def operation(
 
 
 async def start(session: AsyncSession, key: str) -> bool:
-    await assert_execution_current(session)
+    await delivery_for(session).check_lease(session)
     await assert_ingestion_current(session)
     claimed = (
         await session.execute(
@@ -185,7 +185,7 @@ async def uploaded_document(
                 "upload outcome has no verified receipt; not uploading again"
             )
         try:
-            await assert_execution_current(session)
+            await delivery_for(session).check_lease(session)
             await assert_ingestion_current(session)
             matches = [await client.upload_document(dataset_id, artifact)]
         except ProviderError:
@@ -471,7 +471,7 @@ async def ingest_with_receipts(
                         "parse outcome requires reconciliation"
                     )
                 try:
-                    await assert_execution_current(session)
+                    await delivery_for(session).check_lease(session)
                     await assert_ingestion_current(session)
                     async with asyncio.timeout(await remaining()):
                         await client.parse_document(

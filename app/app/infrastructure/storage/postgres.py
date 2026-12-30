@@ -8,6 +8,9 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from app.application.ports.delivery import Delivery
+from app.infrastructure.messaging.durable_tasks import assert_execution_current
+from app.infrastructure.repositories.outbox import SqlOutboxRepository
 from core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -22,6 +25,12 @@ def make_session_factory(bind: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     """
     return async_sessionmaker(
         bind=bind,
+        info={
+            "task_delivery": Delivery[AsyncSession](
+                enqueue=SqlOutboxRepository().enqueue,
+                check_lease=assert_execution_current,
+            )
+        },
         autocommit=False,
         autoflush=False,
         expire_on_commit=False,

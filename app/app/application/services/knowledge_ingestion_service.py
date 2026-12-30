@@ -10,14 +10,15 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto.knowledge import KnowledgeIngestionCreate
+from app.application.dto.outbox import OutboxEvent
 from app.application.errors.exceptions import ConcurrencyConflictError, ForbiddenError
+from app.application.ports.delivery import delivery_for
 from app.application.ports.knowledge_provider import (
     ProviderError,
     ProviderIngestionResult,
     ProviderParseCancelledError,
     ProviderParseError,
 )
-from app.application.services.durable_tasks import enqueue_task
 from app.application.services.ingestion_authorization import (
     SNAPSHOT_KEY,
     binding_snapshot,
@@ -163,12 +164,14 @@ async def submit_ingestion(
 async def _enqueue_ingestion(session: AsyncSession, job: KnowledgeIngestionJob) -> None:
     require_job_binding(job, get_settings())
     generation = execution_state(job).generation
-    await enqueue_task(
+    await delivery_for(session).enqueue(
         session,
-        topic="knowledge.ingest.v1",
-        key=str(upload_identity(job)),
-        payload={"ingestion_id": str(job.id), "generation": generation, "step": 0},
-        deduplication_key=f"knowbase:ingest:{job.id}:{generation}",
+        OutboxEvent(
+            topic="knowledge.ingest.v1",
+            aggregate_key=str(upload_identity(job)),
+            payload={"ingestion_id": str(job.id), "generation": generation, "step": 0},
+            deduplication_key=f"knowbase:ingest:{job.id}:{generation}",
+        ),
     )
 
 
@@ -724,16 +727,18 @@ async def _schedule_parse_poll(session: AsyncSession, job: KnowledgeIngestionJob
     when = min(state.deadline, now + timedelta(seconds=delay))
     following = state.model_copy(update={"step": state.step + 1, "ready_at": when})
     save_execution(job, following)
-    await enqueue_task(
+    await delivery_for(session).enqueue(
         session,
-        topic="knowledge.ingest.v1",
-        key=str(upload_identity(job)),
-        payload={
-            "ingestion_id": str(job.id),
-            "generation": state.generation,
-            "step": following.step,
-        },
-        deduplication_key=f"knowledge:poll:{job.id}:{state.generation}:{following.step}",
-        not_before=when,
+        OutboxEvent(
+            topic="knowledge.ingest.v1",
+            aggregate_key=str(upload_identity(job)),
+            payload={
+                "ingestion_id": str(job.id),
+                "generation": state.generation,
+                "step": following.step,
+            },
+            deduplication_key=f"knowledge:poll:{job.id}:{state.generation}:{following.step}",
+            not_before=when,
+        ),
     )
     return job  # Runtime commits cursor + successor + Inbox together.
