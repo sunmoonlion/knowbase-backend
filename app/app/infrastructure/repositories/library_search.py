@@ -2,16 +2,29 @@
 
 import hashlib
 import json
+from uuid import UUID
 
-from sqlalchemy import Integer, case, distinct, exists, extract, func, or_, select, text
+from sqlalchemy import (
+    Integer,
+    case,
+    distinct,
+    exists,
+    extract,
+    func,
+    or_,
+    select,
+    text,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.application.errors.exceptions import ConcurrencyConflictError
+from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
 from app.domain.library_search import ShelfQuery, ShelfWindow
 from app.domain.user_library import CATEGORY_OF_BASIS
 from app.domain.vocabulary import DOC_CLASSES, DOC_TYPES, TOPICS
+from app.infrastructure.models.library_folders import FolderMember, LibraryFolder
 from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataUse as Use
@@ -36,6 +49,41 @@ def page_window(
         offset = int(number)
     end = offset + limit
     return offset, f"{end}.{signature}" if end < total else None
+
+
+async def lock_materials(
+    session: AsyncSession, subject: str, pins: list[tuple[UUID, int]]
+):
+    """目录和应用展示按相同次序锁资料、版本与当前人的有效取得依据。"""
+    keys = sorted({k for k, _ in pins})
+    items = list(
+        await session.scalars(
+            select(Item.id)
+            .where(
+                Item.id.in_(keys), Item.disabled_at.is_(None), Item.purged_at.is_(None)
+            )
+            .order_by(Item.id)
+            .with_for_update()
+        )
+    )
+    return (
+        await session.execute(
+            select(Version.item_id, Version.version_no, Version.sha256, Holding.id)
+            .join(Holding, Holding.item_id == Version.item_id)
+            .where(
+                Version.item_id.in_(items),
+                Holding.subject == subject,
+                Holding.ended_at.is_(None),
+                or_(
+                    Holding.version_no.is_(None),
+                    Holding.version_no == Version.version_no,
+                ),
+                tuple_(Version.item_id, Version.version_no).in_(pins),
+            )
+            .order_by(Version.item_id, Version.version_no, Holding.id)
+            .with_for_update()
+        )
+    ).all()
 
 
 def held_versions(owner: str, version_no: int | None = None):
@@ -160,6 +208,19 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
         )
     ).one()
     query = base
+    if p.folder is not None:
+        member = exists().where(
+            FolderMember.subject == owner, FolderMember.item_id == Item.id
+        )
+        if p.folder == "unfiled":
+            query = query.where(~member)
+        else:
+            found = await db.scalar(
+                select(LibraryFolder.id).filter_by(subject=owner, id=p.folder)
+            )
+            if not found:
+                raise NotFoundError()
+            query = query.where(member.where(FolderMember.folder == p.folder))
     if p.category:
         query = query.where(category == p.category)
     if p.same_name:
@@ -203,7 +264,7 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
         await db.execute(query.with_only_columns(func.count(distinct(Item.id)), stamp))
     ).one()
     offset, cursor = page_window(
-        [owner, p.model_dump(exclude={"cursor"}), str(revision)],
+        [owner, p.model_dump(mode="json", exclude={"cursor"}), str(revision)],
         total,
         p.limit,
         p.cursor,

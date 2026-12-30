@@ -5,6 +5,11 @@ from app.infrastructure.models.knowledge import (
     KnowledgeDocumentVersion,
     KnowledgeIngestionJob,
 )
+from app.infrastructure.models.library_folders import (
+    FolderMember,
+    FolderRecord,
+    LibraryFolder,
+)
 from app.infrastructure.models.outbox import InboxMessage, OutboxMessage
 from app.infrastructure.models.personal_methods import MethodOrigin, PersonalMethod
 from app.infrastructure.models.semantic_catalog import (
@@ -21,6 +26,9 @@ from app.infrastructure.models.semantic_catalog import (
 from app.infrastructure.models.user_data import UserDataItem, UserDataRead
 
 __all__ = [
+    "FolderMember",
+    "FolderRecord",
+    "LibraryFolder",
     "AuthUser",
     "Base",
     "InboxMessage",

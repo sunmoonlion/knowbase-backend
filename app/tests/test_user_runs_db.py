@@ -1123,6 +1123,7 @@ async def test_migration_0011_downgrades_and_upgrades_again():
 
     def load(path):
         spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -1467,7 +1468,9 @@ async def test_competing_versions_keep_the_registered_object(world, monkeypatch)
         == 1
     )
     saved, body = await world.lib.download(ALICE, None, material.id, 2)
-    assert outcomes[bodies.index(body)][1].id == saved.id
+    winner = outcomes[bodies.index(body)]
+    assert not isinstance(winner, BaseException)
+    assert winner[1].id == saved.id
     assert set(world.objects.data) - before == {saved.object_key}
     await refused(
         world.lib.download(ALICE, None, material.id, 0), 404, "version_not_found"
@@ -1544,7 +1547,8 @@ async def test_run_loses_purchased_input_only_after_last_entitlement_is_revoked(
 
 
 async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(world):
-    from app.domain.display import DisplayDecision, DisplayRequest, DisplayTarget
+    from app.domain.display import DisplayDecision, DisplayRequest
+    from app.domain.library_search import MaterialTarget
 
     lib = world.lib
     material, v1 = await world.upload(ALICE)
@@ -1553,7 +1557,7 @@ async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(worl
     request = DisplayRequest(
         app="knowbench",
         visible=False,
-        targets=(DisplayTarget(material_id=material.id, version_no=1),),
+        targets=(MaterialTarget(material_id=material.id, version_no=1),),
     )
 
     def action(preview):

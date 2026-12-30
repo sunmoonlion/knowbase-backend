@@ -5,20 +5,15 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.library_search import MaterialTarget
 from app.domain.platform_consent import AffectedGrant
-
-
-class DisplayTarget(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    material_id: UUID
-    version_no: int = Field(ge=1, strict=True)
 
 
 class DisplayRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     app: Literal["knowbench", "knowlab"]
     visible: bool = Field(strict=True)
-    targets: tuple[DisplayTarget, ...] = Field(min_length=1, max_length=200)
+    targets: tuple[MaterialTarget, ...] = Field(min_length=1, max_length=200)
 
     @model_validator(mode="after")
     def unique(self):
@@ -31,7 +26,7 @@ class DisplayPreview(BaseModel):
     request: DisplayRequest
     revision: UUID
     preview_id: UUID
-    changes: list[DisplayTarget]
+    changes: list[MaterialTarget]
     unchanged_grants: list[AffectedGrant]
 
 

@@ -18,6 +18,8 @@ RETURN_FIELDS = {
         "version_no",
         "holding_id",
         "displayOperation",
+        "folder",
+        "folderOperation",
         "method_kind",
         "method_holding",
     ),
@@ -85,8 +87,15 @@ def web_return(value: str, fallback: str) -> str:
                 and "holding_id" not in loc
             )
             or (
-                "displayOperation" in loc
-                and not UUID_PATH.fullmatch(loc["displayOperation"])
+                any(
+                    key in loc and not UUID_PATH.fullmatch(loc[key])
+                    for key in ("displayOperation", "folderOperation")
+                )
+            )
+            or (
+                "folder" in loc
+                and loc["folder"] != "unfiled"
+                and not UUID_PATH.fullmatch(loc["folder"])
             )
             or (
                 "material" in loc

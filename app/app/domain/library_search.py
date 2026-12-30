@@ -2,10 +2,17 @@
 
 from dataclasses import dataclass
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.user_library import CATEGORY_OF_BASIS, ShelfEntry
+
+
+class MaterialTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    material_id: UUID
+    version_no: int = Field(ge=1, strict=True)
 
 
 @dataclass(frozen=True)
@@ -17,6 +24,7 @@ class ListedEntry(ShelfEntry):
 class ShelfQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    folder: UUID | Literal["unfiled"] | None = None
     category: str | None = None
     q: str = Field(default="", max_length=200)
     subject: str = Field(default="", max_length=64)

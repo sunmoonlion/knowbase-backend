@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.display import (
@@ -19,12 +19,6 @@ from app.infrastructure.models.user_data import (
     UserDataDisplayDecision as Decision,
 )
 from app.infrastructure.models.user_data import (
-    UserDataHolding as Holding,
-)
-from app.infrastructure.models.user_data import (
-    UserDataItem as Item,
-)
-from app.infrastructure.models.user_data import (
     UserDataRunGrant as Grant,
 )
 from app.infrastructure.models.user_data import (
@@ -33,9 +27,7 @@ from app.infrastructure.models.user_data import (
 from app.infrastructure.models.user_data import (
     UserDataUse as Use,
 )
-from app.infrastructure.models.user_data import (
-    UserDataVersion as Version,
-)
+from app.infrastructure.repositories.library_search import lock_materials
 from app.infrastructure.repositories.platform_consent import lock_scope
 
 
@@ -43,36 +35,7 @@ async def impact(
     session: AsyncSession, subject: str, request: DisplayRequest, at: datetime
 ) -> DisplayPreview:
     pins = [(t.material_id, t.version_no) for t in request.targets]
-    keys = sorted({k for k, _ in pins})
-    items = list(
-        await session.scalars(
-            select(Item.id)
-            .where(
-                Item.id.in_(keys), Item.disabled_at.is_(None), Item.purged_at.is_(None)
-            )
-            .order_by(Item.id)
-            .with_for_update()
-        )
-    )
-    if items != keys:
-        raise not_found()
-    held = (
-        await session.execute(
-            select(Version.item_id, Version.version_no, Version.sha256, Holding.id)
-            .join(Holding, Holding.item_id == Version.item_id)
-            .where(
-                Holding.subject == subject,
-                Holding.ended_at.is_(None),
-                or_(
-                    Holding.version_no.is_(None),
-                    Holding.version_no == Version.version_no,
-                ),
-                tuple_(Version.item_id, Version.version_no).in_(pins),
-            )
-            .order_by(Version.item_id, Version.version_no, Holding.id)
-            .with_for_update()
-        )
-    ).all()
+    held = await lock_materials(session, subject, pins)
     if {(v.item_id, v.version_no) for v in held} != set(pins):
         raise not_found()
     app = f"app:{request.app}"

@@ -2,14 +2,15 @@
 
 from uuid import uuid4
 
-from app.domain.display import DisplayDecision, DisplayRequest, DisplayTarget
+from app.domain.display import DisplayDecision, DisplayRequest
+from app.domain.library_search import MaterialTarget
 
 
 async def set_display(lib, subject, material_id, app, visible=True, version_no=1):
     request = DisplayRequest(
         app=app,
         visible=visible,
-        targets=(DisplayTarget(material_id=material_id, version_no=version_no),),
+        targets=(MaterialTarget(material_id=material_id, version_no=version_no),),
     )
     impact = await lib.display_preview(subject, request)
     return await lib.decide_display(
