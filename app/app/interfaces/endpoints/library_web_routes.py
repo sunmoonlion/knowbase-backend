@@ -27,7 +27,7 @@ from app.domain.display import (
     DisplayReceipt,
     DisplayRequest,
 )
-from app.domain.library_reader import OriginalPage, ReadWindow
+from app.domain.library_reader import ReadingPage, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.recognition import Recognition
@@ -396,12 +396,13 @@ async def add_version(
 
 
 @router.post(
-    "/materials/{material_id}/versions/{version_no}/reader", response_model=OriginalPage
+    "/materials/{material_id}/versions/{version_no}/reader", response_model=ReadingPage
 )
-async def read_original(
+async def read_window(
     material_id: str,
     version_no: int,
     query: ReadWindow,
+    runs: Runs,
     holding_id: PinnedHolding,
     user: WebUser,
     service: Library,
@@ -411,7 +412,12 @@ async def read_original(
     response.headers["Cache-Control"] = "private, no-store"
     return await _call(
         lambda: service.read_window(
-            user.subject, material_id, version_no, query, holding_id
+            user.subject,
+            material_id,
+            version_no,
+            query,
+            runs.prepared_content,
+            holding_id,
         )
     )
 
@@ -444,8 +450,16 @@ async def download(
     "/materials/{material_id}/versions/{version_no}/renditions",
     response_model=list[RenditionRead],
 )
-async def renditions(material_id: str, version_no: int, user: WebUser, runs: Runs):
-    found = await _call(lambda: runs.renditions(user.subject, material_id, version_no))
+async def renditions(
+    material_id: str,
+    version_no: int,
+    user: WebUser,
+    runs: Runs,
+    holding_id: PinnedHolding,
+):
+    found = await _call(
+        lambda: runs.renditions(user.subject, material_id, version_no, holding_id)
+    )
     return [_rendition(r) for r in found]
 
 

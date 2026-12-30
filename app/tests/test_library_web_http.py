@@ -1102,6 +1102,12 @@ async def test_reader_rechecks_trade_and_redacts_positions_from_seller(
             path + "/content?holding_id=" + old.id + "&holding_id=" + live.id
         )
     ).status_code == 422
+    assert (
+        await client.get(path + "/renditions?holding_id=" + old.id)
+    ).status_code == 404
+    assert (
+        await client.get(path + "/renditions?holding_id=" + live.id)
+    ).status_code == 200
     assert (await view(live)).status_code == 200
     assert (await client.get(f"{WEB}/my-reads")).json()["items"][0]["reading"][
         "returned"
@@ -1135,3 +1141,49 @@ async def test_reader_text_is_inert_and_sheet_values_keep_source_positions(api):
     assert sheet.json()["rows"][0]["values"] == ["收入", "", "987654321"]
     assert sheet.json()["rows"][1]["values"][0] is None
     assert "SECRET" not in sheet.text
+
+
+async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
+    client, state, services = api
+    material, version = await services.library.upload(
+        "alice", "notes.pdf", b"%PDF-1.4\n%fixture", process=True
+    )
+    path = f"{WEB}/materials/{material.id}/versions/1/reader"
+    runs = services.runs
+    proc = await runs.issue_processing("knowfeed", "alice", material.id, 1)
+
+    async def write(kind, data):
+        item = await runs.write_rendition("knowfeed", proc.id, kind, "demo", data)
+        return {"kind": kind, "rendition_no": item.rendition_no, "sha256": item.sha256}
+
+    async def read(pin, **options):
+        return await client.post(
+            path, json={"sha256": version.sha256, "rendition": pin, **options}
+        )
+
+    original = await write("text", b"first\n\nfood price")
+    other = await write("text", b"new contents")
+    pages = await write(
+        "pages",
+        b'[{"page":2,"text":""},{"page":6,"text":"price per box"},'
+        b'{"page":8,"text":"price per kg"}]',
+    )
+    view = await read(original, term="price")
+    assert view.status_code == 200
+    assert view.json()["rows"] == [{"number": 3, "values": ["food price"]}]
+    assert view.json()["rendition"] == original
+    assert (await read({**original, "sha256": other["sha256"]})).status_code == 409
+    assert (await read({**pages, "rendition_no": 4})).status_code == 404
+    subset = (await read(pages, term="price", limit=1, offset=1)).json()
+    assert subset["scanned"] == 3 and subset["total"] == 2 and subset["kind"] == "pages"
+    assert subset["rows"] == [{"number": 8, "values": ["price per kg"]}]
+    assert (await read(pages, sheet=1)).status_code == 422
+    events = (await client.get(f"{WEB}/my-reads")).json()["items"]
+    visible = [e for e in events if e["operation"] == "rendition"]
+    assert len(visible) == 2
+    assert {e["reading"]["rendition"]["sha256"] for e in visible} == {
+        original["sha256"],
+        pages["sha256"],
+    }
+    state["user"] = "bob"
+    assert (await read(pages)).status_code == 404

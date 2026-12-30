@@ -1,4 +1,4 @@
-"""Read pinned originals without evaluating markup or formulas."""
+"""Read pinned versions without evaluating markup or formulas."""
 
 import io
 import re
@@ -10,11 +10,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.domain.table_format import Row, sheets_of
 from app.domain.user_data import UserDataError, refused
 from app.domain.user_library import ContentVersion
+from app.domain.user_readings import Page, TextReading, pages_digest, text_digest
+
+
+class ReadingPin(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["pages", "text"]
+    rendition_no: int = Field(ge=1, le=2147483647)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
 
 
 class ReadWindow(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    rendition: ReadingPin | None = None
     sheet: int = Field(0, ge=0, lt=50)
     term: str = Field("", max_length=128)
     field: int | None = Field(None, ge=0, lt=200)
@@ -24,19 +33,20 @@ class ReadWindow(BaseModel):
     limit: int = Field(20, ge=1, le=50)
 
 
-class OriginalRow(BaseModel):
+class ReadingRow(BaseModel):
     number: int
     values: list[str | None]
 
 
-class OriginalPage(BaseModel):
+class ReadingPage(BaseModel):
     version_no: int
     sha256: str
-    kind: Literal["lines", "table"]
+    rendition: ReadingPin | None
+    kind: Literal["lines", "table", "pages"]
     sheets: list[str]
     sheet: int
     columns: list[str]
-    rows: list[OriginalRow]
+    rows: list[ReadingRow]
     scanned: int
     total: int
 
@@ -44,6 +54,7 @@ class OriginalPage(BaseModel):
         # Only positions and coverage. No keywords, raw values or private column labels.
         return {
             "kind": self.kind,
+            "rendition": self.rendition.model_dump() if self.rendition else None,
             "sheet": self.sheet,
             "scanned": self.scanned,
             "filtered": bool(query.term),
@@ -77,21 +88,45 @@ def _too_large() -> UserDataError:
     )
 
 
-def original_page(
-    version: ContentVersion, content: bytes, q: ReadWindow
-) -> OriginalPage:
-    if len(content) > 8 * 1024 * 1024:
+def reading_page(
+    version: ContentVersion, content: bytes | TextReading | list[Page], q: ReadWindow
+) -> ReadingPage:
+    table = False
+    paged = False
+    if isinstance(content, bytes):
+        if q.rendition is not None:
+            raise refused("reading_unavailable", "expected a rendition")
+        media = version.media_type.split(";", 1)[0]
+        table = media in (
+            "text/csv",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        if not table and not media.startswith("text/"):
+            raise refused("reading_unavailable", "source needs a different reading")
+    else:
+        pin = q.rendition
+        paged = isinstance(content, list)
+        digest = (
+            pages_digest(content) if isinstance(content, list) else text_digest(content)
+        )
+        if pin is None or paged != (pin.kind == "pages") or digest != pin.sha256:
+            raise UserDataError(
+                503, "storage_mismatch", "stored rendition does not match"
+            )
+        if isinstance(content, TextReading):
+            content = content.body.encode("utf-8")
+        media = "text/plain"
+    if isinstance(content, bytes) and len(content) > 8 * 1024 * 1024:
         raise _too_large()
-    media = version.media_type.split(";", 1)[0]
-    table = media in (
-        "text/csv",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
     names = [""]
     columns: list[str] = []
     rows: list[Row] = []
     width = 0
-    if table:
+    if not isinstance(content, bytes):
+        if q.sheet:
+            raise refused("unknown_sheet", "text is not a workbook")
+        rows = [(p.number, [p.text]) for p in content]
+    elif table:
         for sheets, _, source in sheets_of(media, content, index=q.sheet):
             names = sheets
             cells = characters = 0
@@ -150,14 +185,15 @@ def original_page(
     elif q.descending:
         rows.reverse()
     result = [
-        OriginalRow(number=n, values=v) for n, v in rows[q.offset : q.offset + q.limit]
+        ReadingRow(number=n, values=v) for n, v in rows[q.offset : q.offset + q.limit]
     ]
     if sum(len(v or "") for r in result for v in r.values) > 512000:
         raise _too_large()
-    return OriginalPage(
+    return ReadingPage(
         version_no=version.version_no,
         sha256=version.sha256,
-        kind="table" if table else "lines",
+        kind="pages" if paged else "table" if table else "lines",
+        rendition=q.rendition,
         sheets=names,
         sheet=q.sheet,
         columns=columns,

@@ -30,6 +30,7 @@ from app.application.ports.user_library import UserLibraryRepository
 from app.application.ports.user_runs import UserRunRepository
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.chart_of_accounts import CHART_VERSION, METRICS
+from app.domain.library_reader import ReadingPin
 from app.domain.method_reads import (
     MethodParentRequest,
     MethodRead,
@@ -1315,17 +1316,34 @@ class UserRunService:
             results = [r for _, r in present] + [r for r in results if r.value is None]
         return results[: query.limit]
 
+    async def prepared_content(
+        self, version_id: str, pin: ReadingPin
+    ) -> TextReading | list[Page]:
+        """供个人库在已核对的内容版本下取指定读法，不自动切换。"""
+        stored = await self.runs.rendition(version_id, pin.kind, pin.rendition_no)
+        if not stored or stored.status != "ready":
+            raise not_found("rendition")
+        if stored.sha256 != pin.sha256:
+            raise conflict("sha256_mismatch", "wrong rendition version")
+        if pin.kind == "pages":
+            return await self.runs.reading_pages(stored.id)
+        text = await self.runs.reading_text(stored.id)
+        if text is None:
+            raise not_found("rendition")
+        return text
+
     async def renditions(
-        self, subject: str, material_id: str, version_no: int
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int,
+        holding_id: str | None = None,
     ) -> list[Rendition]:
-        """一版的读法齐不齐（web端详情第二层）；有使用权、那一版在使用权里的才看得到。"""
-        holdings = await self.library.holdings_of(subject, material_id)
-        if not any(h.covers(version_no) for h in holdings):
+        """按原取得依据核对该版的读法，不借另一笔成交查回。"""
+        entry = await self.library.listed(subject, material_id, version_no, holding_id)
+        if not entry:
             raise not_found()
-        version = await self.library.version(material_id, version_no)
-        if version is None:
-            raise not_found("version")
-        return await self.runs.renditions(version.id)
+        return await self.runs.renditions(entry.version.id)
 
     # —— 产出区 ——
 

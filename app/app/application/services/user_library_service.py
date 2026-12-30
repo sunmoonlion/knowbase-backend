@@ -15,7 +15,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
@@ -28,7 +28,7 @@ from app.domain.display import (
     DisplayReceipt,
     DisplayRequest,
 )
-from app.domain.library_reader import OriginalPage, ReadWindow, original_page
+from app.domain.library_reader import ReadingPage, ReadingPin, ReadWindow, reading_page
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.recognition import Recognition, recognize
 from app.domain.table_format import TableFormat, table_formats
@@ -70,6 +70,7 @@ from app.domain.user_library import (
     subscription_use,
     version_object_key,
 )
+from app.domain.user_readings import Page, TextReading
 from app.domain.vocabulary import (
     VOCAB_VERSION,
     VocabularyError,
@@ -353,7 +354,7 @@ class UserLibraryService:
         entry, content = await self._original(
             subject, material_id, version_no, holding_id=holding_id
         )
-        await self._record_original(subject, actor, entry, "owner-download")
+        await self._record_personal_read(subject, actor, entry, "owner-download")
         return entry.version, content
 
     async def read_window(
@@ -362,17 +363,25 @@ class UserLibraryService:
         material_id: str,
         version_no: int,
         query: ReadWindow,
+        prepared: Callable[[str, ReadingPin], Awaitable[TextReading | list[Page]]],
         holding_id: str | None = None,
-    ) -> OriginalPage:
-        entry, content = await self._original(
-            subject, material_id, version_no, query.sha256, holding_id
+    ) -> ReadingPage:
+        entry = await self.get(
+            subject, material_id, version_no=version_no, holding_id=holding_id
         )
-        result = await asyncio.to_thread(original_page, entry.version, content, query)
-        await self._record_original(
+        if query.sha256 != entry.version.sha256:
+            raise conflict("sha256_mismatch", "wrong original version")
+        content = (
+            await prepared(entry.version.id, query.rendition)
+            if query.rendition
+            else await self._verified_blob(entry.version)
+        )
+        result = await asyncio.to_thread(reading_page, entry.version, content, query)
+        await self._record_personal_read(
             subject,
             "knowbase",
             entry,
-            "content",
+            "rendition" if query.rendition else "content",
             reading=result.evidence(query),
         )
         return result
@@ -382,7 +391,6 @@ class UserLibraryService:
         subject: str,
         material_id: str,
         version_no: int | None,
-        expected: str | None = None,
         holding_id: str | None = None,
     ) -> tuple[ShelfEntry, bytes]:
         entry = await self.repo.listed(subject, material_id, version_no, holding_id)
@@ -392,17 +400,17 @@ class UserLibraryService:
                 await self._held_version(subject, material_id, version_no)
                 raise not_found("version")
             raise not_found()
-        version = entry.version
-        if expected is not None and expected != version.sha256:
-            raise conflict("sha256_mismatch", "wrong original version")
+        return entry, await self._verified_blob(entry.version)
+
+    async def _verified_blob(self, version: ContentVersion) -> bytes:
         content = await self.objects.get(version.object_key)
         if hashlib.sha256(content).hexdigest() != version.sha256:
             raise UserDataError(
                 503, "storage_mismatch", "stored content does not match"
             )
-        return entry, content
+        return content
 
-    async def _record_original(
+    async def _record_personal_read(
         self,
         subject: str,
         actor: str | None,
@@ -463,7 +471,7 @@ class UserLibraryService:
             if header_sheet is None or exc.code != "format_unreadable":
                 raise
             tables = ()
-        await self._record_original(
+        await self._record_personal_read(
             subject, actor, entry, "format", display_id=display.id
         )
         return entry.version, tables
