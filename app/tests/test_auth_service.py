@@ -603,6 +603,11 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
             "/en/library?favoriteOperation=4bdb21a3-b4df-448e-a782-926310765030",
             "/en/library?favoriteOperation=4bdb21a3-b4df-448e-a782-926310765030",
         ),
+        ("/en/library?readingOperation=x", "/en/library"),
+        (
+            "/en/library?readingOperation=4bdb21a3-b4df-448e-a782-926310765030",
+            "/en/library?readingOperation=4bdb21a3-b4df-448e-a782-926310765030",
+        ),
         ("/en/library?folderOperation=x", "/en/library"),
         ("/en/library?folder=private", "/en/library"),
         ("/en/resume?ref=bad", "/en/resume"),

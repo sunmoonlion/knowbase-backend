@@ -1,0 +1,152 @@
+"""Share the original position checks with bookmarks. Never resolve a nearby version."""
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.errors.exceptions import (
+    ConcurrencyConflictError,
+    NotFoundError,
+    ValidationError,
+)
+from app.domain.library_reader import ReadingPin
+from app.domain.reading_reference import (
+    Coordinates,
+    ReadingOffer,
+    ReadingReference,
+    ReferenceReceipt,
+)
+from app.infrastructure.models.reading_reference import ReadingOfferRecord as Record
+from app.infrastructure.models.user_data import (
+    UserDataRead,
+    UserDataRendition,
+    UserDataVersion,
+)
+from app.infrastructure.repositories.library_search import lock_materials
+
+
+async def position(
+    db: AsyncSession, subject: str, req: Coordinates
+) -> tuple[UserDataRead, ReadingPin | None]:
+    event = await db.get(UserDataRead, req.read_id)
+    if (
+        not event
+        or event.reader != subject
+        or not event.reading
+        or not event.version_no
+    ):
+        raise NotFoundError()
+    scope = event.reading
+    held = await lock_materials(db, subject, [(event.item_id, event.version_no)])
+    if not any(
+        str(h.id) == scope.get("holding") and h.sha256 == event.sha256 for h in held
+    ):
+        raise NotFoundError()
+    numbers = scope.get("returned")
+    lengths = scope.get("lengths")
+    if not isinstance(numbers, list) or req.number not in numbers:
+        raise ValidationError(code="locator_invalid")
+    if req.end is not None and (
+        not isinstance(lengths, list)
+        or len(lengths) != len(numbers)
+        or req.end > lengths[numbers.index(req.number)]
+    ):
+        raise ValidationError(code="locator_invalid")
+    pin = (
+        ReadingPin.model_validate(scope["rendition"])
+        if scope.get("rendition")
+        else None
+    )
+    return event, pin
+
+
+async def _resolve(db: AsyncSession, subject: str, record: Record) -> ReadingReference:
+    req = ReadingOffer.model_validate(record.point)
+    event, pin = await position(db, subject, req)
+    assert event.version_no and event.reading
+    if pin:
+        valid = await db.scalar(
+            select(UserDataRendition.id)
+            .join(UserDataVersion)
+            .where(
+                UserDataVersion.item_id == event.item_id,
+                UserDataVersion.version_no == event.version_no,
+                UserDataRendition.kind == pin.kind,
+                UserDataRendition.rendition_no == pin.rendition_no,
+                UserDataRendition.sha256 == pin.sha256,
+                UserDataRendition.status == "ready",
+            )
+            .with_for_update(read=True)
+        )
+        if not valid:
+            raise NotFoundError()
+    if record.withdrawn_at or record.expires_at <= datetime.now(UTC):
+        raise NotFoundError()
+    kind = event.reading.get("kind")
+    sheet = event.reading.get("sheet")
+    if kind not in ("lines", "pages", "table") or not isinstance(sheet, int):
+        raise NotFoundError()
+    return ReadingReference(
+        reference=record.reference,
+        purpose=req.purpose,
+        material_id=event.item_id,
+        version_no=event.version_no,
+        sha256=event.sha256,
+        rendition=pin,
+        kind=kind,
+        sheet=sheet,
+        number=req.number,
+        start=req.start,
+        end=req.end,
+        expires_at=record.expires_at,
+    )
+
+
+async def issue(db: AsyncSession, subject: str, req: ReadingOffer) -> ReferenceReceipt:
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:id,0))"),
+        {"id": "kb-reading:" + subject + ":" + str(req.operation)},
+    )
+    point = req.model_dump(mode="json")
+    row = await db.get(Record, (subject, req.operation))
+    if row:
+        if row.point != point:
+            raise ConcurrencyConflictError(code="reading_operation_changed")
+        return ReferenceReceipt.model_validate(row)
+    row = Record(
+        subject=subject,
+        operation=req.operation,
+        reference=uuid4(),
+        point=point,
+        expires_at=datetime.now(UTC) + timedelta(minutes=15),
+    )
+    await _resolve(db, subject, row)
+    receipt = ReferenceReceipt.model_validate(row)
+    db.add(row)
+    await db.commit()
+    return receipt
+
+
+async def receipt(
+    db: AsyncSession, subject: str, operation: UUID, *, withdraw: bool = False
+) -> ReferenceReceipt:
+    row = await db.get(Record, (subject, operation), with_for_update=withdraw)
+    if not row:
+        raise NotFoundError()
+    if withdraw and not row.withdrawn_at:
+        row.withdrawn_at = datetime.now(UTC)
+        await db.commit()
+    return ReferenceReceipt.model_validate(row)
+
+
+async def resolve(db: AsyncSession, subject: str, reference: UUID) -> ReadingReference:
+    record = await db.scalar(
+        select(Record)
+        .filter_by(subject=subject, reference=reference)
+        .with_for_update(read=True)
+    )
+    if record is None:
+        raise NotFoundError()
+    return await _resolve(db, subject, record)

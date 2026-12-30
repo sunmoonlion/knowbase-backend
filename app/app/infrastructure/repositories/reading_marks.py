@@ -11,11 +11,9 @@ from app.application.errors.exceptions import (
     NotFoundError,
     ValidationError,
 )
-from app.domain.library_reader import ReadingPin
 from app.domain.reading_marks import Anchor, Decision, Edit, Locate, Mark, MarkReceipt
 from app.infrastructure.models.reading_mark import ReadingMarkRecord as Record
-from app.infrastructure.models.user_data import UserDataRead
-from app.infrastructure.repositories.library_search import lock_materials
+from app.infrastructure.repositories.reading_references import position
 
 
 async def list_for(
@@ -46,35 +44,9 @@ async def receipt(db: AsyncSession, subject: str, operation: UUID) -> MarkReceip
 async def _locate(
     db: AsyncSession, subject: str, req: Locate
 ) -> tuple[UUID, int, UUID, Anchor]:
-    event = await db.get(UserDataRead, req.read_id)
-    if (
-        not event
-        or event.reader != subject
-        or not event.reading
-        or not event.version_no
-    ):
-        raise NotFoundError()
+    event, pin = await position(db, subject, req)
+    assert event.reading and event.version_no
     scope = event.reading
-    held = await lock_materials(db, subject, [(event.item_id, event.version_no)])
-    if not any(
-        str(h.id) == scope.get("holding") and h.sha256 == event.sha256 for h in held
-    ):
-        raise NotFoundError()
-    numbers = scope.get("returned")
-    lengths = scope.get("lengths")
-    if not isinstance(numbers, list) or req.number not in numbers:
-        raise ValidationError(code="locator_invalid")
-    if req.end is not None and (
-        not isinstance(lengths, list)
-        or len(lengths) != len(numbers)
-        or req.end > lengths[numbers.index(req.number)]
-    ):
-        raise ValidationError(code="locator_invalid")
-    pin = (
-        ReadingPin.model_validate(scope["rendition"])
-        if scope.get("rendition")
-        else None
-    )
     point = Anchor(
         kind=req.action,
         sha256=event.sha256,

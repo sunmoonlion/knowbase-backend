@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.library_reader import ReadingPin
+from app.domain.reading_reference import Coordinates
 
 Note = Annotated[str, Field(max_length=2000, pattern=r"^[^\x00]*$")]
 
@@ -16,18 +17,14 @@ class Change(BaseModel):
     expected: int = Field(ge=0, strict=True)
 
 
-class Locate(Change):
+class Locate(Change, Coordinates):
     action: Literal["position", "bookmark", "highlight"]
-    read_id: UUID
-    number: int = Field(ge=1, strict=True)
-    start: int | None = Field(None, ge=0, strict=True)
-    end: int | None = Field(None, gt=0, strict=True)
     note: Note = ""
 
     @model_validator(mode="after")
-    def check_selection(self):
+    def check_selection(self) -> "Locate":
         if self.action == "highlight":
-            if self.start is None or self.end is None or self.end <= self.start:
+            if self.start is None:
                 raise ValueError("select a text range")
         elif self.start is not None or self.end is not None or self.note:
             raise ValueError("only highlights accept a range or note")

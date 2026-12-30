@@ -22,6 +22,7 @@ RETURN_FIELDS = {
         "folderOperation",
         "markOperation",
         "favoriteOperation",
+        "readingOperation",
         "method_kind",
         "method_holding",
     ),
@@ -96,6 +97,7 @@ def web_return(value: str, fallback: str) -> str:
                         "folderOperation",
                         "markOperation",
                         "favoriteOperation",
+                        "readingOperation",
                     )
                 )
             )

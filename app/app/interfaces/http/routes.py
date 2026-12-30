@@ -11,6 +11,7 @@ from app.interfaces.endpoints.library_folders import router as folders_router
 from app.interfaces.endpoints.library_web_routes import router as library_web_router
 from app.interfaces.endpoints.personal_methods import router as held_methods_router
 from app.interfaces.endpoints.reading_marks import router as marks_router
+from app.interfaces.endpoints.reading_references import router as reference_router
 from app.interfaces.endpoints.user_data_admin_routes import (
     materials_router as public_materials_admin_router,
 )
@@ -71,6 +72,7 @@ router.include_router(library_web_router)
 router.include_router(folders_router)
 router.include_router(favorites_router)
 router.include_router(marks_router)
+router.include_router(reference_router)
 router.include_router(held_methods_router)
 # 管理端：用户资料的用量、词表、禁用资料的处理（0044 第四节）
 router.include_router(user_data_admin_router)
