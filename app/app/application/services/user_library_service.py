@@ -28,6 +28,7 @@ from app.domain.display import (
     DisplayReceipt,
     DisplayRequest,
 )
+from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.recognition import Recognition, recognize
 from app.domain.table_format import TableFormat, table_formats
 from app.domain.user_data import (
@@ -291,6 +292,17 @@ class UserLibraryService:
 
     # —— 看、下载、删 ——
 
+    async def search(
+        self, subject: str, query: ShelfQuery
+    ) -> tuple[ShelfWindow, list[ListedEntry]]:
+        window, entries = await self.repo.search(subject, query)
+        if any(
+            e.holding.subject != subject or not e.holding.covers(e.version.version_no)
+            for e in entries
+        ):
+            raise not_found()
+        return window, entries
+
     async def shelf(
         self, subject: str, category: str | None = None
     ) -> list[ShelfEntry]:
@@ -308,20 +320,11 @@ class UserLibraryService:
         *,
         version_no: int | None = None,
         holding_id: str | None = None,
-    ) -> ShelfEntry:
-        """他有使用权的一份：资料、他的使用权、他能看到的那一版。"""
-        material, holding = await self._held_version(
-            subject, material_id, version_no, holding_id=holding_id
-        )
-        number = (
-            version_no
-            if version_no is not None
-            else holding.version_no or material.current_version
-        )
-        version = await self.repo.version(material.id, number)
-        if version is None:
+    ) -> ListedEntry:
+        result = await self.repo.listed(subject, material_id, version_no, holding_id)
+        if result is None:
             raise not_found()
-        return ShelfEntry(material, holding, version)
+        return result
 
     async def versions(self, subject: str, material_id: str) -> list[ContentVersion]:
         """所有者看全部版本；买家只看到交易那一版。"""
@@ -487,29 +490,6 @@ class UserLibraryService:
             return await self.repo.display_column(subject, use)
         shown = await self.repo.material_ids_with_use(subject, use)
         return [e for e in await self.repo.shelf(subject) if e.material.id in shown]
-
-    async def visible_version_counts(
-        self, subject: str, entries: Sequence[ShelfEntry]
-    ) -> dict[str, int]:
-        ids = {e.material.id for e in entries}
-        counts = await self.repo.visible_version_counts(subject, sorted(ids))
-        if counts.keys() != ids:
-            raise not_found()
-        return counts
-
-    async def shown(
-        self, subject: str, entries: list[ShelfEntry]
-    ) -> dict[tuple[str, int], list[str]]:
-        """总栏的应用标签只对应这行实际展示的版本。"""
-        uses = await self.repo.live_uses(subject)
-        return {
-            (e.material.id, e.version.version_no): [
-                u.use
-                for u in uses.get(e.material.id, [])
-                if not u.use.startswith("app:") or u.version_no == e.version.version_no
-            ]
-            for e in entries
-        }
 
     # —— knowmart 成批核条目里的资料（后台定时下架用） ——
 
@@ -1485,16 +1465,12 @@ class UserLibraryService:
         subject: str,
         material_id: str,
         version_no: int | None,
-        *,
-        holding_id: str | None = None,
     ) -> tuple[Material, Holding]:
         """优先所有权。指定版必须有覆盖该版的权源，未指定时取本人持有的最新版。"""
         material = await self.repo.get_material(material_id)
         if material is None or material.disabled_at is not None:
             raise not_found()
         holdings = await self.repo.holdings_of(subject, material.id)
-        if holding_id is not None:
-            holdings = [h for h in holdings if h.id == holding_id]
         owner = next((h for h in holdings if h.version_no is None), None)
         if owner is not None:
             return material, owner

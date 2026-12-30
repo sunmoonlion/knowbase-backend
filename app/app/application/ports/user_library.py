@@ -14,6 +14,7 @@ from app.domain.display import (
     DisplayReceipt,
     DisplayRequest,
 )
+from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.user_library import (
     Account,
     ContentVersion,
@@ -111,9 +112,17 @@ class UserLibraryRepository(Protocol):
 
     async def holdings_of(self, subject: str, material_id: str) -> list[Holding]: ...
 
-    async def visible_version_counts(
-        self, subject: str, material_ids: Sequence[str]
-    ) -> dict[str, int]: ...
+    async def listed(
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int | None,
+        holding_id: str | None,
+    ) -> ListedEntry | None: ...
+
+    async def search(
+        self, subject: str, query: ShelfQuery
+    ) -> tuple[ShelfWindow, list[ListedEntry]]: ...
 
     async def shelf(self, subject: str) -> list[ShelfEntry]: ...
 
@@ -184,10 +193,6 @@ class UserLibraryRepository(Protocol):
     async def display_column(self, subject: str, use: str) -> list[ShelfEntry]: ...
 
     async def material_ids_with_use(self, subject: str, use: str) -> set[str]: ...
-
-    async def live_uses(self, subject: str) -> dict[str, list[Use]]:
-        """这个用户每份资料有效的用途（按资料记的那几种）。"""
-        ...
 
     async def usage_by_subject(
         self, limit: int, offset: int = 0

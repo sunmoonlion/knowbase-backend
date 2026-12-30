@@ -1,7 +1,5 @@
 """Original evidence only. Holding confers no execution rights."""
 
-import hashlib
-import json
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -22,6 +20,7 @@ from app.domain.personal_methods import (
 )
 from app.infrastructure.models.personal_methods import MethodOrigin as Origin
 from app.infrastructure.models.personal_methods import PersonalMethod as Held
+from app.infrastructure.repositories.library_search import page_window
 
 
 def _receipt(origin: Origin, held: Held) -> HoldingReceipt:
@@ -163,25 +162,22 @@ async def methods(
     ).subquery()
     total, stamp = (
         await db.execute(
-            select(func.count(), func.max(scope.c.updated_at)).select_from(scope)
+            select(
+                func.count(),
+                func.sum(
+                    func.hashtextextended(
+                        func.concat_ws(" ", scope.c.id, scope.c.updated_at), 0
+                    )
+                ),
+            ).select_from(scope)
         )
     ).one()
-    signature = hashlib.sha256(
-        json.dumps(
-            [subject, kind, source, q, order, limit, str(method_id), total, str(stamp)]
-        ).encode()
-    ).hexdigest()
-    offset = 0
-    if cursor:
-        number, _, tag = cursor.partition(".")
-        if (
-            tag != signature
-            or not number.isdecimal()
-            or len(number) > 10
-            or not 0 < int(number) < total
-        ):
-            raise ConcurrencyConflictError()
-        offset = int(number)
+    offset, next_cursor = page_window(
+        [subject, kind, source, q, order, str(method_id), str(stamp)],
+        total,
+        limit,
+        cursor,
+    )
     rows = (await db.execute(query.order_by(*sort).limit(limit).offset(offset))).all()
     origins: dict[UUID, set[Source]] = {h.id: set() for h, _, _ in rows}
     if rows:
@@ -201,11 +197,10 @@ async def methods(
         )
         for h, name, purpose in rows
     ]
-    end = offset + len(items)
     return MethodPage(
         items=items,
         total=total,
-        next_cursor=f"{end}.{signature}" if end < total else None,
+        next_cursor=next_cursor,
     )
 
 

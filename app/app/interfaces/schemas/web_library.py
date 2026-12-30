@@ -10,6 +10,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.library_search import ShelfWindow
 from app.interfaces.schemas.user_library import DescriptionFields, ShelfEntryRead
 
 
@@ -32,6 +33,10 @@ class WebEntryRead(ShelfEntryRead):
     visible_version_count: int = Field(ge=1)
     # 这份资料展示到哪里：有效的用途（app:knowbench、app:knowlab、market、expert:…）
     shown: list[str]
+
+
+class WebShelfPage(ShelfWindow):
+    items: list[WebEntryRead]
 
 
 class UsageRead(BaseModel):

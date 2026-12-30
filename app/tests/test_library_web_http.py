@@ -187,7 +187,7 @@ async def test_upload_navigation_cannot_grant_display(api):
         f"{WEB}/materials", params={"name": "old.csv", **origin}, content=CSV
     )
     assert rejected.status_code == 422
-    assert (await client.get(f"{WEB}/materials")).json() == []
+    assert (await client.get(f"{WEB}/materials")).json()["items"] == []
     entry = await _upload(client, "缺的那份.csv")
     path = f"{WEB}/materials/{entry['material']['material_id']}"
     for source in ("knowbench", "knowfeed", "evil"):
@@ -218,7 +218,7 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     assert shown.status_code == 201
     listed = (
         await client.get(f"{WEB}/materials", params={"category": "uploaded"})
-    ).json()
+    ).json()["items"]
     assert [(e["material"]["material_id"], e["shown"]) for e in listed] == [
         (material_id, ["market"])
     ]
@@ -260,7 +260,7 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     assert (await client.delete(f"{WEB}/materials/{material_id}")).status_code == 404
     state["user"] = "alice"
     assert (await client.delete(f"{WEB}/materials/{material_id}")).status_code == 204
-    assert (await client.get(f"{WEB}/materials")).json() == []
+    assert (await client.get(f"{WEB}/materials")).json()["items"] == []
 
 
 async def test_platform_withdrawals_and_subscription_read_scope(api):
@@ -381,7 +381,7 @@ async def test_output_converts_to_data_and_account_settings(api):
     )
     outputs = (
         await client.get(f"{WEB}/materials", params={"category": "output"})
-    ).json()
+    ).json()["items"]
     assert [e["material"]["material_id"] for e in outputs] == [output.id]
     converted = await client.post(
         f"{WEB}/materials/{output.id}/convert", json={"name": "结论（数据）.md"}
@@ -890,7 +890,7 @@ async def test_buyer_counts_visible_versions_not_holds_or_seller_editions(api):
         assert detail["material"]["license"] == detail["holding"]["license"] == "self"
         assert detail["material"]["provenance"] is None
         assert detail["visible_version_count"] == 1
-        visible = (await client.get(f"{WEB}/materials")).json()
+        visible = (await client.get(f"{WEB}/materials")).json()["items"]
         assert visible and all(
             row["material"]["current_version"] == 2
             and row["visible_version_count"] == 1
@@ -909,3 +909,90 @@ async def test_buyer_counts_visible_versions_not_holds_or_seller_editions(api):
         original = (await client.get(path + "?version_no=1")).json()
         assert original["material"]["current_version"] == 3
         assert original["visible_version_count"] == 3
+
+
+async def test_web_shelf_pages_distinct_assets_and_invalidates_changed_access(api):
+    client, state, services = api
+    lib = services.library
+    url = f"{WEB}/materials"
+    for name, claims in [("A_%.csv", ["p1", "p2"]), ("BB.csv", ["p3"])]:
+        m, _ = await lib.upload("alice", name, CSV, license_="sale", attest=True)
+        for claim in claims:
+            await lib.purchase("alice", m.id, "bob", claim)
+        if len(claims) > 1:
+            first_id = m.id
+    await lib.upload("alice", "private.csv", CSV)
+    state["user"] = "bob"
+    async with client:
+        params = {"limit": 1, "order": "name", "category": "purchased"}
+        page = (await client.get(url, params=params)).json()
+        assert isinstance(page, dict), [r["material"]["name"] for r in page]
+        assert page["overall"] == page["total"] == page["counts"]["purchased"] == 2
+        assert [r["material"]["name"] for r in page["items"]] == ["A_%.csv"]
+        assert page["next_cursor"]
+        after = {**params, "cursor": page["next_cursor"]}
+        end = (await client.get(url, params=after)).json()
+        assert end["next_cursor"] is None
+        assert [r["material"]["name"] for r in end["items"]] == ["BB.csv"]
+        assert (await client.get(url, params={"q": "_%"})).json()["total"] == 1
+        assert (await client.get(url, params={**after, "q": "csv"})).status_code == 409
+        state["user"] = "alice"
+        assert (await client.get(url, params=after)).status_code == 409
+        state["user"] = "bob"
+        await lib.revoke_purchase("alice", first_id, "bob", "p1")
+        assert (await client.get(url, params=after)).status_code == 409
+        assert (await client.get(url)).json()["total"] == 2
+
+
+async def test_web_shelf_search_beyond_page_and_filter_together(api):
+    client, _, _ = api
+    url = f"{WEB}/materials"
+    async with client:
+        await _upload(client, "a.csv")
+        await _upload(
+            client,
+            "z.csv",
+            subject="300750.SZ",
+            doc_type="annual_report",
+            period_start="2024-01-01",
+            period_end="2024-12-31",
+            disclosed_on="2025-03-10",
+        )
+        page = (await client.get(url, params={"order": "name", "limit": 1})).json()
+        assert isinstance(page, dict), [r["material"]["name"] for r in page]
+        assert page["years"] == [2024]
+        assert page["items"][0]["material"]["name"] == "a.csv"
+        assert page["unconfirmed"] == 2
+        assert (await client.get(url, params={"same_name": "z.csv"})).json()[
+            "total"
+        ] == 1
+        filters = {
+            "subject": "750.sz",
+            "doc_class": "disclosure",
+            "doc_type": "annual_report",
+            "year": 2024,
+            "unconfirmed": True,
+            "shown_to": "none",
+            "q": "年报",
+        }
+        found = (await client.get(url, params=filters)).json()
+        assert found["total"] == 1
+        assert found["items"][0]["material"]["name"] == "z.csv"
+        for changed in (
+            {"year": 2025},
+            {"shown_to": "market"},
+            {"doc_class": "research"},
+        ):
+            assert (await client.get(url, params={**filters, **changed})).json()[
+                "total"
+            ] == 0
+        for order in ["period", "disclosed"]:
+            result = (await client.get(url, params={"order": order})).json()
+            assert result["items"][0]["material"]["name"] == "z.csv"
+        for invalid in (
+            {"limit": 0},
+            {"limit": 51},
+            {"category": "mine"},
+            {"owner": "bob"},
+        ):
+            assert (await client.get(url, params=invalid)).status_code == 422

@@ -1,0 +1,47 @@
+"""本人知识清单的检索条件和分栏统计。"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.domain.user_library import CATEGORY_OF_BASIS, ShelfEntry
+
+
+@dataclass(frozen=True)
+class ListedEntry(ShelfEntry):
+    visible_version_count: int
+    shown: tuple[str, ...]
+
+
+class ShelfQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    category: str | None = None
+    q: str = Field(default="", max_length=200)
+    subject: str = Field(default="", max_length=64)
+    doc_class: str = Field(default="", max_length=32)
+    doc_type: str = Field(default="", max_length=32)
+    year: int | None = Field(default=None, ge=1, le=9999)
+    shown_to: Literal["none", "market", "app:knowbench", "app:knowlab"] | None = None
+    unconfirmed: bool = False
+    same_name: str | None = Field(default=None, min_length=1, max_length=200)
+    order: Literal["recent", "name", "period", "disclosed"] = "recent"
+    limit: int = Field(default=30, ge=1, le=50)
+    cursor: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("category")
+    @classmethod
+    def known_category(cls, value: str | None) -> str | None:
+        if value is not None and value not in CATEGORY_OF_BASIS.values():
+            raise ValueError("unknown category")
+        return value
+
+
+class ShelfWindow(BaseModel):
+    overall: int
+    counts: dict[str, int]
+    years: list[int]
+    unconfirmed: int
+    total: int
+    next_cursor: str | None

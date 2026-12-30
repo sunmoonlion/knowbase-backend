@@ -27,6 +27,7 @@ from app.domain.display import (
     DisplayReceipt,
     DisplayRequest,
 )
+from app.domain.library_search import ListedEntry, ShelfQuery
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.recognition import Recognition
 from app.domain.security import Principal
@@ -68,6 +69,7 @@ from app.interfaces.schemas.web_library import (
     UploadQuery,
     UsageRead,
     WebEntryRead,
+    WebShelfPage,
 )
 
 router = APIRouter(prefix="/web/v1/library", tags=["Web 资料库"])
@@ -92,12 +94,14 @@ async def _web_entry(
             subject, material_id, version_no=version_no, holding_id=holding_id
         )
     )
-    counts = await _call(lambda: service.visible_version_counts(subject, [entry]))
-    shown = await service.shown(subject, [entry])
+    return _entry_read(entry, subject)
+
+
+def _entry_read(entry: ListedEntry, subject: str) -> WebEntryRead:
     return WebEntryRead(
         **_entry(entry, subject).model_dump(),
-        visible_version_count=counts[entry.material.id],
-        shown=shown[(entry.material.id, entry.version.version_no)],
+        visible_version_count=entry.visible_version_count,
+        shown=list(entry.shown),
     )
 
 
@@ -176,19 +180,12 @@ async def recognize(
 # —— 总栏、上传、详情 ——
 
 
-@router.get("/materials", response_model=list[WebEntryRead])
-async def shelf(user: WebUser, service: Library, category: str | None = None):
-    entries = await _call(lambda: service.shelf(user.subject, category))
-    counts = await _call(lambda: service.visible_version_counts(user.subject, entries))
-    shown = await service.shown(user.subject, entries)
-    return [
-        WebEntryRead(
-            **_entry(e, user.subject).model_dump(),
-            visible_version_count=counts[e.material.id],
-            shown=shown[(e.material.id, e.version.version_no)],
-        )
-        for e in entries
-    ]
+@router.get("/materials", response_model=WebShelfPage)
+async def shelf(user: WebUser, service: Library, query: Annotated[ShelfQuery, Query()]):
+    window, entries = await _call(lambda: service.search(user.subject, query))
+    return WebShelfPage(
+        **window.model_dump(), items=[_entry_read(e, user.subject) for e in entries]
+    )
 
 
 @router.post(

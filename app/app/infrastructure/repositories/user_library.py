@@ -24,6 +24,7 @@ from app.domain.display import (
     DisplayReceipt,
     DisplayRequest,
 )
+from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.user_data import conflict, not_found
 from app.domain.user_library import (
     PUBLIC_OWNER,
@@ -57,7 +58,7 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
-from app.infrastructure.repositories import display, platform_consent
+from app.infrastructure.repositories import display, library_search, platform_consent
 
 
 def _rendition(row: UserDataRendition) -> Rendition:
@@ -159,6 +160,18 @@ def _holding(row: UserDataHolding) -> Holding:
         ref=row.ref,
         ended_at=row.ended_at,
         end_reason=row.end_reason,
+    )
+
+
+def _listed(
+    item: UserDataItem,
+    claim: UserDataHolding,
+    version: UserDataVersion,
+    count: int,
+    shown: list[str] | None,
+) -> ListedEntry:
+    return ListedEntry(
+        _material(item), _holding(claim), _version(version), count, tuple(shown or ())
     )
 
 
@@ -541,72 +554,47 @@ class SqlUserLibraryRepository:
             )
             return [_holding(r) for r in rows.scalars()]
 
-    async def visible_version_counts(
-        self, subject: str, material_ids: Sequence[str]
-    ) -> dict[str, int]:
-        if not material_ids:
-            return {}
-        h, v = UserDataHolding, UserDataVersion
-        stmt = (
-            select(v.item_id, func.count(func.distinct(v.version_no)))
-            .join(
-                h,
-                (h.item_id == v.item_id)
-                & (h.version_no.is_(None) | (h.version_no == v.version_no)),
-            )
-            .join(UserDataItem, UserDataItem.id == v.item_id)
-            .where(
-                v.item_id.in_([uuid.UUID(i) for i in material_ids]),
-                h.subject == subject,
-                h.ended_at.is_(None),
-                UserDataItem.disabled_at.is_(None),
-            )
-            .group_by(v.item_id)
+    async def listed(
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int | None,
+        holding_id: str | None,
+    ) -> ListedEntry | None:
+        stmt = library_search.listed_versions(subject, version_no).where(
+            UserDataItem.id == _uuid(material_id)
         )
+        if holding_id is not None:
+            stmt = stmt.where(UserDataHolding.id == _uuid(holding_id))
         async with self._sessions()() as session:
-            return {str(key): count for key, count in await session.execute(stmt)}
-
-    async def shelf(self, subject: str) -> list[ShelfEntry]:
-        """总栏：这个用户还有效的使用权，每条带资料与他能看到的那一版（新的在前）。
-
-        所有者看当前版；买家看交易那一版。资料被禁用的不列。
-        """
-        async with self._sessions()() as session:
-            rows = await session.execute(
-                select(UserDataHolding, UserDataItem)
-                .join(UserDataItem, UserDataItem.id == UserDataHolding.item_id)
-                .where(
-                    UserDataHolding.subject == subject,
-                    UserDataHolding.ended_at.is_(None),
-                    UserDataItem.disabled_at.is_(None),
-                )
-                .order_by(UserDataHolding.created_at.desc())
-            )
-            pairs = [(_holding(h), _material(i)) for h, i in rows.all()]
-            wanted = [
-                (uuid.UUID(m.id), h.version_no or m.current_version) for h, m in pairs
-            ]
-            versions: dict[tuple[str, int], ContentVersion] = {}
-            if wanted:
-                found = await session.execute(
-                    select(UserDataVersion).where(
-                        or_(
-                            *(
-                                and_(
-                                    UserDataVersion.item_id == item,
-                                    UserDataVersion.version_no == number,
-                                )
-                                for item, number in wanted
-                            )
-                        )
+            row = (
+                (
+                    await session.execute(
+                        stmt.order_by(*library_search.preferred()).limit(1)
                     )
                 )
-                for row in found.scalars():
-                    versions[(str(row.item_id), row.version_no)] = _version(row)
+                .tuples()
+                .first()
+            )
+            return _listed(*row) if row else None
+
+    async def search(
+        self, subject: str, query: ShelfQuery
+    ) -> tuple[ShelfWindow, list[ListedEntry]]:
+        async with self._sessions()() as session:
+            window, rows = await library_search.search(session, subject, query)
+            return window, [_listed(*row) for row in rows]
+
+    async def shelf(self, subject: str) -> list[ShelfEntry]:
+        """内部按取得依据核对，逐项保留不同来源和版本。"""
+        async with self._sessions()() as session:
+            rows = await session.execute(
+                library_search.held_versions(subject).order_by(
+                    UserDataHolding.created_at.desc()
+                )
+            )
             return [
-                ShelfEntry(m, h, versions[(m.id, h.version_no or m.current_version)])
-                for h, m in pairs
-                if (m.id, h.version_no or m.current_version) in versions
+                ShelfEntry(_material(i), _holding(h), _version(v)) for i, h, v in rows
             ]
 
     async def bytes_used(self, subject: str) -> int:
@@ -1073,23 +1061,6 @@ class SqlUserLibraryRepository:
                 )
             )
             return {str(r) for r in rows.scalars()}
-
-    async def live_uses(self, subject: str) -> dict[str, list[Use]]:
-        async with self._sessions()() as session:
-            rows = await session.execute(
-                select(UserDataUse)
-                .where(
-                    UserDataUse.subject == subject,
-                    UserDataUse.withdrawn_at.is_(None),
-                    UserDataUse.item_id.is_not(None),
-                )
-                .order_by(UserDataUse.created_at, UserDataUse.use)
-            )
-            found: dict[str, list[Use]] = {}
-            for row in rows.scalars():
-                if row.use.startswith(("app:", "market", "expert:")):
-                    found.setdefault(str(row.item_id), []).append(_use(row))
-            return found
 
     # —— 管理端（0044 第四节）：用量、词表、禁用 ——
 
