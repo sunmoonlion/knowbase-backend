@@ -28,6 +28,7 @@ from app.domain.display import (
     DisplayReceipt,
     DisplayRequest,
 )
+from app.domain.library_reader import OriginalPage, ReadWindow, original_page
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.recognition import Recognition, recognize
 from app.domain.table_format import TableFormat, table_formats
@@ -346,34 +347,84 @@ class UserLibraryService:
         actor: str | None,
         material_id: str,
         version_no: int | None = None,
+        *,
+        holding_id: str | None = None,
     ) -> tuple[ContentVersion, bytes]:
-        material, holding = await self._held_version(subject, material_id, version_no)
-        number = (
-            version_no
-            if version_no is not None
-            else holding.version_no or material.current_version
+        entry, content = await self._original(
+            subject, material_id, version_no, holding_id=holding_id
         )
-        if not holding.covers(number):
-            raise not_found("version")
-        version = await self.repo.version(material.id, number)
-        if version is None:
-            raise not_found("version")
+        await self._record_original(subject, actor, entry, "owner-download")
+        return entry.version, content
+
+    async def read_window(
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int,
+        query: ReadWindow,
+        holding_id: str | None = None,
+    ) -> OriginalPage:
+        entry, content = await self._original(
+            subject, material_id, version_no, query.sha256, holding_id
+        )
+        result = await asyncio.to_thread(original_page, entry.version, content, query)
+        await self._record_original(
+            subject,
+            "knowbase",
+            entry,
+            "content",
+            reading=result.evidence(query),
+        )
+        return result
+
+    async def _original(
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int | None,
+        expected: str | None = None,
+        holding_id: str | None = None,
+    ) -> tuple[ShelfEntry, bytes]:
+        entry = await self.repo.listed(subject, material_id, version_no, holding_id)
+        if entry is None:
+            if holding_id is None and version_no is not None:
+                # Distinguish a missing version from a missing asset.
+                await self._held_version(subject, material_id, version_no)
+                raise not_found("version")
+            raise not_found()
+        version = entry.version
+        if expected is not None and expected != version.sha256:
+            raise conflict("sha256_mismatch", "wrong original version")
         content = await self.objects.get(version.object_key)
         if hashlib.sha256(content).hexdigest() != version.sha256:
             raise UserDataError(
                 503, "storage_mismatch", "stored content does not match"
             )
+        return entry, content
+
+    async def _record_original(
+        self,
+        subject: str,
+        actor: str | None,
+        entry: ShelfEntry,
+        operation: str,
+        *,
+        reading: dict[str, object] | None = None,
+        display_id: str | None = None,
+    ) -> None:
         await self.repo.record_read(
-            owner=material.owner,
-            material_id=material.id,
-            version_no=version.version_no,
-            sha256=version.sha256,
+            owner=entry.material.owner,
+            holding_id=entry.holding.id,
+            material_id=entry.material.id,
+            version_no=entry.version.version_no,
+            sha256=entry.version.sha256,
             reader=subject,
-            operation="owner-download",
+            operation=operation,
+            reading=reading,
+            display_id=display_id,
             acting_app=actor,
             at=self.now(),
         )
-        return version, content
 
     async def remove(self, subject: str, material_id: str) -> None:
         """所有者在栏里删：逻辑删，内容不删；买家的使用权、钉住的测试与专家版本照旧可读。"""
@@ -403,37 +454,19 @@ class UserLibraryService:
         )
         if display is None:
             raise not_found()
-        material, _ = await self._held_version(subject, material_id, version_no)
-        if not material.readable:
-            raise not_found()
-        version = await self.repo.version(material_id, version_no)
-        if version is None:
-            raise not_found("version")
-        content = await self.objects.get(version.object_key)
-        if hashlib.sha256(content).hexdigest() != version.sha256:
-            raise UserDataError(
-                503, "storage_mismatch", "stored content does not match"
-            )
+        entry, content = await self._original(subject, material_id, version_no)
         try:
             tables = await asyncio.to_thread(
-                table_formats, version.media_type, content, header_sheet
+                table_formats, entry.version.media_type, content, header_sheet
             )
         except UserDataError as exc:
             if header_sheet is None or exc.code != "format_unreadable":
                 raise
             tables = ()
-        await self.repo.record_read(
-            owner=material.owner,
-            material_id=material.id,
-            version_no=version.version_no,
-            sha256=version.sha256,
-            reader=subject,
-            operation="format",
-            display_id=display.id,
-            acting_app=actor,
-            at=self.now(),
+        await self._record_original(
+            subject, actor, entry, "format", display_id=display.id
         )
-        return version, tables
+        return entry.version, tables
 
     # —— 展示与绑定（同意依据，块 1b） ——
 

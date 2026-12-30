@@ -154,8 +154,9 @@ class UserLibraryRepository(Protocol):
         operation: str,
         acting_app: str | None,
         at: datetime,
-        grant_id: str | None = None,
+        holding_id: str,
         display_id: str | None = None,
+        reading: dict[str, object] | None = None,
     ) -> None: ...
 
     async def remove(self, material_id: str, subject: str, at: datetime) -> None: ...

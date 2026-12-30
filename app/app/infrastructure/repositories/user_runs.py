@@ -1125,7 +1125,10 @@ class SqlUserRunRepository:
             and_(
                 event.grant_id.is_(None),
                 event.reader == subject,
-                event.operation.in_(("owner-download", "format")),
+                or_(
+                    event.operation.in_(("owner-download", "format")),
+                    event.reading.is_not(None),
+                ),
             ),
         )
         filters = [event.owner_subject == subject if as_owner else mine]
@@ -1180,6 +1183,7 @@ class SqlUserRunRepository:
                         ),
                         "version_no": row.version_no,
                         "operation": row.operation,
+                        "reading": row.reading if own else None,
                         "app": row.app,
                         "sha256": row.sha256,
                         "reader_role": row.reader_role,

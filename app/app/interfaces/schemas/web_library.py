@@ -86,6 +86,7 @@ class ImpactRead(BaseModel):
 
 
 class ReadReceipt(BaseModel):
+    reading: dict[str, object] | None = None
     receipt_id: str
     at: datetime
     material_id: str

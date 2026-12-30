@@ -720,29 +720,32 @@ class SqlUserLibraryRepository:
         operation: str,
         acting_app: str | None,
         at: datetime,
-        grant_id: str | None = None,
+        holding_id: str,
         display_id: str | None = None,
+        reading: dict[str, object] | None = None,
     ) -> None:
         """读数留痕：只记编号不记内容；app 记代办这次读的应用。"""
         async with self._sessions()() as session:
+            key = uuid.UUID(material_id)
+            # Fetching and parsing may outlive permission. Serialize final release
+            # with changes to the item and the exact version's holdings.
+            held = await library_search.lock_materials(
+                session, reader, [(key, version_no)]
+            )
+            if not any(
+                str(row.id) == holding_id and row.sha256 == sha256 for row in held
+            ):
+                raise not_found()
             if display_id:
-                key = uuid.UUID(material_id)
-                material = await session.get(UserDataItem, key, with_for_update=True)
                 shown = await session.get(
                     UserDataUse, uuid.UUID(display_id), with_for_update=True
                 )
                 if (
-                    not material
-                    or material.disabled_at
-                    or material.purged_at
-                    or not shown
+                    not shown
                     or shown.withdrawn_at
                     or shown.subject != reader
                     or shown.item_id != key
                     or (shown.use != "market" and shown.version_no != version_no)
-                    or not await session.scalar(
-                        covering_holding(reader, key, version_no).limit(1)
-                    )
                 ):
                     raise not_found()
             session.add(
@@ -755,7 +758,7 @@ class SqlUserLibraryRepository:
                     sha256=sha256,
                     reader=reader,
                     operation=operation,
-                    grant_id=uuid.UUID(grant_id) if grant_id else None,
+                    reading=reading,
                 )
             )
             await session.commit()

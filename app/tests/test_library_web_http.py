@@ -996,3 +996,142 @@ async def test_web_shelf_search_beyond_page_and_filter_together(api):
             {"owner": "bob"},
         ):
             assert (await client.get(url, params=invalid)).status_code == 422
+
+
+@pytest.mark.parametrize("preview", [False, True])
+async def test_revoke_between_blob_fetch_and_delivery(api, monkeypatch, preview):
+    client, _, services = api
+    entry = await _upload(client)
+    key = entry["material"]["material_id"]
+    path = f"{WEB}/materials/{key}/versions/1"
+    get = services.library.objects.get
+
+    async def read_then_remove(name):
+        blob = await get(name)
+        await services.library.remove("alice", key)
+        return blob
+
+    monkeypatch.setattr(services.library.objects, "get", read_then_remove)
+    res = (
+        await client.post(path + "/reader", json={"sha256": entry["version"]["sha256"]})
+        if preview
+        else await client.get(path + "/content")
+    )
+    assert res.status_code == 404
+    assert b"revenue" not in res.content
+    assert (await client.get(f"{WEB}/my-reads")).json()["items"] == []
+
+
+async def test_read_exact_original_search_and_stable_order(api):
+    client, state, _ = api
+    entry = await _upload(client)
+    base = f"{WEB}/materials/{entry['material']['material_id']}/versions"
+    second = await client.post(base, content=CSV + b"2024,2\n2024,\n2020,10\n2000,0\n")
+    sha = second.json()["version"]["sha256"]
+
+    async def read(**opts):
+        return await client.post(base + "/2/reader", json={"sha256": sha, **opts})
+
+    res = await read(sort=1, limit=2)
+    assert res.status_code == 200
+    assert res.headers["cache-control"] == "private, no-store"
+    view = res.json()
+    assert view["version_no"] == 2 and view["sha256"] == sha
+    assert view["columns"] == ["year", "revenue"]
+    assert view["total"] == 5 and view["scanned"] == 5
+    assert [r["number"] for r in view["rows"]] == [6, 3]
+    rest = (await read(sort=1, offset=2)).json()
+    assert [r["number"] for r in rest["rows"]] == [2, 5, 4]
+    assert rest["rows"][-1]["values"] == ["2024", ""]
+    assert [r["number"] for r in (await read(term="2024", field=0)).json()["rows"]] == [
+        3,
+        4,
+    ]
+    assert (await read(term="2024", field=1)).json()["total"] == 0
+    assert (await read(sort=2)).status_code == 422
+    assert (
+        await client.post(base + "/1/reader", json={"sha256": sha})
+    ).status_code == 409
+    v1 = await client.post(
+        base + "/1/reader", json={"sha256": entry["version"]["sha256"]}
+    )
+    assert v1.json()["total"] == 1
+    events = (await client.get(f"{WEB}/my-reads?version_no=2")).json()["items"]
+    assert len(events) == 4
+    assert sorted(e["reading"]["returned"] for e in events) == [
+        [],
+        [2, 5, 4],
+        [3, 4],
+        [6, 3],
+    ]
+    assert all("term" not in e["reading"] for e in events)
+    state["user"] = "bob"
+    assert (await read(offset=2)).status_code == 404
+
+
+async def test_reader_rechecks_trade_and_redacts_positions_from_seller(
+    api, monkeypatch
+):
+    client, state, services = api
+    lib = services.library
+    item, ver = await lib.upload(
+        "alice", "prices.csv", CSV, license_="sale", attest=True
+    )
+    old = await lib.purchase("alice", item.id, "bob", "sales-a")
+    live = await lib.purchase("alice", item.id, "bob", "sales-b")
+    path = f"{WEB}/materials/{item.id}/versions/1"
+    state["user"] = "bob"
+    get = lib.objects.get
+
+    async def withdrawn(name):
+        data = await get(name)
+        await lib.revoke_purchase("alice", item.id, "bob", "sales-a")
+        return data
+
+    async def view(h):
+        return await client.post(
+            path + "/reader", params={"holding_id": h.id}, json={"sha256": ver.sha256}
+        )
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(lib.objects, "get", withdrawn)
+        assert (await view(old)).status_code == 404
+    assert (await client.get(path + "/content?holding_id=" + old.id)).status_code == 404
+    assert (
+        await client.get(
+            path + "/content?holding_id=" + old.id + "&holding_id=" + live.id
+        )
+    ).status_code == 422
+    assert (await view(live)).status_code == 200
+    assert (await client.get(f"{WEB}/my-reads")).json()["items"][0]["reading"][
+        "returned"
+    ] == [2]
+    state["user"] = "alice"
+    assert (await client.get(f"{WEB}/materials/{item.id}/reads")).json()["items"][0][
+        "reading"
+    ] is None
+
+
+async def test_reader_text_is_inert_and_sheet_values_keep_source_positions(api):
+    from test_table_format import workbook
+
+    client, _, services = api
+
+    async def view(name, content, **q):
+        item, version = await services.library.upload("alice", name, content)
+        return await client.post(
+            f"{WEB}/materials/{item.id}/versions/1/reader",
+            json={"sha256": version.sha256, **q},
+        )
+
+    text = await view(
+        "text.html", b"first\n\n<script>danger()</script>\n", term="DANGER"
+    )
+    assert text.json()["rows"] == [
+        {"number": 3, "values": ["<script>danger()</script>"]}
+    ]
+    sheet = await view("test.xlsx", workbook())
+    assert sheet.json()["sheets"] == ["A & B"]
+    assert sheet.json()["rows"][0]["values"] == ["收入", "", "987654321"]
+    assert sheet.json()["rows"][1]["values"][0] is None
+    assert "SECRET" not in sheet.text

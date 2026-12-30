@@ -1,4 +1,4 @@
-"""孵化只读表轴：第一行、第一列的标签，不含表格数据区，也不求值公式。
+"""本人按版阅读和孵化共用文件解析。孵化只返回表轴：第一行、第一列的标签，不含表格数据区，也不求值公式。
 
 沿用孵化契约的有界投影：50 张表、200 列、500 行、每个标签 200 字。
 CSV 第一行视为表头，先按 UTF-8、读不通再按 GB18030（国内常见导出，账 186）；
@@ -13,6 +13,8 @@ import csv
 import io
 import posixpath
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Literal
@@ -70,53 +72,75 @@ def _csv_text(content: bytes) -> str:
         return content.decode("gb18030")
 
 
+Row = tuple[int, list[str | None]]
+
+
 def table_formats(
     media_type: str, content: bytes, header_sheet: str | None = None
 ) -> tuple[TableFormat, ...]:
-    try:
-        if media_type.split(";", 1)[0] == "text/csv":
-            if header_sheet not in (None, ""):
-                return ()
-            records = csv.reader(io.StringIO(_csv_text(content)), strict=True)
-            header = next(records, [])
-            rows: list[str] = []
-            for number, row in enumerate(() if header_sheet is not None else records):
-                if number >= 500:
-                    break
-                if row and (label := _row_label(row[0])):
-                    rows.append(label)
-            return (
-                TableFormat(
-                    "",
-                    tuple(_label(v) for v in header[:200]),
-                    tuple(rows),
+    result = []
+    for names, index, records in sheets_of(
+        media_type, content, header_sheet=header_sheet
+    ):
+        header: list[str] = []
+        labels: list[str] = []
+        complete = False
+        for number, row in records:
+            if number == 1:
+                header = [_label(v or "") for v in row[:200]]
+                complete = (
                     bool(header)
-                    and len(header) <= 200
-                    and all(0 < len(v.strip()) <= 200 for v in header),
-                ),
-            )
+                    and len(row) <= 200
+                    and all(v and len(v.strip()) <= 200 for v in row)
+                    and all(header)
+                )
+                if header_sheet is not None:
+                    break
+            elif header_sheet is not None or number > 501:
+                break
+            elif row and (label := _row_label(row[0] or "")):
+                labels.append(label)
+        result.append(TableFormat(names[index], tuple(header), tuple(labels), complete))
+    return tuple(result)
+
+
+def _records(rows: Iterator[Row]) -> Iterator[Row]:
+    with _checked():
+        yield from rows
+
+
+def sheets_of(
+    media_type: str,
+    content: bytes,
+    *,
+    header_sheet: str | None = None,
+    index: int | None = None,
+) -> Iterator[tuple[list[str], int, Iterator[Row]]]:
+    """原件按指定工作表读单元格。没有指定序号时只解表轴。"""
+    with _checked():
+        if (
+            media_type.split(";", 1)[0] == "text/csv"
+            and header_sheet in (None, "")
+            and index in (None, 0)
+        ):
+
+            def csv_rows() -> Iterator[Row]:
+                for i, record in enumerate(
+                    csv.reader(io.StringIO(_csv_text(content)), strict=True), 1
+                ):
+                    yield i, list(record)
+
+            yield [""], 0, _records(csv_rows())
         if (
             media_type
             == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         ):
-            return _xlsx(content, header_sheet)
-    except (
-        ValueError,
-        KeyError,
-        UnicodeError,
-        csv.Error,
-        ET.ParseError,
-        zipfile.BadZipFile,
-        RuntimeError,
-        OSError,
-    ):
-        raise refused(
-            "format_unreadable", "table format is malformed or exceeds limits"
-        ) from None
-    return ()
+            yield from _xlsx(content, header_sheet, index)
 
 
-def _xlsx(content: bytes, header_sheet: str | None) -> tuple[TableFormat, ...]:
+def _xlsx(
+    content: bytes, header_sheet: str | None, index: int | None
+) -> Iterator[tuple[list[str], int, Iterator[Row]]]:
     with zipfile.ZipFile(io.BytesIO(content)) as book:
         consumed = 0
 
@@ -146,9 +170,9 @@ def _xlsx(content: bytes, header_sheet: str | None) -> tuple[TableFormat, ...]:
                 for item in xml("xl/sharedStrings.xml")
             ]
 
-        def cell_value(cell: ET.Element) -> str:
+        def cell_value(cell: ET.Element) -> str | None:
             if cell.find(f"{MAIN}f") is not None:
-                return ""  # 不使用公式及其缓存值
+                return None  # 不使用公式及其缓存值
             kind = cell.get("t")
             if kind == "inlineStr":
                 return "".join(t.text or "" for t in cell.iter(f"{MAIN}t"))
@@ -158,10 +182,54 @@ def _xlsx(content: bytes, header_sheet: str | None) -> tuple[TableFormat, ...]:
                 if not 0 <= index < len(strings):
                     raise ValueError("shared string index")
                 return strings[index]
-            return value if kind in (None, "n", "str") else ""
+            return value if kind in (None, "n", "str") else None
 
-        tables: list[TableFormat] = []
-        for sheet in sheets:
+        def sheet_rows(document: ET.Element) -> Iterator[Row]:
+            number = 0
+            for row in document.iter(f"{MAIN}row"):
+                logical_row = int(row.get("r", str(number + 1)))
+                if not number < logical_row <= 1_048_576:
+                    raise ValueError("invalid row order")
+                number = logical_row
+                if index is None and (
+                    number > 501 or (header_sheet is not None and number > 1)
+                ):
+                    break
+                values: list[str | None] = []
+                column = 0
+                for cell in row.findall(f"{MAIN}c"):
+                    last = column
+                    letters = ""
+                    ref = cell.get("r")
+                    if ref is None:
+                        column += 1  # 省略 r：紧接上一格的下一列
+                    else:
+                        letters = ref.rstrip("0123456789")
+                        if not 1 <= len(letters) <= 3 or not all(
+                            "A" <= c <= "Z" for c in letters
+                        ):
+                            raise ValueError("invalid cell reference")
+                        column = 0
+                        for letter in letters:
+                            column = column * 26 + ord(letter) - ord("A") + 1
+                    if (
+                        column <= last
+                        or column > 16384
+                        or (ref and int(ref[len(letters) :]) != number)
+                    ):
+                        raise ValueError("invalid cell position")
+                    if index is None and column > (201 if number == 1 else 1):
+                        if number == 1 and len(values) <= 200:
+                            values.extend([""] * (201 - len(values)))
+                        continue
+                    values.extend([""] * (column - 1 - len(values)))
+                    values.append(cell_value(cell))
+                yield number, values
+
+        names = [sheet.get("name", "")[:255] for sheet in sheets]
+        for i, sheet in enumerate(sheets):
+            if index is not None and index != i:
+                continue
             if header_sheet is not None and sheet.get("name") != header_sheet:
                 continue
             target = targets.get(sheet.get(f"{REL}id"))
@@ -173,50 +241,23 @@ def _xlsx(content: bytes, header_sheet: str | None) -> tuple[TableFormat, ...]:
             if not path.startswith("xl/") or "\\" in path:
                 raise ValueError("invalid sheet path")
             document = xml(path)
-            columns: list[str] = []
-            rows: list[str] = []
-            complete = True
-            number = 0
-            for row in document.iter(f"{MAIN}row"):
-                logical_row = int(row.get("r", str(number + 1)))
-                if logical_row <= number:
-                    raise ValueError("invalid row order")
-                number = logical_row
-                if number > 501:
-                    break
-                if number > 1 and not columns:
-                    complete = False
-                if header_sheet is not None and number > 1:
-                    break
-                column = 0
-                for cell in row.findall(f"{MAIN}c"):
-                    ref = cell.get("r")
-                    if ref is None:
-                        column += 1  # 省略 r：紧接上一格的下一列
-                    else:
-                        letters = ref.rstrip("0123456789")
-                        if not letters or not all("A" <= c <= "Z" for c in letters):
-                            raise ValueError("invalid cell reference")
-                        column = 0
-                        for letter in letters:
-                            column = column * 26 + ord(letter) - ord("A") + 1
-                    if number == 1 and column > 200:
-                        complete = False
-                    if number == 1 and column <= 200:
-                        value = cell_value(cell).strip()
-                        complete = complete and 0 < len(value) <= 200
-                        columns.extend([""] * max(0, column - len(columns)))
-                        columns[column - 1] = _label(value)
-                    elif number > 1 and column == 1:
-                        label = _row_label(cell_value(cell))
-                        if label:
-                            rows.append(label)
-            tables.append(
-                TableFormat(
-                    sheet.get("name", "")[:255],
-                    tuple(columns),
-                    tuple(rows),
-                    complete and bool(columns) and all(columns),
-                )
-            )
-        return tuple(tables)
+            yield names, i, _records(sheet_rows(document))
+
+
+@contextmanager
+def _checked() -> Iterator[None]:
+    try:
+        yield
+    except (
+        ValueError,
+        KeyError,
+        UnicodeError,
+        csv.Error,
+        ET.ParseError,
+        zipfile.BadZipFile,
+        RuntimeError,
+        OSError,
+    ):
+        raise refused(
+            "format_unreadable", "table format is malformed or exceeds limits"
+        ) from None

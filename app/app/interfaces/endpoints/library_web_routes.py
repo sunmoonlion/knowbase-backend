@@ -27,6 +27,7 @@ from app.domain.display import (
     DisplayReceipt,
     DisplayRequest,
 )
+from app.domain.library_reader import OriginalPage, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.recognition import Recognition
@@ -229,18 +230,27 @@ async def upload(
     return await _web_entry(service, user.subject, material.id, version.version_no)
 
 
+def _holding(request: Request, holding_id: UUID | None = None) -> str | None:
+    if len(request.query_params.getlist("holding_id")) > 1:
+        raise AppException(
+            code="holding_invalid", status_code=422, msg="Expected one holding"
+        )
+    return str(holding_id) if holding_id else None
+
+
+PinnedHolding = Annotated[str | None, Depends(_holding)]
+
+
 @router.get("/materials/{material_id}", response_model=WebEntryRead)
 async def get_material(
     material_id: str,
     user: WebUser,
     service: Library,
     request: Request,
+    holding_id: PinnedHolding,
     version_no: str | None = Query(default=None, pattern=r"^[1-9][0-9]{0,8}$"),
-    holding_id: UUID | None = None,
 ):
-    if holding_id is not None and (
-        version_no is None or len(request.query_params.getlist("holding_id")) != 1
-    ):
+    if holding_id is not None and version_no is None:
         raise AppException(
             code="holding_invalid",
             status_code=422,
@@ -255,7 +265,7 @@ async def get_material(
         user.subject,
         material_id,
         int(version_no) if version_no else None,
-        str(holding_id) if holding_id else None,
+        holding_id,
     )
 
 
@@ -385,10 +395,39 @@ async def add_version(
     return await _web_entry(service, user.subject, material_id, version.version_no)
 
 
+@router.post(
+    "/materials/{material_id}/versions/{version_no}/reader", response_model=OriginalPage
+)
+async def read_original(
+    material_id: str,
+    version_no: int,
+    query: ReadWindow,
+    holding_id: PinnedHolding,
+    user: WebUser,
+    service: Library,
+    response: Response,
+):
+    # Private search terms stay out of URLs and access logs.
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _call(
+        lambda: service.read_window(
+            user.subject, material_id, version_no, query, holding_id
+        )
+    )
+
+
 @router.get("/materials/{material_id}/versions/{version_no}/content")
-async def download(material_id: str, version_no: int, user: WebUser, service: Library):
+async def download(
+    holding_id: PinnedHolding,
+    material_id: str,
+    version_no: int,
+    user: WebUser,
+    service: Library,
+):
     version, content = await _call(
-        lambda: service.download(user.subject, ACTING_APP, material_id, version_no)
+        lambda: service.download(
+            user.subject, ACTING_APP, material_id, version_no, holding_id=holding_id
+        )
     )
     return Response(
         content=content,

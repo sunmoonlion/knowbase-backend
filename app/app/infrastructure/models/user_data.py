@@ -135,6 +135,7 @@ class UserDataRead(Base):
     version_no: Mapped[int | None] = mapped_column(Integer)
     reader: Mapped[str] = mapped_column(String(255), nullable=False)
     operation: Mapped[str] = mapped_column(String(20), nullable=False)
+    reading: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
     # 本次读取依据的运行授权
     grant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     # 第四版：受益人（请专家的人；专家绑定的数据所有者是作者）与读的一方是谁

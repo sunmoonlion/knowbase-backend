@@ -113,6 +113,7 @@ def held_versions(owner: str, version_no: int | None = None):
             Holding.subject == owner,
             Holding.ended_at.is_(None),
             Item.disabled_at.is_(None),
+            Item.purged_at.is_(None),
         )
     )
 
