@@ -8,6 +8,7 @@ from app.domain.semantic_catalog import (
     CatalogModel,
     Identifier,
     Kind,
+    Match,
     ReleaseId,
     Snapshot,
     Source,
@@ -44,7 +45,6 @@ class CatalogQuery(CatalogModel):
     application: Application | None = None
     purpose: Purpose | None = None
     stage: Stage | None = None
-    offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)
 
     @field_validator("label")
@@ -62,6 +62,38 @@ class Target(CatalogModel):
     source: Source
     revision: Edition
     code: Identifier
+
+
+class CatalogCursor(CatalogModel):
+    """Internal continuation for one immutable catalog, edition and filter."""
+
+    selection: str = Field(pattern=r"^[0-9a-f]{64}$")
+    last: Target
+
+    @classmethod
+    def at(cls, query: CatalogQuery, last: Target) -> "CatalogCursor":
+        selection = query.model_dump(mode="json", exclude={"limit"})
+        return cls(
+            selection=fingerprint(
+                {"query": selection, "last": last.model_dump(mode="json")}
+            ),
+            last=last,
+        )
+
+    def check(self, query: CatalogQuery) -> None:
+        if self != self.at(query, self.last):
+            raise ValueError("Cursor belongs to a different selection")
+
+
+class CatalogPage(CatalogModel):
+    items: tuple[Match, ...]
+    continued: bool
+    next_cursor: CatalogCursor | None
+
+    @property
+    def complete(self) -> bool:
+        # The last row of a multi-page result is never a unique answer.
+        return not self.continued and self.next_cursor is None
 
 
 class Use(Target):

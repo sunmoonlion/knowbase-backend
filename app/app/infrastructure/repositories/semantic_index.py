@@ -1,13 +1,15 @@
 """Versioned discovery and reverse references. No classification confers access."""
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.semantic_catalog import CatalogConflict, Match
 from app.domain.semantic_index import (
     Application,
+    CatalogCursor,
     CatalogQuery,
+    Purpose,
     Reference,
     Target,
     UsageIndex,
@@ -89,7 +91,9 @@ class SemanticIndexRepository:
         if await self.session.get(SemanticIndex, (release_id, edition)) is None:
             raise LookupError("Unknown catalog or index edition")
 
-    async def lookup(self, query: CatalogQuery) -> list[Match]:
+    async def lookup(
+        self, query: CatalogQuery, after: CatalogCursor | None
+    ) -> list[Match]:
         await self._check(query.release_id, query.edition)
         c = SemanticConcept
         link = SemanticReleaseSource
@@ -138,8 +142,24 @@ class SemanticIndexRepository:
             if query.stage:
                 use = use.where(u.stage == query.stage)
             q = q.where(use.exists())
+        # Each release pins one revision per source. Use the same deterministic
+        # ordering for traversal and the exact cursor anchor, independent of locale.
+        order = (c.source.collate("C"), c.code.collate("C"))
+        if after is not None:
+            after.check(query)
+            last = after.last
+            anchor = q.where(
+                c.source == last.source,
+                c.revision == last.revision,
+                c.code == last.code,
+            )
+            if await self.session.scalar(anchor) is None:
+                raise CatalogConflict("Cursor target is no longer available")
+            q = q.where(tuple_(*order) > (last.source, last.code))
         rows = await self.session.scalars(
-            q.order_by(c.source, c.code).offset(query.offset).limit(query.limit + 1)
+            q.order_by(*order)
+            .limit(query.limit + 1)
+            .execution_options(populate_existing=True)
         )
         return [
             Match.model_validate(
@@ -175,18 +195,41 @@ class SemanticIndexRepository:
         location: str,
         artifact_digest: str,
         target: Target,
+        *,
+        purpose: Purpose,
     ) -> None:
         """Check a pinned static declaration, never an instance or permission."""
         await self._check(release_id, edition)
-        row = await self.session.get(
-            SemanticReference,
-            (release_id, edition, application, location),
-            populate_existing=True,
+        # An observed location and its intended use must belong to the
+        # same edition. A planned use is never a contract.
+        ref = SemanticReference
+        use = SemanticUse
+        approved = await self.session.scalar(
+            select(1)
+            .select_from(ref)
+            .join(
+                use,
+                (use.release_id == ref.release_id)
+                & (use.edition == ref.edition)
+                & (use.source == ref.source)
+                & (use.revision == ref.revision)
+                & (use.code == ref.code)
+                & (use.application == ref.application),
+            )
+            .where(
+                ref.release_id == release_id,
+                ref.edition == edition,
+                ref.application == application,
+                ref.location == location,
+                ref.artifact_digest == artifact_digest,
+                ref.source == target.source,
+                ref.revision == target.revision,
+                ref.code == target.code,
+                use.purpose == purpose,
+                use.stage == "contract",
+            )
         )
-        if (
-            row is None
-            or row.artifact_digest != artifact_digest
-            or (row.source, row.revision, row.code)
-            != (target.source, target.revision, target.code)
-        ):
-            raise CatalogConflict("No matching field reference in this edition")
+        if not approved:
+            raise CatalogConflict(
+                "No matching field reference for this purpose and edition"
+            )

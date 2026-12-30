@@ -5,7 +5,9 @@ from typing import Protocol
 from app.domain.semantic_catalog import Match, Release, Snapshot, Source
 from app.domain.semantic_index import (
     Application,
+    CatalogCursor,
     CatalogQuery,
+    Purpose,
     Reference,
     Target,
     UsageIndex,
@@ -29,7 +31,9 @@ class IndexStore(Protocol):
 
     async def verify_index(self, index: UsageIndex) -> None: ...
 
-    async def lookup(self, query: CatalogQuery) -> list[Match]: ...
+    async def lookup(
+        self, query: CatalogQuery, after: CatalogCursor | None
+    ) -> list[Match]: ...
 
     async def references_for(
         self, release_id: str, edition: str, target: Target
@@ -43,4 +47,6 @@ class IndexStore(Protocol):
         location: str,
         artifact_digest: str,
         target: Target,
+        *,
+        purpose: Purpose,
     ) -> None: ...

@@ -24,7 +24,13 @@ from app.domain.semantic_catalog import (
     fingerprint,
     foundation,
 )
-from app.domain.semantic_index import CatalogQuery, SupplyContract, Target
+from app.domain.semantic_index import (
+    CatalogQuery,
+    Purpose,
+    SupplyContract,
+    Target,
+    UsageIndex,
+)
 from app.infrastructure.repositories.semantic_catalog import SemanticCatalogRepository
 from app.infrastructure.repositories.semantic_index import SemanticIndexRepository
 from core.config import get_settings
@@ -116,6 +122,50 @@ def checked_sources() -> tuple[SlotSource, SupplyContract]:
     return slots, SupplyContract.model_validate_json(_probe("knowfeed", _READ_FEED))
 
 
+async def check_readers(
+    search: SemanticIndexRepository, index: UsageIndex, total: int
+) -> None:
+    """Check the consumers' intended purposes independently of index.uses."""
+    for ref in index.references:
+        purpose: Purpose
+        match ref.application, ref.source:
+            case "knowlab", "knowlab.slot":
+                purpose = "method_construction"
+            case "knowbench", "knowlab.slot":
+                purpose = "method_execution"
+            case "knowfeed", "knowbase.document":
+                purpose = "supply_matching"
+            case "knowfeed", "knowbase.account":
+                purpose = "source_mapping"
+            case _:
+                raise CatalogConflict("Unexpected application reference")
+        await search.check_reference(
+            index.release_id,
+            index.edition,
+            ref.application,
+            ref.location,
+            ref.artifact_digest,
+            Target(source=ref.source, revision=ref.revision, code=ref.code),
+            purpose=purpose,
+        )
+    # Walk all three pinned vocabularies through the application read path.
+    query = CatalogQuery(release_id=index.release_id, edition=index.edition, limit=50)
+    cursor = None
+    seen = set()
+    while True:
+        page = await candidates(search, query, after=cursor)
+        for item in page.items:
+            key = (item.source, item.revision, item.concept.code)
+            if key in seen:
+                raise CatalogConflict("Repeated definition across pages")
+            seen.add(key)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    if len(seen) != total:
+        raise CatalogConflict("Incomplete catalog traversal")
+
+
 async def run(slots: SlotSource, feed: SupplyContract, *, install: bool) -> None:
     url = make_url(get_settings().database_url)
     socket = url.query.get("host")
@@ -150,6 +200,7 @@ async def run(slots: SlotSource, feed: SupplyContract, *, install: bool) -> None
                 raise CatalogConflict(
                     "Foundation inputs differ from the pinned release"
                 )
+            await check_readers(search, index, release.concepts)
             revenue = Target(source="knowbase.account", revision="2", code="IS.REVENUE")
             digest = fingerprint(feed.model_dump(mode="json"))
             await search.check_reference(
@@ -159,6 +210,7 @@ async def run(slots: SlotSource, feed: SupplyContract, *, install: bool) -> None
                 "FIELD_TO_CODE.operate_income",
                 digest,
                 revenue,
+                purpose="source_mapping",
             )
             try:
                 await search.check_reference(
@@ -168,6 +220,7 @@ async def run(slots: SlotSource, feed: SupplyContract, *, install: bool) -> None
                     "FIELD_TO_CODE.operate_income",
                     digest,
                     revenue.model_copy(update={"code": "IS.BANK_OPERATING_INCOME"}),
+                    purpose="source_mapping",
                 )
             except CatalogConflict:
                 pass
@@ -192,7 +245,7 @@ async def run(slots: SlotSource, feed: SupplyContract, *, install: bool) -> None
                 ("bank", {"IS.BANK_OPERATING_INCOME"}),
                 ("general", {"IS.REVENUE"}),
             ]:
-                hits, more = await candidates(
+                page = await candidates(
                     search,
                     CatalogQuery(
                         release_id=RELEASE,
@@ -204,7 +257,10 @@ async def run(slots: SlotSource, feed: SupplyContract, *, install: bool) -> None
                         facets={"company_types": (kind,)} if kind else {},
                     ),
                 )
-                if more or {m.concept.code for m in hits} != expected:
+                if (
+                    not page.complete
+                    or {m.concept.code for m in page.items} != expected
+                ):
                     raise ValueError("Company scope or label reconciliation failed")
         print(release.model_dump_json())
         print(

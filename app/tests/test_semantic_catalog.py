@@ -107,31 +107,32 @@ async def test_name_facets_alias_and_paging(db):
             kind="account",
             facets={"statement": ("income",), "company_types": ("bank", "general")},
         )
-        one, more = await candidates(search, query(**filters, limit=1))
-        assert len(one) == 1 and more
-        two, more = await candidates(search, query(**filters, limit=1, offset=1))
-        assert not more
-        assert {r.concept.code for r in one + two} == {
+        one = await candidates(search, query(**filters, limit=1))
+        assert len(one.items) == 1 and not one.complete and one.next_cursor
+        two = await candidates(search, query(**filters, limit=1), after=one.next_cursor)
+        assert two.next_cursor is None and not two.complete
+        assert {r.concept.code for r in one.items + two.items} == {
             "IS.BANK_OPERATING_INCOME",
             "IS.REVENUE",
         }
-        alias, _ = await candidates(search, query(label="归属于上市公司股东的净利润"))
-        assert [r.concept.code for r in alias] == ["IS.NET_PROFIT_PARENT"]
+        alias = await candidates(search, query(label="归属于上市公司股东的净利润"))
+        assert [r.concept.code for r in alias.items] == ["IS.NET_PROFIT_PARENT"]
         for facet, value, expected in [
             ("cas_element", "ifrs-full:Assets", "BS.TOTAL_ASSETS"),
             ("company_types", "bank", "IS.BANK_OPERATING_INCOME"),
             ("publisher", "媒体", "news"),
         ]:
-            hits, _ = await candidates(
+            page = await candidates(
                 search,
                 query(
                     label="营业收入" if facet == "company_types" else None,
                     facets={facet: (value,)},
                 ),
             )
-            assert [r.concept.code for r in hits] == [expected]
+            assert [r.concept.code for r in page.items] == [expected]
         wrong = query(label="营业收入", facets={"statement": ("balance",)})
-        assert await candidates(search, wrong) == ([], False)
+        empty = await candidates(search, wrong)
+        assert empty.complete and not empty.items
 
 
 async def test_application_purpose_and_state_must_match_one_row(db):
@@ -146,11 +147,11 @@ async def test_application_purpose_and_state_must_match_one_row(db):
             ("knowlab", "method_construction", "planned", 2),
             ("knowbase", "fact_standardization", "contract", 2),
         ]:
-            hits, more = await candidates(
+            page = await candidates(
                 search,
                 query(label="营业收入", application=app, purpose=purpose, stage=stage),
             )
-            assert len(hits) == count and not more
+            assert len(page.items) == count and page.complete
         actual = await search.references_for(
             "r1",
             "u1",
@@ -202,7 +203,13 @@ async def test_forward_binding_checks_artifact_target_and_location(db):
         search = SemanticIndexRepository(s)
         (ref,) = await search.references_for("r1", "u1", target)
         await search.check_reference(
-            "r1", "u1", "knowfeed", ref.location, ref.artifact_digest, target
+            "r1",
+            "u1",
+            "knowfeed",
+            ref.location,
+            ref.artifact_digest,
+            target,
+            purpose="source_mapping",
         )
         for location, digest, code in [
             (ref.location, "0" * 64, target.code),
@@ -217,4 +224,85 @@ async def test_forward_binding_checks_artifact_target_and_location(db):
                     location,
                     digest,
                     target.model_copy(update={"code": code}),
+                    purpose="source_mapping",
                 )
+
+
+async def test_cursor_cannot_skip_other_editions_facets_or_previous_pages(db):
+    release, _ = await seed(db)
+    await seed(db, edition="u2", supply=feed("other"))
+    await seed(db, release="r2")
+    async with db() as s:
+        repo = SemanticIndexRepository(s)
+        first = await candidates(repo, query(limit=5))
+        assert first.next_cursor and not first.complete
+        for change in (
+            {"edition": "u2"},
+            {"release_id": "r2"},
+            {"label": "银行"},
+            {"facets": {"statement": ("income",)}},
+            {"application": "knowfeed"},
+            {"purpose": "supply_matching"},
+            {"stage": "contract"},
+        ):
+            with pytest.raises(ValueError, match="different selection"):
+                await candidates(
+                    repo, query().model_copy(update=change), after=first.next_cursor
+                )
+        with pytest.raises(ValidationError):
+            query(offset=0)
+        with pytest.raises(ValueError, match="different selection"):
+            await candidates(
+                repo,
+                query(),
+                after=first.next_cursor.model_copy(
+                    update={
+                        "last": first.next_cursor.last.model_copy(
+                            update={"code": "absent"}
+                        )
+                    }
+                ),
+            )
+        page = first
+        keys = []
+        while True:
+            keys.extend((hit.source, hit.concept.code) for hit in page.items)
+            assert not page.complete and len(keys) <= release.concepts
+            if page.next_cursor is None:
+                break
+            page = await candidates(repo, query(limit=19), after=page.next_cursor)
+        assert keys == sorted(set(keys)) and len(keys) == release.concepts
+
+
+async def test_observed_location_requires_same_application_contract_in_that_edition(db):
+    await seed(db)
+    await seed(db, edition="u2")
+    target = Target(source="knowbase.account", revision="2", code="BS.TOTAL_ASSETS")
+    async with db() as s:
+        search = SemanticIndexRepository(s)
+        (ref,) = await search.references_for("r1", "u1", target)
+
+        async def verify(edition, purpose):
+            await search.check_reference(
+                "r1",
+                edition,
+                "knowfeed",
+                ref.location,
+                ref.artifact_digest,
+                target,
+                purpose=purpose,
+            )
+
+        await verify("u1", "source_mapping")
+        with pytest.raises(CatalogConflict):
+            await verify("u1", "fact_standardization")
+        await s.execute(
+            text(
+                "UPDATE semantic_use SET stage='planned'"
+                " WHERE application='knowfeed'"
+                " AND edition='u1' AND code='BS.TOTAL_ASSETS'"
+            )
+        )
+        await verify("u2", "source_mapping")
+        with pytest.raises(CatalogConflict):
+            await verify("u1", "source_mapping")

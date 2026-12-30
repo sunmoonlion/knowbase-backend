@@ -1,10 +1,13 @@
 """Internal operations for isolated imports. No live user or tenant data."""
 
 from app.application.ports.semantic_catalog import CatalogStore, IndexStore
-from app.domain.semantic_catalog import Match, Release, SlotSource, foundation, manifest
+from app.domain.semantic_catalog import Release, SlotSource, foundation, manifest
 from app.domain.semantic_index import (
+    CatalogCursor,
+    CatalogPage,
     CatalogQuery,
     SupplyContract,
+    Target,
     UsageIndex,
     build_index,
 )
@@ -34,8 +37,16 @@ async def reconcile(
 
 
 async def candidates(
-    search: IndexStore, query: CatalogQuery
-) -> tuple[list[Match], bool]:
-    """Exact lookup. Keep pagination visible even when only one item is shown."""
-    rows = await search.lookup(query)
-    return rows[: query.limit], len(rows) > query.limit
+    search: IndexStore, query: CatalogQuery, *, after: CatalogCursor | None = None
+) -> CatalogPage:
+    """Discovery alone never authorizes a binding, even for a single hit."""
+    rows = await search.lookup(query, after)
+    items = tuple(rows[: query.limit])
+    cursor = None
+    if len(rows) > query.limit:
+        last = items[-1]
+        cursor = CatalogCursor.at(
+            query,
+            Target(source=last.source, revision=last.revision, code=last.concept.code),
+        )
+    return CatalogPage(items=items, next_cursor=cursor, continued=after is not None)
