@@ -382,7 +382,8 @@ class UserLibraryService:
             "knowbase",
             entry,
             "rendition" if query.rendition else "content",
-            reading=result.evidence(query),
+            read_id=result.read_id,
+            reading={**result.evidence(query), "holding": entry.holding.id},
         )
         return result
 
@@ -417,6 +418,7 @@ class UserLibraryService:
         entry: ShelfEntry,
         operation: str,
         *,
+        read_id: uuid.UUID | None = None,
         reading: dict[str, object] | None = None,
         display_id: str | None = None,
     ) -> None:
@@ -428,6 +430,7 @@ class UserLibraryService:
             sha256=entry.version.sha256,
             reader=subject,
             operation=operation,
+            read_id=read_id,
             reading=reading,
             display_id=display_id,
             acting_app=actor,

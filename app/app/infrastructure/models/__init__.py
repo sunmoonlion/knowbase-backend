@@ -12,6 +12,7 @@ from app.infrastructure.models.library_folders import (
 )
 from app.infrastructure.models.outbox import InboxMessage, OutboxMessage
 from app.infrastructure.models.personal_methods import MethodOrigin, PersonalMethod
+from app.infrastructure.models.reading_mark import ReadingMarkRecord
 from app.infrastructure.models.semantic_catalog import (
     SemanticConcept,
     SemanticIndex,
@@ -26,6 +27,7 @@ from app.infrastructure.models.semantic_catalog import (
 from app.infrastructure.models.user_data import UserDataItem, UserDataRead
 
 __all__ = [
+    "ReadingMarkRecord",
     "FolderMember",
     "FolderRecord",
     "LibraryFolder",

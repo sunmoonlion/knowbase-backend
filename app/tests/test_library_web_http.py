@@ -24,6 +24,7 @@ from app.infrastructure.repositories.user_library import SqlUserLibraryRepositor
 from app.infrastructure.repositories.user_runs import SqlUserRunRepository
 from app.interfaces.endpoints import (
     library_web_routes,
+    reading_marks,
     user_data_admin_routes,
     user_library_routes,
     user_run_routes,
@@ -57,6 +58,7 @@ def api(db):
     register_exception_handlers(app)
     for module in (
         library_web_routes,
+        reading_marks,
         user_data_admin_routes,
         user_library_routes,
         user_run_routes,
@@ -64,7 +66,13 @@ def api(db):
         app.include_router(module.router, prefix="/api")
     state = {"user": "alice", "admin": "ops-1", "service": "knowmart"}
     services = SimpleNamespace(library=service, runs=runs, clock=clock)
+
+    async def session():
+        async with db() as s:
+            yield s
+
     overrides = app.dependency_overrides
+    overrides[reading_marks.get_db_session] = session
     overrides[library_web_routes.get_web_current_user] = lambda: SimpleNamespace(
         subject=state["user"]
     )

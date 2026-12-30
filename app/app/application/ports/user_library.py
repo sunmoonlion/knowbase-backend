@@ -156,6 +156,7 @@ class UserLibraryRepository(Protocol):
         at: datetime,
         holding_id: str,
         display_id: str | None = None,
+        read_id: uuid.UUID | None = None,
         reading: dict[str, object] | None = None,
     ) -> None: ...
 

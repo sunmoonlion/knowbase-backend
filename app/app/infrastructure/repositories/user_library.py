@@ -722,6 +722,7 @@ class SqlUserLibraryRepository:
         at: datetime,
         holding_id: str,
         display_id: str | None = None,
+        read_id: uuid.UUID | None = None,
         reading: dict[str, object] | None = None,
     ) -> None:
         """读数留痕：只记编号不记内容；app 记代办这次读的应用。"""
@@ -750,6 +751,7 @@ class SqlUserLibraryRepository:
                     raise not_found()
             session.add(
                 UserDataRead(
+                    id=read_id or uuid.uuid4(),
                     at=at,
                     owner_subject=owner,
                     app=acting_app,

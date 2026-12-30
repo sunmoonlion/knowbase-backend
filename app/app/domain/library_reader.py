@@ -4,11 +4,12 @@ import io
 import re
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.table_format import Row, sheets_of
-from app.domain.user_data import UserDataError, refused
+from app.domain.user_data import UserDataError, conflict, refused
 from app.domain.user_library import ContentVersion
 from app.domain.user_readings import Page, TextReading, pages_digest, text_digest
 
@@ -25,6 +26,7 @@ class ReadWindow(BaseModel):
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
     rendition: ReadingPin | None = None
     sheet: int = Field(0, ge=0, lt=50)
+    seek: int | None = Field(None, ge=1)
     term: str = Field("", max_length=128)
     field: int | None = Field(None, ge=0, lt=200)
     sort: int | None = Field(None, ge=0, lt=200)
@@ -39,6 +41,8 @@ class ReadingRow(BaseModel):
 
 
 class ReadingPage(BaseModel):
+    read_id: UUID = Field(default_factory=uuid4)
+    offset: int
     version_no: int
     sha256: str
     rendition: ReadingPin | None
@@ -60,6 +64,9 @@ class ReadingPage(BaseModel):
             "filtered": bool(query.term),
             "field": query.field,
             "returned": [r.number for r in self.rows],
+            "lengths": []
+            if self.kind == "table"
+            else [len(r.values[0] or "") for r in self.rows],
         }
 
 
@@ -184,12 +191,29 @@ def reading_page(
         rows = _order(rows, q.sort, q.descending)
     elif q.descending:
         rows.reverse()
+    offset = q.offset
+    if q.seek is not None:
+        if (
+            q.offset
+            or q.sort is not None
+            or q.descending
+            or q.term
+            or q.field is not None
+        ):
+            raise refused("locator_invalid", "open a position without filters")
+        found = next(
+            (i for i, (number, _) in enumerate(rows) if number == q.seek), None
+        )
+        if found is None:
+            raise conflict("locator_changed", "original position unavailable")
+        offset = found // q.limit * q.limit
     result = [
-        ReadingRow(number=n, values=v) for n, v in rows[q.offset : q.offset + q.limit]
+        ReadingRow(number=n, values=v) for n, v in rows[offset : offset + q.limit]
     ]
     if sum(len(v or "") for r in result for v in r.values) > 512000:
         raise _too_large()
     return ReadingPage(
+        offset=offset,
         version_no=version.version_no,
         sha256=version.sha256,
         kind="pages" if paged else "table" if table else "lines",
