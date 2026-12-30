@@ -541,6 +541,31 @@ class SqlUserLibraryRepository:
             )
             return [_holding(r) for r in rows.scalars()]
 
+    async def visible_version_counts(
+        self, subject: str, material_ids: Sequence[str]
+    ) -> dict[str, int]:
+        if not material_ids:
+            return {}
+        h, v = UserDataHolding, UserDataVersion
+        stmt = (
+            select(v.item_id, func.count(func.distinct(v.version_no)))
+            .join(
+                h,
+                (h.item_id == v.item_id)
+                & (h.version_no.is_(None) | (h.version_no == v.version_no)),
+            )
+            .join(UserDataItem, UserDataItem.id == v.item_id)
+            .where(
+                v.item_id.in_([uuid.UUID(i) for i in material_ids]),
+                h.subject == subject,
+                h.ended_at.is_(None),
+                UserDataItem.disabled_at.is_(None),
+            )
+            .group_by(v.item_id)
+        )
+        async with self._sessions()() as session:
+            return {str(key): count for key, count in await session.execute(stmt)}
+
     async def shelf(self, subject: str) -> list[ShelfEntry]:
         """总栏：这个用户还有效的使用权，每条带资料与他能看到的那一版（新的在前）。
 

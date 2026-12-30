@@ -149,7 +149,7 @@ def _entry(entry: ShelfEntry, subject: str) -> ShelfEntryRead:
             name=m.name,
             mine=m.owner == subject,
             content_origin=m.content_origin,
-            license=m.license,
+            license=m.license if h.version_no is None else h.license,
             description=DescriptionRead(
                 subject=d.subject,
                 doc_type=d.doc_type,
@@ -167,10 +167,11 @@ def _entry(entry: ShelfEntry, subject: str) -> ShelfEntryRead:
                 vocab_version=d.vocab_version,
                 resolvable=d.resolvable,
             ),
-            current_version=m.current_version,
+            # A buyer only sees the edition covered by this holding.
+            current_version=m.current_version if h.version_no is None else v.version_no,
             created_at=m.created_at,
             deleted=m.deleted_at is not None,
-            provenance=m.provenance,
+            provenance=m.provenance if m.owner == subject else None,
         ),
         holding=HoldingRead(basis=h.basis, license=h.license, version_no=h.version_no),
         version=VersionRead(

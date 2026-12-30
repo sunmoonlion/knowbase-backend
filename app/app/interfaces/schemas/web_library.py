@@ -29,6 +29,7 @@ class AddVersionQuery(BaseModel):
 
 
 class WebEntryRead(ShelfEntryRead):
+    visible_version_count: int = Field(ge=1)
     # 这份资料展示到哪里：有效的用途（app:knowbench、app:knowlab、market、expert:…）
     shown: list[str]
 

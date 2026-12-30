@@ -872,3 +872,40 @@ async def test_trade_link_cannot_borrow_equal_version_from_another_purchase(api)
         assert (
             await client.get(path.replace("version_no=1&", "") + live.id)
         ).status_code == 422
+
+
+async def test_buyer_counts_visible_versions_not_holds_or_seller_editions(api):
+    client, state, services = api
+    lib = services.library
+    m, _ = await lib.upload("alice", "regions.csv", CSV, license_="sale", attest=True)
+    path = f"{WEB}/materials/{m.id}"
+    await lib.add_version("alice", m.id, None, CSV + b"2024,11\n")
+    for tx in ("two-a", "two-b"):
+        await lib.purchase("alice", m.id, "bob", tx)
+    await lib.add_version("alice", m.id, None, CSV + b"2024,12\n")
+    async with client:
+        state["user"] = "bob"
+        detail = (await client.get(path + "?version_no=2")).json()
+        assert detail["material"]["current_version"] == 2
+        assert detail["material"]["license"] == detail["holding"]["license"] == "self"
+        assert detail["material"]["provenance"] is None
+        assert detail["visible_version_count"] == 1
+        visible = (await client.get(f"{WEB}/materials")).json()
+        assert visible and all(
+            row["material"]["current_version"] == 2
+            and row["visible_version_count"] == 1
+            and row["material"]["license"] == "self"
+            for row in visible
+        )
+        assert (await client.get(path + "?version_no=3")).status_code == 404
+        assert (await client.get(path + "?version_no=1")).status_code == 404
+        await lib.purchase("alice", m.id, "bob", "three")
+        assert (await client.get(path + "?version_no=2")).json()[
+            "visible_version_count"
+        ] == 2
+        await lib.revoke_purchase("alice", m.id, "bob", "three")
+        assert (await client.get(path)).json()["visible_version_count"] == 1
+        state["user"] = "alice"
+        original = (await client.get(path + "?version_no=1")).json()
+        assert original["material"]["current_version"] == 3
+        assert original["visible_version_count"] == 3

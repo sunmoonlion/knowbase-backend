@@ -488,6 +488,15 @@ class UserLibraryService:
         shown = await self.repo.material_ids_with_use(subject, use)
         return [e for e in await self.repo.shelf(subject) if e.material.id in shown]
 
+    async def visible_version_counts(
+        self, subject: str, entries: Sequence[ShelfEntry]
+    ) -> dict[str, int]:
+        ids = {e.material.id for e in entries}
+        counts = await self.repo.visible_version_counts(subject, sorted(ids))
+        if counts.keys() != ids:
+            raise not_found()
+        return counts
+
     async def shown(
         self, subject: str, entries: list[ShelfEntry]
     ) -> dict[tuple[str, int], list[str]]:

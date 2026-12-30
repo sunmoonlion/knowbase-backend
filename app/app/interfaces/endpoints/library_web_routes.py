@@ -92,9 +92,11 @@ async def _web_entry(
             subject, material_id, version_no=version_no, holding_id=holding_id
         )
     )
+    counts = await _call(lambda: service.visible_version_counts(subject, [entry]))
     shown = await service.shown(subject, [entry])
     return WebEntryRead(
         **_entry(entry, subject).model_dump(),
+        visible_version_count=counts[entry.material.id],
         shown=shown[(entry.material.id, entry.version.version_no)],
     )
 
@@ -177,10 +179,12 @@ async def recognize(
 @router.get("/materials", response_model=list[WebEntryRead])
 async def shelf(user: WebUser, service: Library, category: str | None = None):
     entries = await _call(lambda: service.shelf(user.subject, category))
+    counts = await _call(lambda: service.visible_version_counts(user.subject, entries))
     shown = await service.shown(user.subject, entries)
     return [
         WebEntryRead(
             **_entry(e, user.subject).model_dump(),
+            visible_version_count=counts[e.material.id],
             shown=shown[(e.material.id, e.version.version_no)],
         )
         for e in entries
