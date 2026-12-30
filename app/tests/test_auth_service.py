@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
+from pydantic_settings import SettingsConfigDict
 
 import app.infrastructure.storage.session_store as session_store_module
 from app.application.errors.exceptions import (
@@ -107,9 +108,12 @@ class StubAuthService(AuthService):
         }
 
 
+class FixtureSettings(Settings):
+    model_config = SettingsConfigDict(env_file=None)
+
+
 def settings() -> Settings:
-    return Settings(
-        _env_file=None,
+    return FixtureSettings(
         admin_casdoor_client_id="tpl-admin-client",
         admin_casdoor_client_secret="admin-secret",
         admin_casdoor_redirect_uri="https://admin.example.test/api/auth/admin/callback",
@@ -568,6 +572,16 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
         ),
         ("/en/library?material=x&from=knowmart", "/en/library"),
         ("/en/library?material=x&holding_id=bad&version_no=1", "/en/library"),
+        (
+            "/en/library?method_kind=tool&method_holding=4bdb21a3-b4df-448e-a782-926310765030",
+            "/en/library?method_kind=tool&method_holding=4bdb21a3-b4df-448e-a782-926310765030",
+        ),
+        (
+            "/en/library?method_kind=tool&method_holding=4bdb21a3-b4df-448e-a782-926310765030&material=x",
+            "/en/library",
+        ),
+        ("/en/library?method_kind=expert&method_holding=no", "/en/library"),
+        ("/en/library?method_kind=wrong", "/en/library"),
         (
             "/en/library?material=x&version_no=1&holding_id=4bdb21a3-b4df-448e-a782-926310765030&from=knowmart",
             "/en/library?material=x&version_no=1&holding_id=4bdb21a3-b4df-448e-a782-926310765030",

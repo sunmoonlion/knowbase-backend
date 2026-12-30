@@ -6,6 +6,7 @@ from app.infrastructure.models.knowledge import (
     KnowledgeIngestionJob,
 )
 from app.infrastructure.models.outbox import InboxMessage, OutboxMessage
+from app.infrastructure.models.personal_methods import MethodOrigin, PersonalMethod
 from app.infrastructure.models.semantic_catalog import (
     SemanticConcept,
     SemanticIndex,
@@ -23,6 +24,8 @@ __all__ = [
     "AuthUser",
     "Base",
     "InboxMessage",
+    "MethodOrigin",
+    "PersonalMethod",
     "KnowledgeDocument",
     "KnowledgeDocumentVersion",
     "KnowledgeIngestionJob",

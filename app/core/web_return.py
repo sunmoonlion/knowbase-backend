@@ -12,7 +12,15 @@ UUID_PATH = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 # Scope conflicts must reach their owner intact. In particular, do not pick the
 # first consent or subscription revision out of an ambiguous address.
 RETURN_FIELDS = {
-    "library": ("category", "material", "version_no", "holding_id", "displayOperation"),
+    "library": (
+        "category",
+        "material",
+        "version_no",
+        "holding_id",
+        "displayOperation",
+        "method_kind",
+        "method_holding",
+    ),
     "consents": (
         "material_id",
         "version_no",
@@ -60,6 +68,16 @@ def web_return(value: str, fallback: str) -> str:
     ):
         return parsed.path
     if page == "library":
+        if "method_kind" in loc or "method_holding" in loc:
+            if (
+                loc.get("method_kind") not in {"tool", "expert"}
+                or loc.keys() - {"method_kind", "method_holding"}
+                or (
+                    "method_holding" in loc
+                    and not UUID_PATH.fullmatch(loc["method_holding"])
+                )
+            ):
+                return parsed.path
         if (
             (
                 "material" in loc

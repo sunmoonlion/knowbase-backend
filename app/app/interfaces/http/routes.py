@@ -7,6 +7,7 @@ from app.interfaces.endpoints.knowledge_routes import (
     router as knowledge_admin_router,
 )
 from app.interfaces.endpoints.library_web_routes import router as library_web_router
+from app.interfaces.endpoints.personal_methods import router as held_methods_router
 from app.interfaces.endpoints.user_data_admin_routes import (
     materials_router as public_materials_admin_router,
 )
@@ -64,6 +65,7 @@ router.include_router(user_resolution_router)
 router.include_router(user_fact_router)
 # knowbase web端自家的资料库（SDD 0044）：本人会话，复用同一套服务
 router.include_router(library_web_router)
+router.include_router(held_methods_router)
 # 管理端：用户资料的用量、词表、禁用资料的处理（0044 第四节）
 router.include_router(user_data_admin_router)
 router.include_router(public_materials_admin_router)
