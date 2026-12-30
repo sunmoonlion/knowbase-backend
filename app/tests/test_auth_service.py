@@ -566,6 +566,12 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
             "/zh-CN/library?private=notes&material=m-2&next=other",
             "/zh-CN/library?material=m-2",
         ),
+        ("/en/library?material=x&from=knowmart", "/en/library"),
+        ("/en/library?material=x&holding_id=bad&version_no=1", "/en/library"),
+        (
+            "/en/library?material=x&version_no=1&holding_id=4bdb21a3-b4df-448e-a782-926310765030&from=knowmart",
+            "/en/library?material=x&version_no=1&holding_id=4bdb21a3-b4df-448e-a782-926310765030",
+        ),
         ("/en/library?material=x&version_no=2&version_no=3", "/en/library"),
         ("/en/library?displayOperation=private", "/en/library"),
         ("/en/resume?ref=bad", "/en/resume"),

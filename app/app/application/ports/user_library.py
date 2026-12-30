@@ -23,6 +23,7 @@ from app.domain.user_library import (
     HoldingMatch,
     LogEntry,
     Material,
+    PurchaseLine,
     Rendition,
     ShelfEntry,
     Use,
@@ -103,6 +104,10 @@ class UserLibraryRepository(Protocol):
     async def version(
         self, material_id: str, version_no: int
     ) -> ContentVersion | None: ...
+
+    async def purchase_locations(
+        self, lines: Sequence[PurchaseLine], *, seller_view: bool
+    ) -> dict[str, str]: ...
 
     async def holdings_of(self, subject: str, material_id: str) -> list[Holding]: ...
 

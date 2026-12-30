@@ -24,6 +24,7 @@ from app.domain.user_data import MAX_ITEM_BYTES, Owner
 from app.domain.user_library import (
     Account,
     Description,
+    PurchaseLine,
     ShelfEntry,
     SubscriptionScope,
     Use,
@@ -73,8 +74,11 @@ from app.interfaces.schemas.user_library import (
     MaterialRead,
     PlatformConsentIn,
     PublicOriginalRead,
+    PurchaseChecksIn,
     PurchaseIdentity,
     PurchaseIn,
+    PurchaseLocation,
+    PurchaseLocationsRead,
     PurchaseRead,
     ReferencesIn,
     ReferencesRead,
@@ -963,6 +967,33 @@ async def purchase(
         buyer=holding.subject,
         version_no=holding.version_no,
         license=holding.license,
+    )
+
+
+@router.post("/service/purchases/check", response_model=PurchaseLocationsRead)
+async def check_purchases(
+    payload: PurchaseChecksIn,
+    caller: ServiceCaller = Depends(require_purchase_service),
+    service: UserLibraryService = Depends(get_user_library_service),
+):
+    """KnowMart 买卖双方查原单。只读定位，打开时仍须本人持有。"""
+    if caller.caller != "knowmart":
+        raise AppException(
+            code="service_scope_denied",
+            status_code=403,
+            msg="only knowmart checks purchases",
+        )
+    locations = await _call(
+        lambda: service.purchase_locations(
+            [PurchaseLine(**line.model_dump()) for line in payload.items],
+            seller_view=payload.role == "seller",
+        )
+    )
+    return PurchaseLocationsRead(
+        items=[
+            PurchaseLocation(transaction_ref=ref, holding_id=key)
+            for ref, key in locations.items()
+        ]
     )
 
 

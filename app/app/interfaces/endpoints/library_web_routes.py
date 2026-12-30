@@ -85,9 +85,12 @@ async def _web_entry(
     subject: str,
     material_id: str,
     version_no: int | None = None,
+    holding_id: str | None = None,
 ) -> WebEntryRead:
     entry = await _call(
-        lambda: service.get(subject, material_id, version_no=version_no)
+        lambda: service.get(
+            subject, material_id, version_no=version_no, holding_id=holding_id
+        )
     )
     shown = await service.shown(subject, [entry])
     return WebEntryRead(
@@ -232,13 +235,26 @@ async def get_material(
     service: Library,
     request: Request,
     version_no: str | None = Query(default=None, pattern=r"^[1-9][0-9]{0,8}$"),
+    holding_id: UUID | None = None,
 ):
+    if holding_id is not None and (
+        version_no is None or len(request.query_params.getlist("holding_id")) != 1
+    ):
+        raise AppException(
+            code="holding_invalid",
+            status_code=422,
+            msg="Expected one holding and version",
+        )
     if len(request.query_params.getlist("version_no")) > 1:
         raise AppException(
             code="version_invalid", status_code=422, msg="Expected one version"
         )
     return await _web_entry(
-        service, user.subject, material_id, int(version_no) if version_no else None
+        service,
+        user.subject,
+        material_id,
+        int(version_no) if version_no else None,
+        str(holding_id) if holding_id else None,
     )
 
 

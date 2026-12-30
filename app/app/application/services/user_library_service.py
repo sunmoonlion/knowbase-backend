@@ -55,6 +55,7 @@ from app.domain.user_library import (
     License,
     LogEntry,
     Material,
+    PurchaseLine,
     ShelfEntry,
     SubscriptionScope,
     Use,
@@ -301,10 +302,17 @@ class UserLibraryService:
         return [e for e in entries if e.category == category]
 
     async def get(
-        self, subject: str, material_id: str, *, version_no: int | None = None
+        self,
+        subject: str,
+        material_id: str,
+        *,
+        version_no: int | None = None,
+        holding_id: str | None = None,
     ) -> ShelfEntry:
         """他有使用权的一份：资料、他的使用权、他能看到的那一版。"""
-        material, holding = await self._held_version(subject, material_id, version_no)
+        material, holding = await self._held_version(
+            subject, material_id, version_no, holding_id=holding_id
+        )
         number = (
             version_no
             if version_no is not None
@@ -1299,6 +1307,15 @@ class UserLibraryService:
             )
         )
 
+    async def purchase_locations(
+        self, lines: Sequence[PurchaseLine], *, seller_view: bool
+    ) -> dict[str, str | None]:
+        refs = [line.transaction_ref for line in lines]
+        if len(set(refs)) != len(refs):
+            raise refused("transaction_ref_invalid", "duplicate transaction reference")
+        found = await self.repo.purchase_locations(lines, seller_view=seller_view)
+        return {ref: found.get(ref) for ref in refs}
+
     async def revoke_purchase(
         self, seller: str, material_id: str, buyer: str, transaction_ref: str
     ) -> None:
@@ -1455,13 +1472,20 @@ class UserLibraryService:
         return material
 
     async def _held_version(
-        self, subject: str, material_id: str, version_no: int | None
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int | None,
+        *,
+        holding_id: str | None = None,
     ) -> tuple[Material, Holding]:
         """优先所有权。指定版必须有覆盖该版的权源，未指定时取本人持有的最新版。"""
         material = await self.repo.get_material(material_id)
         if material is None or material.disabled_at is not None:
             raise not_found()
         holdings = await self.repo.holdings_of(subject, material.id)
+        if holding_id is not None:
+            holdings = [h for h in holdings if h.id == holding_id]
         owner = next((h for h in holdings if h.version_no is None), None)
         if owner is not None:
             return material, owner

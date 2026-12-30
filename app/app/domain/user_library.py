@@ -329,6 +329,16 @@ class Rendition:
 
 
 @dataclass(frozen=True)
+class PurchaseLine:
+    seller: str
+    material_id: str
+    buyer: str
+    transaction_ref: str
+    version_no: int
+    sha256: str
+
+
+@dataclass(frozen=True)
 class Holding:
     """使用权：某个用户凭什么（取得依据）能怎么用一份资料。
 

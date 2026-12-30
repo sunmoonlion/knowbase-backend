@@ -12,7 +12,7 @@ UUID_PATH = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 # Scope conflicts must reach their owner intact. In particular, do not pick the
 # first consent or subscription revision out of an ambiguous address.
 RETURN_FIELDS = {
-    "library": ("category", "material", "version_no", "displayOperation"),
+    "library": ("category", "material", "version_no", "holding_id", "displayOperation"),
     "consents": (
         "material_id",
         "version_no",
@@ -47,11 +47,8 @@ def web_return(value: str, fallback: str) -> str:
     elif len(parts) != 3 or page not in RETURN_FIELDS:
         return fallback
     fields = RETURN_FIELDS[page]
-    params = [
-        (k, v)
-        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-        if k in fields
-    ]
+    entries = parse_qsl(parsed.query, keep_blank_values=True)
+    params = [(k, v) for k, v in entries if k in fields]
     loc = dict(params)
     if page in {"library", "upload", "resume"} and len(loc) != len(params):
         return parsed.path
@@ -65,6 +62,11 @@ def web_return(value: str, fallback: str) -> str:
     if page == "library":
         if (
             (
+                "material" in loc
+                and ("from", "knowmart") in entries
+                and "holding_id" not in loc
+            )
+            or (
                 "displayOperation" in loc
                 and not UUID_PATH.fullmatch(loc["displayOperation"])
             )
@@ -74,6 +76,13 @@ def web_return(value: str, fallback: str) -> str:
             )
             or (
                 "category" in loc and not re.fullmatch(r"[a-z_]{1,32}", loc["category"])
+            )
+            or (
+                "holding_id" in loc
+                and (
+                    "version_no" not in loc
+                    or not UUID_PATH.fullmatch(loc["holding_id"])
+                )
             )
             or (
                 "version_no" in loc

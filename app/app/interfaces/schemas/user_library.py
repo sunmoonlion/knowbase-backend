@@ -206,6 +206,26 @@ class PurchaseIdentity(BaseModel):
     transaction_ref: str = Field(min_length=1, max_length=255)
 
 
+class PurchaseCheck(PurchaseIdentity):
+    version_no: int = Field(strict=True, ge=1, le=999999999)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PurchaseChecksIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["buyer", "seller"]
+    items: list[PurchaseCheck] = Field(min_length=1, max_length=200)
+
+
+class PurchaseLocation(BaseModel):
+    transaction_ref: str
+    holding_id: str | None
+
+
+class PurchaseLocationsRead(BaseModel):
+    items: list[PurchaseLocation]
+
+
 class PurchaseIn(PurchaseIdentity):
     resale_allowed: bool = False
 

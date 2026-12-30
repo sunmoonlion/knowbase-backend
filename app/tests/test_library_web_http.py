@@ -850,3 +850,25 @@ async def test_open_same_material_by_version_checks_holding_without_reading(api)
         assert (await client.get(path + "?version_no=1")).status_code == 404
         state["user"] = "alice"
         assert (await client.get(path + "/reads")).json()["items"] == []
+
+
+async def test_trade_link_cannot_borrow_equal_version_from_another_purchase(api):
+    client, state, services = api
+    lib = services.library
+    item, _ = await lib.upload("alice", "same.csv", CSV, license_="sale", attest=True)
+    old = await lib.purchase("alice", item.id, "bob", "tx-a")
+    live = await lib.purchase("alice", item.id, "bob", "tx-b")
+    path = f"{WEB}/materials/{item.id}?version_no=1&holding_id="
+    async with client:
+        assert (await client.get(path + old.id)).status_code == 404
+        state["user"] = "bob"
+        assert (await client.get(path + old.id)).status_code == 200
+        await lib.revoke_purchase("alice", item.id, "bob", "tx-a")
+        assert (await client.get(path + old.id)).status_code == 404
+        assert (await client.get(path + live.id)).status_code == 200
+        assert (
+            await client.get(path + old.id + "&holding_id=" + live.id)
+        ).status_code == 422
+        assert (
+            await client.get(path.replace("version_no=1&", "") + live.id)
+        ).status_code == 422

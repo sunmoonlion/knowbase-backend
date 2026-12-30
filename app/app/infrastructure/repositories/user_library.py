@@ -12,10 +12,11 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import cast
 
-from sqlalchemy import and_, delete, exists, func, or_, select, true, update
+from sqlalchemy import and_, delete, exists, func, or_, select, true, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from app.domain.display import (
     DisplayDecision,
@@ -34,6 +35,7 @@ from app.domain.user_library import (
     HoldingMatch,
     LogEntry,
     Material,
+    PurchaseLine,
     Rendition,
     ShelfEntry,
     Use,
@@ -464,6 +466,65 @@ class SqlUserLibraryRepository:
                 )
             )
             return _version(row) if row is not None else None
+
+    async def purchase_locations(
+        self, lines: Sequence[PurchaseLine], *, seller_view: bool
+    ) -> dict[str, str]:
+        """按完整成交行核买家的有效记录。卖方回到自己的持有，买方不依赖卖方仍持有。"""
+        keys = [
+            (
+                key,
+                line.seller,
+                line.buyer,
+                line.transaction_ref,
+                line.version_no,
+                line.sha256,
+            )
+            for line in lines
+            if (key := _uuid(line.material_id)) is not None
+        ]
+        if not keys:
+            return {}
+        purchase, item, version = UserDataHolding, UserDataItem, UserDataVersion
+        viewer = aliased(UserDataHolding) if seller_view else purchase
+        stmt = (
+            select(purchase.ref, viewer.id)
+            .select_from(purchase)
+            .join(item, item.id == purchase.item_id)
+            .join(
+                version,
+                and_(
+                    version.item_id == item.id,
+                    version.version_no == purchase.version_no,
+                ),
+            )
+            .where(
+                purchase.basis == "purchase",
+                purchase.ended_at.is_(None),
+                item.disabled_at.is_(None),
+                item.purged_at.is_(None),
+                tuple_(
+                    item.id,
+                    item.owner_subject,
+                    purchase.subject,
+                    purchase.ref,
+                    version.version_no,
+                    version.sha256,
+                ).in_(keys),
+            )
+        )
+        if seller_view:
+            stmt = stmt.join(
+                viewer,
+                and_(
+                    viewer.item_id == item.id,
+                    viewer.subject == item.owner_subject,
+                    viewer.version_no.is_(None),
+                    viewer.ended_at.is_(None),
+                ),
+            )
+        async with self._sessions()() as session:
+            return {ref: str(key) for ref, key in await session.execute(stmt)}
 
     async def holdings_of(self, subject: str, material_id: str) -> list[Holding]:
         """这个用户对这份资料还有效的使用权。"""

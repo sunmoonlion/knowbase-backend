@@ -1034,3 +1034,51 @@ async def test_supplier_query_survives_create_read_and_refresh(api):
         assert {
             key: value for key, value in query.items() if key != "request_id"
         } == need().as_dict()["source_query"]
+
+
+async def test_market_rechecks_each_trade_without_regranting(api):
+    client, state = api
+    lib = state["library"]
+    material, version = await lib.upload(
+        "alice", "transactions.csv", CSV, license_="sale", attest=True
+    )
+    one, two = [
+        await lib.purchase("alice", material.id, "bob", ref) for ref in ("T1", "T2")
+    ]
+    await lib.add_version("alice", material.id, None, CSV + b"2026,8\n")
+    path = BASE + "/service/purchases/check"
+    line = dict(
+        seller="alice",
+        buyer="bob",
+        material_id=material.id,
+        version_no=1,
+        sha256=version.sha256,
+    )
+    query = {
+        "role": "buyer",
+        "items": [dict(line, transaction_ref=r) for r in ("T1", "T2")],
+    }
+    state["service"] = "knowlab"
+    assert (await client.post(path, json=query)).status_code == 403
+    state["service"] = "knowmart"
+
+    async def read(**change):
+        res = await client.post(path, json={**query, **change})
+        assert res.status_code == 200, res.text
+        return {r["transaction_ref"]: r["holding_id"] for r in res.json()["items"]}
+
+    assert await read() == {"T1": one.id, "T2": two.id}
+    owner = await lib.get("alice", material.id)
+    assert await read(role="seller") == {"T1": owner.holding.id, "T2": owner.holding.id}
+    for change in (
+        {"seller": "eve"},
+        {"buyer": "eve"},
+        {"version_no": 2},
+        {"sha256": "e" * 64},
+    ):
+        assert await read(items=[dict(line, transaction_ref="T1", **change)]) == {
+            "T1": None
+        }
+    await lib.revoke_purchase("alice", material.id, "bob", "T1")
+    assert await read() == {"T1": None, "T2": two.id}
+    assert len(await lib.repo.holdings_of("bob", material.id)) == 1
