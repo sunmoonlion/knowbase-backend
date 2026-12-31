@@ -15,7 +15,14 @@ from app.application.errors.exceptions import (
     ValidationError,
 )
 from app.domain.classification import Catalog, Definition, Industry, Specialty
-from app.domain.classification_edit import Edit, Publish, SpecialtyDraft, revise
+from app.domain.classification_edit import (
+    DimensionDraft,
+    Edit,
+    Publish,
+    SpecialtyDraft,
+    revise,
+)
+from app.domain.document_dimensions import Dimension
 from app.domain.security import Principal
 from app.domain.semantic_catalog import fingerprint
 from app.infrastructure.models.classification import (
@@ -83,6 +90,7 @@ class Adoption(TypedDict):
 class Overview(TypedDict):
     revision: int
     definition: Definition
+    dimensions: list[Dimension]
     rights: list[Access]
     drafts: list[DraftRow]
     unconfirmed: int | None
@@ -92,7 +100,7 @@ class Overview(TypedDict):
 class Preview(TypedDict):
     change: UUID
     base: int
-    previous: Industry | Specialty | None
+    previous: Industry | Specialty | Dimension | None
     node: dict[str, JsonValue]
     impact: dict[str, int]
     place_before: str | None
@@ -185,6 +193,7 @@ class Editor:
         return Overview(
             revision=current.revision,
             definition=current.definition,
+            dimensions=[r.bind() for r in current.definition.policies.rules],
             rights=[
                 Access(industry=g.industry, edit=g.can_edit, publish=g.can_publish)
                 for g in self.rights.values()
@@ -262,7 +271,10 @@ class Editor:
             )
         if not grant or not grant.can_edit:
             raise ForbiddenError()
-        if not public and not isinstance(req.node, SpecialtyDraft):
+        if isinstance(req.node, DimensionDraft):
+            if not public:
+                raise ForbiddenError()
+        elif not public and not isinstance(req.node, SpecialtyDraft):
             if req.node.mappings or (req.node.code and not req.draft):
                 raise ForbiddenError()
         digest = fingerprint(req.model_dump(mode="json"))
@@ -293,6 +305,13 @@ class Editor:
                 or head.node["kind"] != req.node.kind
             ):
                 raise stale()
+        elif isinstance(req.node, DimensionDraft):
+            if not any(
+                x.code == req.node.code for x in current.definition.policies.rules
+            ):
+                raise ValidationError(
+                    "Choose a registered attribute", "classification_invalid"
+                )
         elif req.node.code:
             if req.node.code not in current.definition.nodes:
                 raise ValidationError("Only the platform assigns codes")
@@ -328,11 +347,20 @@ class Editor:
         current = await catalog(self.db)
         definition = self._apply(current, head)
         code = head.node["code"]
-        before = current.definition.nodes.get(code)
+        before: Industry | Specialty | Dimension | None = current.definition.nodes.get(
+            code
+        )
         # No names of private assets or unverified remote counts in a preview.
         impact: dict[str, int] = {}
         if "*" in self.rights:
-            if head.node["kind"] == "industry":
+            if head.node["kind"] == "dimension":
+                before = next(
+                    r.bind()
+                    for r in current.definition.policies.rules
+                    if r.code == code
+                )
+                assigned = Item.attributes.op("?")(code)
+            elif head.node["kind"] == "industry":
                 impact["research"] = (
                     await self.db.execute(
                         select(func.count(Item.id)).where(

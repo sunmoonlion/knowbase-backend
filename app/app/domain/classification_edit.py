@@ -15,6 +15,11 @@ from app.domain.classification import (
     Specialty,
     SpecialtyCode,
 )
+from app.domain.document_dimensions import Policy
+
+
+class DimensionDraft(Policy):
+    kind: Literal["dimension"]
 
 
 class IndustryDraft(Node):
@@ -36,7 +41,9 @@ class Edit(Record):
     base: int = Field(gt=0, strict=True)
     draft: UUID | None = None
     version: int = Field(ge=0, strict=True)
-    node: Annotated[IndustryDraft | SpecialtyDraft, Field(discriminator="kind")]
+    node: Annotated[
+        IndustryDraft | SpecialtyDraft | DimensionDraft, Field(discriminator="kind")
+    ]
     place_before: IndustryCode | SpecialtyCode | None = None
 
     @model_validator(mode="after")
@@ -57,6 +64,13 @@ def revise(base: Definition, node: dict, place_before: str | None) -> Definition
     data = dict(node)
     kind = data.pop("kind")
     changed: Industry | Specialty
+    if kind == "dimension":
+        if place_before:
+            raise ValueError("dimensions have no siblings")
+        policies = base.policies.revise(Policy.model_validate(data))
+        return Definition.model_validate(
+            {**base.model_dump(), "program": 2, "dimensions": policies}
+        )
     if kind == "industry":
         changed = Industry.model_validate(data)
         collection = "industries"

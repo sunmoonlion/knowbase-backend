@@ -50,6 +50,7 @@ from app.domain.user_library import (
     ShelfEntry,
     Use,
 )
+from app.domain.vocabulary import class_of
 from app.infrastructure.models.user_data import (
     UserDataBindingFreeze,
     UserDataDeletion,
@@ -203,16 +204,22 @@ def _listed(
 async def _apply_description(
     session: AsyncSession, row: UserDataItem, description: Description
 ) -> None:
-    if description.classification_revision is None:
-        if description.classified or row.industry or row.affiliations:
-            raise refused(
-                "classification_required", "review the current classification"
-            )
-        row.affiliations = {}
-    else:
+    if description.classification_revision is None and (
+        row.industry
+        or row.affiliations
+        or row.attributes
+        or description.classified
+        or description.attributes
+    ):
+        raise refused("classification_required", "review the current classification")
+    if description.classification_revision is not None or (
+        description.doc_type and class_of(description.doc_type) == "research"
+    ):
         row.affiliations = description.affiliations(
             await catalog(session, writing=True)
         )
+    else:
+        row.affiliations = {}
     _store_description(row, description)
 
 

@@ -14,11 +14,11 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal
 
-from app.domain.attribute_rules import Predicate, predicates
+from app.domain.attribute_rules import Predicate
 from app.domain.classification import Catalog, Criterion, Facts, Industry, Selection
+from app.domain.document_dimensions import check_fields, filter_fields
 from app.domain.user_data import UserDataError, refused
 from app.domain.vocabulary import (
-    DOCUMENT_FIELDS,
     VOCAB_VERSION,
     VocabularyError,
     check_attributes,
@@ -124,18 +124,30 @@ class Description:
         return bool(self.industry or self.service_industries or self.specialties)
 
     def affiliations(self, catalog: Catalog) -> dict[str, list[str]]:
-        if self.classification_revision is None:
-            if self.classified:
-                raise refused(
-                    "classification_required", "choose a published classification"
-                )
-            return {}
-        if self.classification_revision != catalog.revision:
+        if (
+            self.classification_revision is not None
+            and self.classification_revision != catalog.revision
+        ):
             raise UserDataError(
                 409,
                 "classification_changed",
                 "check the current classification before saving",
             )
+        try:
+            check_fields(
+                catalog.definition.fields,
+                class_of(self.doc_type) if self.doc_type else None,
+                self.attributes,
+                submitted=self.status in RESOLVABLE,
+            )
+        except ValueError as exc:
+            raise refused("attributes_invalid", str(exc)) from exc
+        if self.classification_revision is None:
+            if self.classified or self.attributes:
+                raise refused(
+                    "classification_required", "choose a published classification"
+                )
+            return {}
         try:
             return catalog.group(
                 Selection(
@@ -167,7 +179,8 @@ class Description:
                 check_industry(self.industry)
             if self.language is not None:
                 check_language(self.language)
-            check_attributes(self.doc_type, self.attributes)
+            if self.classification_revision is None:
+                check_attributes(self.doc_type, self.attributes)
             if self.classified and self.classification_revision is None:
                 raise refused(
                     "classification_required", "choose a published classification"
@@ -244,11 +257,6 @@ class DescriptionFilter:
                     "classification_required",
                     "select a release with the industry or attributes",
                 )
-            if self.attributes:
-                try:
-                    self._predicates()
-                except ValueError as exc:
-                    raise VocabularyError("attributes", str(exc)) from exc
         except VocabularyError as exc:
             raise UserDataError(422, f"{exc.field}_invalid", str(exc)) from None
         if len(self.subjects) > 200:
@@ -259,7 +267,7 @@ class DescriptionFilter:
     def empty(self) -> bool:
         return self == DescriptionFilter()
 
-    def validate_classification(self, catalog: Catalog) -> None:
+    def validate_classification(self, catalog: Catalog) -> tuple[Predicate, ...]:
         if (
             type(self.classification_revision) is not int
             or self.classification_revision != catalog.revision
@@ -269,14 +277,24 @@ class DescriptionFilter:
             )
         if self.industry is not None:
             require_industry(catalog, self.industry, self.classification_revision)
+        try:
+            return filter_fields(
+                catalog.definition.fields,
+                class_of(self.doc_type) if self.doc_type else None,
+                self.attributes,
+                closed_only=True,
+            )
+        except ValueError as exc:
+            raise refused("attributes_invalid", str(exc)) from exc
 
     def matches(self, d: Description, catalog: Catalog | None = None) -> bool:
+        tests: tuple[Predicate, ...] = ()
         if self.attributes:
             if not catalog:
                 raise refused(
                     "classification_required", "check the published classification"
                 )
-            self.validate_classification(catalog)
+            tests = self.validate_classification(catalog)
         if self.doc_type is not None and d.doc_type not in types_of(self.doc_type):
             return False
         if self.subjects and d.subject not in self.subjects:
@@ -307,15 +325,7 @@ class DescriptionFilter:
                 return False
         if self.language is not None and d.language != self.language:
             return False
-        return all(test.accepts(d.attributes) for test in self._predicates())
-
-    def _predicates(self) -> tuple[Predicate, ...]:
-        return predicates(
-            DOCUMENT_FIELDS,
-            class_of(self.doc_type) if self.doc_type else None,
-            self.attributes,
-            closed_only=True,
-        )
+        return all(test.accepts(d.attributes) for test in tests)
 
 
 def require_industry(catalog: Catalog, code: str, revision: int | None) -> None:

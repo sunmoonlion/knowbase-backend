@@ -26,6 +26,8 @@ def exports():
         yield domain / "classification.py", HEADER + rules
         for path in (
             "domain/classification_sync.py",
+            "domain/attribute_rules.py",
+            "domain/document_dimensions.py",
             "application/classification_replica.py",
         ):
             yield domain.parent / path, HEADER + (HERE / "app" / path).read_text()

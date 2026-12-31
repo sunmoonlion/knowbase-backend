@@ -58,6 +58,76 @@ class Attribute(_Strict):
             raise ValueError(f"duplicate values for {self.code}")
 
 
+# SDD 0049 的初始字段与语义。登记和检索共用同一份定义。
+DOCUMENT_FIELDS: dict[str, Attribute] = {
+    spec.code: spec
+    for spec in (
+        Attribute(
+            code="institution",
+            label="来源机构",
+            applies_to="research",
+            operator="substring",
+        ),
+        Attribute(
+            code="analysts",
+            label="研究员",
+            applies_to="research",
+            operator="includes",
+            max_items=20,
+        ),
+        Attribute(code="rating", label="评级", applies_to="research", operator="equal"),
+        Attribute(
+            code="market",
+            label="市场",
+            applies_to="research",
+            operator="equal",
+            choices=(
+                Option(code="cn", label="A股"),
+                Option(code="hk", label="港股"),
+                Option(code="us", label="美股"),
+                Option(code="other", label="其他"),
+            ),
+        ),
+        Attribute(
+            code="depth",
+            label="深度",
+            applies_to="research",
+            operator="equal",
+            choices=(
+                Option(code="deep", label="深度"),
+                Option(code="regular", label="一般"),
+            ),
+        ),
+        Attribute(
+            code="frequency",
+            label="更新频率",
+            applies_to="research",
+            operator="equal",
+            choices=(
+                Option(code="daily", label="日"),
+                Option(code="weekly", label="周"),
+                Option(code="monthly", label="月"),
+                Option(code="quarterly", label="季"),
+                Option(code="yearly", label="年"),
+                Option(code="irregular", label="不定期"),
+            ),
+        ),
+        Attribute(
+            code="forecast",
+            label="盈利预测",
+            applies_to="research",
+            operator="includes",
+            max_items=20,
+            choices=(
+                Option(code="initiation", label="首次覆盖"),
+                Option(code="rating_change", label="评级变动"),
+                Option(code="estimate_change", label="预测变动"),
+            ),
+        ),
+    )
+}
+
+
 class AttributeFilter(_Strict):
     revision: int = Field(strict=True, gt=0)
     values: dict[Code, Label] = Field(min_length=1, max_length=32)

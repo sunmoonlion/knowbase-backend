@@ -25,15 +25,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
-from app.domain.attribute_rules import Predicate, predicates
+from app.domain.attribute_rules import Predicate
 from app.domain.classification import Condition
+from app.domain.document_dimensions import filter_fields
 from app.domain.library_search import READING_KINDS, ShelfQuery, ShelfWindow
 from app.domain.user_data import conflict, refused
 from app.domain.user_library import BASES, CATEGORY_OF_BASIS
 from app.domain.vocabulary import (
     DOC_CLASSES,
     DOC_TYPES,
-    DOCUMENT_FIELDS,
     PERIODIC,
     TOPICS,
     class_of,
@@ -323,8 +323,8 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
                 plan = current.plan(p.classification.choices)
                 decision = or_(*map(_classification, plan.alternatives))
             if p.attributes:
-                tests = predicates(
-                    DOCUMENT_FIELDS,
+                tests = filter_fields(
+                    current.definition.fields,
                     class_of(p.doc_type or p.doc_class),
                     p.attributes.values,
                 )

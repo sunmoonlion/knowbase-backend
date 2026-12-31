@@ -420,6 +420,23 @@ def recognize(
     if doc_type is not None and class_of(doc_type) == "research":
         attributes = _research_attributes(title, text, subject)
         if catalog:
+            rules = catalog.definition.fields
+            attributes = {
+                key: value for key, value in attributes.items() if key in rules
+            }
+            # Keep only supported suggestions with all their premises.
+            for key, value in tuple(attributes.items()):
+                try:
+                    rules[key].check(value)
+                except ValueError:
+                    del attributes[key]
+            while removed := {
+                k
+                for k in attributes
+                if (cond := rules[k].when) and not cond.holds(attributes)
+            }:
+                for key in removed:
+                    del attributes[key]
             labels = [
                 n
                 for n in catalog.definition.industries
@@ -448,7 +465,9 @@ def recognize(
         edition=edition,
         topics=topics,
         industry=industry,
-        classification_revision=catalog.revision if catalog and industry else None,
+        classification_revision=catalog.revision
+        if catalog and (industry or attributes)
+        else None,
         language=language,
         attributes=attributes,
     )

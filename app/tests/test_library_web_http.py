@@ -156,6 +156,7 @@ async def test_recognize_then_upload_with_the_confirmed_description(api):
             "subject": "300750.SZ",
             "doc_type": "research_company",
             "disclosed_on": "2026-10-20",
+            "classification_revision": 1,
             "attributes": json.dumps(
                 {"institution": "华泰证券", "rating": "买入"}, ensure_ascii=False
             ),
@@ -1674,3 +1675,101 @@ async def test_shelf_filters_closed_and_open_attributes_on_the_same_release(api)
         ).status_code == 422
         state["user"] = "bob"
         assert await select(filters) == 0
+
+
+async def test_release_controls_new_descriptions_and_filters_without_restarting(
+    api, db
+):
+    from uuid import uuid4
+
+    from test_classification_admin import BASE, add, grant
+
+    from app.domain.user_library import Description, DescriptionFilter
+
+    c, state, services = api
+    await grant(db, state["admin"])
+    services.api.dependency_overrides[user_data_admin_routes.require_knowbase_admin] = (
+        lambda: SimpleNamespace(subject=state["admin"], roles=("knowbase.knowledge",))
+    )
+
+    async def rule(code, expected=200, **patch):
+        catalog = (await c.get(BASE)).json()
+        field = next(r for r in catalog["dimensions"] if r["code"] == code)
+        node = {
+            k: field[k]
+            for k in ("code", "active", "required", "when", "disabled", "choices")
+        }
+        saved = await c.post(
+            BASE + "/draft",
+            json={
+                **add(),
+                "base": catalog["revision"],
+                "node": {**node, "kind": "dimension", **patch},
+            },
+        )
+        assert saved.status_code == expected, saved.text
+        if expected == 200:
+            operation = saved.json()["operation"]
+            preview = (await c.get(BASE + "/preview/" + operation)).json()
+            result = await c.post(
+                BASE + "/publish",
+                json=dict(
+                    change=operation, operation=str(uuid4()), preview=preview["digest"]
+                ),
+            )
+            assert result.status_code == 200, result.text
+
+    async def upload(rev, status=201, **attrs):
+        r = await c.post(
+            f"{WEB}/materials",
+            params=dict(
+                name="新增维度.csv",
+                doc_type="research_company",
+                classification_revision=rev,
+                attributes=json.dumps(attrs),
+                confirm=True,
+            ),
+            content=CSV,
+        )
+        assert r.status_code == status, r.text
+
+    async with c:
+        v = (await c.get(f"{WEB}/vocabulary")).json()
+        existing = next(f for f in v["attributes"] if f["code"] == "market")
+        await rule(
+            "market",
+            choices=[*existing["choices"], dict(code="local", label="新增市场")],
+        )
+        await rule("depth", when=dict(field="market", value="local"), required=True)
+        await rule("market", expected=422, when=dict(field="depth", value="deep"))
+        await rule("market", expected=422, disabled=["local"])
+        await upload(1, 409, market="local")
+        await upload(3, 422, market="local")
+        await upload(3, 422, market="cn", depth="deep")
+        await upload(3, market="cn")
+        selected = {"market": "local", "depth": "deep"}
+        await upload(3, market="local", depth="deep")
+        for values, expected in (({"depth": "deep"}, 422), (selected, 200)):
+            r = await c.get(
+                f"{WEB}/materials",
+                params=dict(
+                    doc_class="research",
+                    attributes=json.dumps(dict(revision=3, values=values)),
+                ),
+            )
+            assert r.status_code == expected, r.text
+            if expected == 200:
+                assert r.json()["total"] == 1
+        current = await services.library.repo.classification()
+        q = DescriptionFilter(
+            doc_type="research", classification_revision=3, attributes=selected
+        )
+        assert q.matches(
+            Description(doc_type="research_company", attributes=dict(selected)), current
+        )
+        await rule("depth", required=False, when=None)
+        await rule("market", disabled=["local"])
+        await upload(5, 422, market="local")
+        data = (await c.get(f"{WEB}/vocabulary")).json()
+        m = next(f for f in data["attributes"] if f["code"] == "market")
+        assert m["choices"] == existing["choices"]

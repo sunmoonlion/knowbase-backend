@@ -123,6 +123,9 @@ class UserLibraryService:
         definition = catalog.definition
         return {
             **snapshot(),
+            "attributes": [
+                r.model_dump(mode="json") for r in definition.fields.values()
+            ],
             "classification_revision": catalog.revision,
             "industries": [
                 node.model_dump(include={"code", "parent", "label", "active"})

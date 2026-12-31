@@ -262,3 +262,55 @@ async def test_removed_scope_does_not_confer_edit_rights(editor, db):
     await grant(db, user.subject, industry="ind_9999")
     assert (await c.post(BASE + "/draft", json=add())).status_code == 403
     assert (await c.get(BASE)).status_code == 403
+
+
+async def test_dimension_rules_use_same_draft_rights_snapshot_and_receipt(editor, db):
+    c, user = editor
+    await grant(db, user.subject)
+    state = (await c.get(BASE)).json()
+    assert "dimensions" in state
+    rules = {r["code"]: r for r in state["dimensions"]}
+    assert len(rules) == 7
+    node = dict(
+        kind="dimension",
+        code="market",
+        required=True,
+        active=True,
+        choices=[
+            *rules["market"]["choices"],
+            {"code": "new_local", "label": "本地测试"},
+        ],
+    )
+    body = {**add(), "node": node}
+    user.subject = "specialist"
+    await grant(db, user.subject, industry="ind_0021")
+    assert (await c.post(BASE + "/draft", json=body)).status_code == 403
+    user.subject = "editor"
+    for invalid in (
+        {"when": {"field": "market", "value": "cn"}},
+        {"disabled": ["unknown"]},
+        {"choices": []},
+        {"active": False},
+    ):
+        r = await c.post(BASE + "/draft", json={**add(), "node": {**node, **invalid}})
+        assert r.status_code == 422, r.text
+    changed = await c.post(BASE + "/draft", json=body)
+    assert changed.status_code == 200, changed.text
+    preview = (await c.get(BASE + "/preview/" + body["operation"])).json()
+    assert preview["previous"]["required"] is False
+    assert preview["impact"] == {"assigned": 0}
+    release = dict(
+        operation=str(uuid4()), change=body["operation"], preview=preview["digest"]
+    )
+    posted = await c.post(BASE + "/publish", json=release)
+    assert posted.status_code == 200, posted.text
+    assert (
+        await c.get(BASE + "/receipts/" + release["operation"])
+    ).json() == posted.json()
+    now = (await c.get(BASE)).json()
+    assert now["revision"] == 2 and now["definition"]["program"] == 2
+    market = next(r for r in now["dimensions"] if r["code"] == "market")
+    assert market["required"] and market["choices"][-1]["code"] == "new_local"
+    assert (await c.get(BASE, params={"revision": 1})).json()["dimensions"] == state[
+        "dimensions"
+    ]

@@ -1,6 +1,6 @@
 """Resolve one immutable catalog before interpreting user-supplied codes."""
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.classification import Catalog, Definition
@@ -45,5 +45,27 @@ async def catalog(
         or fingerprint(source.snapshot) != term.digest
         or source.snapshot.get(term.code) != concept.attributes
     ):
+        raise unavailable
+    policies = definition.policies
+    semantics = await session.get(SemanticSource, (policies.source, policies.revision))
+    if (
+        not semantics
+        or semantics.digest != policies.digest
+        or fingerprint(semantics.snapshot) != policies.digest
+    ):
+        raise unavailable
+    bindings = await session.scalar(
+        select(func.count())
+        .select_from(SemanticConcept)
+        .where(
+            SemanticConcept.source == policies.source,
+            SemanticConcept.revision == policies.revision,
+            SemanticConcept.kind == "dimension",
+            SemanticConcept.attributes == SemanticSource.snapshot[SemanticConcept.code],
+            SemanticSource.source == SemanticConcept.source,
+            SemanticSource.revision == SemanticConcept.revision,
+        )
+    )
+    if bindings != len(policies.rules):
         raise unavailable
     return Catalog(row.revision, definition)

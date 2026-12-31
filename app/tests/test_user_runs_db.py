@@ -1483,7 +1483,9 @@ async def test_purge_removes_research_authorship_fields(world):
     material, _ = await world.upload(
         ALICE,
         description=Description(
-            doc_type="research_company", attributes={"analysts": ["Synthetic Author"]}
+            doc_type="research_company",
+            classification_revision=1,
+            attributes={"analysts": ["Synthetic Author"]},
         ),
     )
     assert await world.runs.purge_material(

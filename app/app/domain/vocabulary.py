@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from app.domain.attribute_rules import Attribute, Option, applicable
+from app.domain.attribute_rules import DOCUMENT_FIELDS, applicable
 from app.domain.classification import INDUSTRY_PATTERN
 
 VOCAB_VERSION = 2
@@ -128,75 +128,6 @@ TOPICS: dict[str, str] = {
 }
 
 LANGUAGES: dict[str, str] = {"zh": "中文", "en": "英文", "other": "其他"}
-
-# SDD 0049 的初始字段与语义。登记和检索共用同一份定义。
-DOCUMENT_FIELDS: dict[str, Attribute] = {
-    spec.code: spec
-    for spec in (
-        Attribute(
-            code="institution",
-            label="来源机构",
-            applies_to="research",
-            operator="substring",
-        ),
-        Attribute(
-            code="analysts",
-            label="研究员",
-            applies_to="research",
-            operator="includes",
-            max_items=20,
-        ),
-        Attribute(code="rating", label="评级", applies_to="research", operator="equal"),
-        Attribute(
-            code="market",
-            label="市场",
-            applies_to="research",
-            operator="equal",
-            choices=(
-                Option(code="cn", label="A股"),
-                Option(code="hk", label="港股"),
-                Option(code="us", label="美股"),
-                Option(code="other", label="其他"),
-            ),
-        ),
-        Attribute(
-            code="depth",
-            label="深度",
-            applies_to="research",
-            operator="equal",
-            choices=(
-                Option(code="deep", label="深度"),
-                Option(code="regular", label="一般"),
-            ),
-        ),
-        Attribute(
-            code="frequency",
-            label="更新频率",
-            applies_to="research",
-            operator="equal",
-            choices=(
-                Option(code="daily", label="日"),
-                Option(code="weekly", label="周"),
-                Option(code="monthly", label="月"),
-                Option(code="quarterly", label="季"),
-                Option(code="yearly", label="年"),
-                Option(code="irregular", label="不定期"),
-            ),
-        ),
-        Attribute(
-            code="forecast",
-            label="盈利预测",
-            applies_to="research",
-            operator="includes",
-            max_items=20,
-            choices=(
-                Option(code="initiation", label="首次覆盖"),
-                Option(code="rating_change", label="评级变动"),
-                Option(code="estimate_change", label="预测变动"),
-            ),
-        ),
-    )
-}
 
 # 格式：和上传收的内容类型对得上（pdf、Excel、CSV、文本、Markdown），外加网页
 FORMATS: dict[str, str] = {
