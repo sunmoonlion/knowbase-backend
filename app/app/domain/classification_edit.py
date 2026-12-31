@@ -6,8 +6,12 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from app.domain.classification import (
+    Affiliation,
+    Catalog,
     Correspondence,
+    Criterion,
     Definition,
+    Facts,
     Industry,
     IndustryCode,
     Node,
@@ -118,3 +122,67 @@ def revise(base: Definition, node: dict, place_before: str | None) -> Definition
     if result == base:
         raise ValueError("no change")
     return result
+
+
+class Group(Record):
+    industry: IndustryCode
+    specialty: SpecialtyCode | None
+
+
+class Example(Record):
+    groups: tuple[Group, Group]
+    # Both original groups, followed by the second industry with the first specialty.
+    results: tuple[bool, bool, bool]
+
+
+def example_for(current: Catalog, focus: str | None = None) -> Example | None:
+    """Use public codes to illustrate a two-group object. Never sample customer data."""
+    definition = current.definition
+    active = [n for n in definition.specialties if n.active]
+    if not active:
+        return None
+    source = next((n for n in active if focus in (n.code, n.industry)), active[0])
+    second = next((n for n in active if n.industry != source.industry), None)
+    other = (
+        second.industry
+        if second
+        else next(
+            (
+                n.code
+                for n in definition.industries
+                if n.active and n.code != source.industry
+            ),
+            None,
+        )
+    )
+    if not other:
+        return None
+    pair = (
+        Group(industry=source.industry, specialty=source.code),
+        Group(industry=other, specialty=second.code if second else None),
+    )
+    data = Facts(
+        None,
+        tuple(
+            Affiliation(g.industry, g.industry, (g.specialty,) if g.specialty else ())
+            for g in pair
+        ),
+    )
+
+    def matches(industry: str, specialty: str | None) -> bool:
+        clause = Criterion(
+            services=(industry,), specialties=(specialty,) if specialty else ()
+        )
+        d = current.decide(current.revision, (clause,), data)
+        if d.status not in ("yes", "no"):
+            raise ValueError("invalid public catalog example")
+        return d.status == "yes"
+
+    return Example(
+        groups=pair,
+        results=(
+            matches(source.industry, source.code),
+            matches(other, pair[1].specialty),
+            matches(other, source.code),
+        ),
+    )

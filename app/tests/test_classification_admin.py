@@ -314,3 +314,35 @@ async def test_dimension_rules_use_same_draft_rights_snapshot_and_receipt(editor
     assert (await c.get(BASE, params={"revision": 1})).json()["dimensions"] == state[
         "dimensions"
     ]
+
+
+async def test_preview_exercises_the_same_groups_before_and_after_release(editor, db):
+    c, user = editor
+    await grant(db, user.subject)
+    assert (await c.get(BASE)).json()["example"] is None
+    for rev, industry in enumerate(("ind_0021", "ind_0022"), start=1):
+        req = {
+            **add(),
+            "base": rev,
+            "node": dict(
+                kind="specialty",
+                industry=industry,
+                label="业务复核",
+                meaning="核对本行业业务",
+                boundary="只查所选范围",
+            ),
+        }
+        draft = (await c.post(BASE + "/draft", json=req)).json()
+        preview = (await c.get(BASE + "/preview/" + draft["operation"])).json()
+        example = preview["example"]
+        assert example["groups"][0]["specialty"] == draft["node"]["code"]
+        assert example["groups"][0]["industry"] == industry
+        assert example["results"] == [True, True, False]
+        release = dict(
+            change=draft["operation"], preview=preview["digest"], operation=str(uuid4())
+        )
+        assert (await c.post(BASE + "/publish", json=release)).status_code == 200
+        published = (await c.get(BASE)).json()["example"]
+        assert published["results"] == example["results"]
+    assert {x["industry"] for x in published["groups"]} == {"ind_0021", "ind_0022"}
+    assert len({x["specialty"] for x in published["groups"]}) == 2

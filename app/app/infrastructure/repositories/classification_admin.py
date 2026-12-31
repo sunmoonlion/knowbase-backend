@@ -18,8 +18,10 @@ from app.domain.classification import Catalog, Definition, Industry, Specialty
 from app.domain.classification_edit import (
     DimensionDraft,
     Edit,
+    Example,
     Publish,
     SpecialtyDraft,
+    example_for,
     revise,
 )
 from app.domain.document_dimensions import Dimension
@@ -88,6 +90,7 @@ class Adoption(TypedDict):
 
 
 class Overview(TypedDict):
+    example: Example | None
     revision: int
     definition: Definition
     dimensions: list[Dimension]
@@ -98,6 +101,7 @@ class Overview(TypedDict):
 
 
 class Preview(TypedDict):
+    example: Example | None
     change: UUID
     base: int
     previous: Industry | Specialty | Dimension | None
@@ -191,6 +195,7 @@ class Editor:
             for row in await self.db.scalars(pending)
         ]
         return Overview(
+            example=example_for(current),
             revision=current.revision,
             definition=current.definition,
             dimensions=[r.bind() for r in current.definition.policies.rules],
@@ -385,7 +390,11 @@ class Editor:
                     )
                 )
             ).scalar_one()
+        example = example_for(Catalog(head.base + 1, definition), code)
+        if example and (not all(example.results[:2]) or example.results[2]):
+            raise ValidationError("Check affiliation rules", "classification_invalid")
         view = Preview(
+            example=example,
             change=operation,
             base=change.base,
             previous=before,
@@ -397,6 +406,7 @@ class Editor:
                     change=str(operation),
                     actor=self.actor,
                     revision=head.base,
+                    example=example.model_dump(mode="json") if example else None,
                     definition=definition.model_dump(mode="json"),
                     impact=impact,
                 )
