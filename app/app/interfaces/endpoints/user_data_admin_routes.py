@@ -23,11 +23,14 @@ from app.application.services.user_run_service import UserRunService
 from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.classification_edit import Edit, Publish
 from app.domain.security import Principal
+from app.domain.standard_release import Impact, ReviewReceipt
+from app.domain.standard_release import Review as StandardReview
 from app.domain.standard_trial import Edit as MappingEdit
 from app.domain.standard_trial import Trial
 from app.domain.user_data import QUOTA_BYTES
 from app.domain.vocabulary import VOCAB_VERSION
 from app.infrastructure.repositories import standard_fields as sf
+from app.infrastructure.repositories import standard_reviews as sr
 from app.infrastructure.repositories import standard_work as sw
 from app.infrastructure.repositories.classification_admin import (
     DraftReceipt,
@@ -305,9 +308,25 @@ async def standard_trial(request: Trial, user: Viewer, db: DB) -> sw.Receipt:
     return await _call(lambda: sw.submit(db, user, request))
 
 
+@router.get("/standards/impact/{draft}")
+async def standard_impact(
+    draft: UUID, user: Viewer, db: DB, offset: int = Query(0, ge=0, le=2147483647)
+) -> Impact:
+    """标准化岗复核前逐页核对当前试算和全部受影响的资料版。"""
+    return await _call(lambda: sr.impact(db, user, draft, offset))
+
+
+@router.post("/standards/reviews")
+async def standard_review(
+    request: StandardReview, user: Viewer, db: DB
+) -> ReviewReceipt:
+    """复核人按试算与影响清单给出同意或退回依据。"""
+    return await _call(lambda: sr.review(db, user, request))
+
+
 @router.get("/standards/receipts/{operation}")
 async def standard_receipt(operation: UUID, user: Viewer, db: DB) -> sw.Receipt:
-    """断线后由原经办人只按操作号查回保存或试算回执。"""
+    """断线后由原经办人只按操作号查回保存、试算或复核回执。"""
     result = await sw.receipt(db, user, operation)
     if not result:
         raise NotFoundError()

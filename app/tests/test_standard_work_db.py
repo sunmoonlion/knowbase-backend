@@ -267,11 +267,15 @@ async def test_unproven_rules_have_no_effects(editor, db, world, monkeypatch, pr
 
 
 async def test_upgrade_and_refuse_to_lose_a_trial(editor, db, world, monkeypatch):
-    script = next((ROOT / "alembic/versions").glob("*_0055_standard_work.py"))
+    scripts = [
+        next((ROOT / "alembic/versions").glob(f"*_{n}_*.py")) for n in ("0055", "0057")
+    ]
 
     async def migrate(direction):
         async with db() as session, session.begin():
-            await (await session.connection()).run_sync(_run, [script], direction)
+            await (await session.connection()).run_sync(
+                _run, scripts if direction == "upgrade" else scripts[::-1], direction
+            )
 
     client, user = editor
     change = await prepare(editor, db, world, monkeypatch)

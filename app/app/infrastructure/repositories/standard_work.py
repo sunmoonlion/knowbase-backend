@@ -7,9 +7,11 @@ from sqlalchemy import column, exists, select, table, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.dto.standard_check import Separation
 from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.domain.security import Principal
 from app.domain.semantic_catalog import fingerprint
+from app.domain.standard_release import ReviewReceipt
 from app.domain.standard_rule import Operand, targets
 from app.domain.standard_trial import (
     Draft,
@@ -57,21 +59,40 @@ class Rules(BaseModel):
     more: bool
 
 
-Receipt = Draft | TrialReceipt
+Receipt = Draft | TrialReceipt | ReviewReceipt
 READ_RECEIPT = TypeAdapter(Receipt)
 
 
-async def can_draft(db: AsyncSession, actor: Principal) -> bool:
+class Authority(BaseModel):
+    can_draft: bool = False
+    can_review: bool = False
+    can_publish: bool = False
+
+    def may_act(self, kind: str) -> bool:
+        if kind in ("trial", "draft"):
+            return self.can_draft
+        if kind == "review":
+            return self.can_review
+        return False
+
+
+async def authority(db: AsyncSession, actor: Principal) -> Authority:
     if actor.roles != ("knowbase.standards",):
         raise ForbiddenError()
-    return bool(
-        await db.scalar(
-            text("""
-        SELECT can_draft FROM standard_authority WHERE subject=:actor FOR SHARE
+    rights = (
+        (
+            await db.execute(
+                text("""
+        SELECT can_draft,can_review,can_publish FROM standard_authority
+        WHERE subject=:actor FOR SHARE
     """),
-            {"actor": actor.subject},
+                {"actor": actor.subject},
+            )
         )
+        .mappings()
+        .one_or_none()
     )
+    return Authority.model_validate(rights) if rights else Authority()
 
 
 async def original(db: AsyncSession, evidence: Evidence) -> list[RawFact]:
@@ -121,7 +142,7 @@ async def latest(
 
 
 async def revision(db: AsyncSession, actor: Principal, draft: UUID) -> Revision:
-    await can_draft(db, actor)
+    await authority(db, actor)
     data = await latest(db, draft=draft)
     if not data:
         raise NotFoundError()
@@ -140,7 +161,7 @@ async def selected_table(db: AsyncSession, source: Evidence) -> bool:
 
 
 async def choices(db: AsyncSession, actor: Principal, row: UUID) -> Choices:
-    granted = await can_draft(db, actor)
+    granted = (await authority(db, actor)).can_draft
     evidence = await source(db, actor, row)
     selected = evidence.raw
     raw = await original(db, evidence)
@@ -175,7 +196,7 @@ async def choices(db: AsyncSession, actor: Principal, row: UUID) -> Choices:
 
 
 async def rules(db: AsyncSession, actor: Principal, offset: int) -> Rules:
-    allowed = await can_draft(db, actor)
+    allowed = (await authority(db, actor)).can_draft
     # Apply the public source check before counting or paging any draft.
     w = table(
         "standard_work",
@@ -224,12 +245,13 @@ async def rules(db: AsyncSession, actor: Principal, offset: int) -> Rules:
 async def receipt(
     db: AsyncSession, actor: Principal, operation: UUID, *, request: str | None = None
 ) -> Receipt | None:
-    if not await can_draft(db, actor):
+    rights = await authority(db, actor)
+    if not (rights.can_draft or rights.can_review or rights.can_publish):
         raise ForbiddenError()
     saved = (
         await db.execute(
             text("""
-        SELECT actor,row_id,request_digest,receipt
+        SELECT kind,actor,row_id,request_digest,receipt
           FROM standard_work WHERE operation=:op
     """),
             dict(op=operation),
@@ -239,6 +261,8 @@ async def receipt(
         return None
     if saved.actor != actor.subject:
         raise NotFoundError()
+    if not rights.may_act(saved.kind):
+        raise ForbiddenError()
     await source(db, actor, saved.row_id)
     if request and request != saved.request_digest:
         raise conflict("standard_operation", "The request differs from its original")
@@ -303,6 +327,8 @@ async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> R
     # A short editorial transaction serializes revision checks, uniqueness and
     # receipts across both actions. No worker or external call runs under it.
     await db.execute(text("SELECT pg_advisory_xact_lock(4912,1)"))
+    if not (await authority(db, actor)).can_draft:
+        raise ForbiddenError()
     request = fingerprint(command.model_dump(mode="json"))
     saved = await receipt(db, actor, command.operation, request=request)
     if saved:
@@ -330,11 +356,24 @@ async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> R
             item_description(evidence.item),
             row,
         )
+    await record(db, actor, result, row, request)
+    return result
+
+
+async def record(
+    db: AsyncSession,
+    actor: Principal,
+    result: Receipt,
+    row: UUID,
+    request: str,
+    verification: Separation | None = None,
+) -> None:
     await db.execute(
         text("""
        INSERT INTO standard_work(
-           operation,actor,kind,draft,version,row_id,request_digest,receipt)
-       VALUES(:op,:actor,:kind,:draft,:version,:row,:digest,CAST(:receipt AS jsonb))
+           operation,actor,kind,draft,version,row_id,request_digest,receipt,verification)
+       VALUES(:op,:actor,:kind,:draft,:version,:row,:digest,
+             CAST(:receipt AS jsonb),CAST(:verification AS jsonb))
     """),
         dict(
             op=result.operation,
@@ -345,7 +384,7 @@ async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> R
             row=row,
             digest=request,
             receipt=result.model_dump_json(),
+            verification=verification.model_dump_json() if verification else None,
         ),
     )
     await db.commit()
-    return result

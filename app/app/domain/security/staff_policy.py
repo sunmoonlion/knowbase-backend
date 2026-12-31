@@ -123,6 +123,12 @@ ACTIONS = {
     "standard_trial": [
         "knowbase.standards"
     ],
+    "standard_impact": [
+        "knowbase.standards"
+    ],
+    "standard_review": [
+        "knowbase.standards"
+    ],
     "standard_receipt": [
         "knowbase.standards"
     ],
@@ -189,4 +195,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "f57c82a317feff950e784f18aba66b3db00ddb4c165a72e0995adf0da4db30de"
+VERSION = "40fe4a209800cf62cda94ae1d4d3db165cfe36c34471ea0943a799e775f42032"
