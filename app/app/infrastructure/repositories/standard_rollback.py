@@ -15,6 +15,7 @@ from app.domain.user_data import UserDataError, conflict
 from app.domain.user_facts import RawFact, StandardFact
 from app.domain.user_library import PUBLIC_OWNER
 from app.infrastructure.models.user_data import ApprovedReading
+from app.infrastructure.repositories.reading_corrections import corrected
 from app.infrastructure.repositories.standard_fields import (
     Item,
     Raw,
@@ -274,3 +275,4 @@ async def apply(db: AsyncSession, plan: Plan, operation: UUID) -> None:
                 """),
                     values,
                 )
+            await corrected(db, operation, c.version, c.current, c.replacement)

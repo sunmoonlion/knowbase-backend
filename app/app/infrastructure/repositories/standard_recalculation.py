@@ -13,6 +13,7 @@ from app.domain.statement_mapping import ACCOUNTS, printed_key
 from app.domain.user_data import UserDataError
 from app.domain.user_library import PUBLIC_OWNER, Rendition
 from app.infrastructure.models.user_data import ApprovedReading
+from app.infrastructure.repositories.reading_corrections import corrected
 from app.infrastructure.repositories.standard_fields import (
     Evidence,
     Item,
@@ -183,4 +184,5 @@ async def recalculate(db: AsyncSession, task: Task) -> Outcome:
         )
     )
     await db.flush()
+    await corrected(db, task.id, version.id, table.id, new.id)
     return Outcome("applied", result=new.id)

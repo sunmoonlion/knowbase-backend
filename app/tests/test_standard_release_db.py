@@ -36,7 +36,9 @@ async def proposed(editor, db, world, monkeypatch, *, all_subjects=False):
     client, actor = editor
     change = await prepare(editor, db, world, monkeypatch)
     if all_subjects:
-        change["rule"]["subject"] = None
+        rule = change["rule"]
+        assert isinstance(rule, dict)
+        rule["subject"] = None
     await allow(db, actor)
     draft = await submit(client, SAVE, change)
     result = await submit(client, TRY, trial(draft))
@@ -105,6 +107,7 @@ def registry(monkeypatch):
     replies = []
 
     class Service:
+        calls = replies
         eligible = True
         mismatch = False
         delay = 0
@@ -127,8 +130,7 @@ def registry(monkeypatch):
             )
 
     service = Service()
-    service.calls = replies
-    monkeypatch.setattr(standard_staff, "_client", lambda: service)
+    monkeypatch.setattr(standard_staff, "service_client", lambda *args: service)
     return service
 
 

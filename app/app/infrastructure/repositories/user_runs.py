@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import cast
 
 from sqlalchemy import (
+    Select,
     and_,
     case,
     delete,
@@ -93,6 +94,7 @@ from app.infrastructure.repositories import (
     authorizations,
     platform_consent,
     reading_orders,
+    returned_facts,
     statement_tables,
 )
 from app.infrastructure.repositories.user_library import (
@@ -160,7 +162,9 @@ class SqlUserRunRepository:
     # —— 依据与读法 ——
 
     @staticmethod
-    def _active_use(subject: str, item: uuid.UUID, use: str, version_no: int | None):
+    def active_use(
+        subject: str, item: uuid.UUID, use: str, version_no: int | None
+    ) -> Select[tuple[uuid.UUID]]:
         query = select(UserDataUse.id).where(
             UserDataUse.subject == subject,
             UserDataUse.item_id == item,
@@ -176,7 +180,7 @@ class SqlUserRunRepository:
     ) -> bool:
         """这个人对这份资料有没有这条有效的同意依据；给了版本号的只认该版。"""
         async with self._sessions()() as session:
-            query = self._active_use(subject, uuid.UUID(material_id), use, version_no)
+            query = self.active_use(subject, uuid.UUID(material_id), use, version_no)
             return await session.scalar(query) is not None
 
     async def items_read(
@@ -702,7 +706,7 @@ class SqlUserRunRepository:
             # A hide and a new grant must serialize on the same display record.
             for entry in grant.items:
                 if entry.basis == "display" and not await session.scalar(
-                    self._active_use(
+                    self.active_use(
                         grant.beneficiary,
                         uuid.UUID(entry.material_id),
                         entry.basis_ref,
@@ -942,7 +946,7 @@ class SqlUserRunRepository:
             )
             if stored is None:
                 if not await session.scalar(
-                    self._active_use(
+                    self.active_use(
                         subject,
                         consent.read.material_id,
                         "app:knowbench",
@@ -1123,6 +1127,7 @@ class SqlUserRunRepository:
         beneficiary: str,
         reader_role: str,
         access_id: uuid.UUID | None = None,
+        facts: tuple[FactRow, ...] = (),
     ) -> None:
         async with self._sessions()() as session:
             key = uuid.UUID(grant_id)
@@ -1151,6 +1156,17 @@ class SqlUserRunRepository:
             session.add(
                 UserDataRead(
                     id=access_id or uuid.uuid4(),
+                    reading=await returned_facts.evidence(
+                        session,
+                        key,
+                        beneficiary,
+                        uuid.UUID(material_id),
+                        version_no,
+                        sha256,
+                        facts,
+                    )
+                    if facts
+                    else None,
                     at=at,
                     owner_subject=owner,
                     app=acting_app,

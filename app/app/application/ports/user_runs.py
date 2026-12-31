@@ -187,6 +187,7 @@ class UserRunRepository(Protocol):
         beneficiary: str,
         reader_role: str,
         access_id: uuid.UUID | None = None,
+        facts: tuple[FactRow, ...] = (),
     ) -> None: ...
 
     async def reads_of(

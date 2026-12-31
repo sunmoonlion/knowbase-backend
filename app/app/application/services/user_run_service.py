@@ -1203,7 +1203,7 @@ class UserRunService:
         query: FactQuery,
     ) -> list[FactRow]:
         """查这次运行钉住的那几份的事实：钉了表格读法的查那一版，没钉的查那个内容版本
-        当前获准的表格读法（出处里写明用的哪一版读法）；每份留一条读数。"""
+        当前获准的表格读法（出处里写明用的哪一版读法）；按实际返回的每份表格版留读数。"""
         query = query.checked()
         covered: dict[InputPin, tuple[RunGrant, GrantItem, ContentVersion]] = {}
         for grant in await self._run_grants(executor_app, beneficiary, run_ref):
@@ -1233,15 +1233,21 @@ class UserRunService:
             return []
         rows = await self.runs.facts(query, pins=list(covered))
         for pin, (grant, item, version) in covered.items():
-            if any(
-                r.material_id == pin.material_id
-                and r.version_no == pin.version_no
-                and (
-                    pin.rendition_kind != "table" or r.rendition_no == pin.rendition_no
+            tables: dict[int, list[FactRow]] = {}
+            for row in rows:
+                if (
+                    row.material_id == pin.material_id
+                    and row.version_no == pin.version_no
+                    and (
+                        pin.rendition_kind != "table"
+                        or row.rendition_no == pin.rendition_no
+                    )
+                ):
+                    tables.setdefault(row.rendition_no, []).append(row)
+            for returned in tables.values():
+                await self._log(
+                    grant, item, version, reader, "rendition", facts=tuple(returned)
                 )
-                for r in rows
-            ):
-                await self._log(grant, item, version, reader, "rendition")
         return rows
 
     async def query_market(
@@ -1871,9 +1877,11 @@ class UserRunService:
         reader: str,
         operation: str,
         access_id: uuid.UUID | None = None,
+        facts: tuple[FactRow, ...] = (),
     ) -> None:
         await self.runs.record_read(
             access_id=access_id,
+            facts=facts,
             owner=item.content_owner,
             material_id=item.material_id,
             version_no=version.version_no,

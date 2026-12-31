@@ -18,9 +18,9 @@ from app.domain.public_access import PublicGate
 from app.domain.security import Principal
 from app.domain.user_data import Owner
 from app.infrastructure.repositories import library_favorites as repo
+from app.infrastructure.security.public_access import public_gate
 from app.infrastructure.security.user_token import require_user_owner
 from app.infrastructure.storage.postgres import get_db_session
-from app.interfaces.endpoints.public_access import public_gate
 from app.interfaces.endpoints.user_data_errors import call
 from app.interfaces.endpoints.user_library_routes import get_user_library_service
 from app.interfaces.http.internal.host_guard import internal_host_only

@@ -27,6 +27,7 @@ from app.infrastructure.repositories.user_resolution import (
     SqlUserResolutionRepository,
 )
 from app.infrastructure.repositories.user_runs import SqlUserRunRepository
+from app.infrastructure.security.public_access import public_gate
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
     require_read_service,
@@ -34,7 +35,6 @@ from app.infrastructure.security.relation_auth import (
 )
 from app.infrastructure.security.user_token import require_user_owner
 from app.infrastructure.storage.postgres import get_postgres
-from app.interfaces.endpoints.public_access import public_gate
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.http.internal.host_guard import internal_host_only
 from app.interfaces.schemas.data_request import FactRequest

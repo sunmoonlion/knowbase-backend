@@ -23,6 +23,7 @@ RETURN_FIELDS = {
         "markOperation",
         "favoriteOperation",
         "readingOperation",
+        "correction",
         "method_kind",
         "method_holding",
     ),
@@ -81,6 +82,10 @@ def web_return(value: str, fallback: str) -> str:
     ):
         return parsed.path
     if page == "library":
+        if "correction" in loc and (
+            len(loc) != 1 or not UUID_PATH.fullmatch(loc["correction"])
+        ):
+            return parsed.path
         if "method_kind" in loc or "method_holding" in loc:
             if (
                 loc.get("method_kind") not in {"tool", "expert"}

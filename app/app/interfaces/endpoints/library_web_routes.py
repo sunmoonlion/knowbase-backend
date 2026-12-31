@@ -14,8 +14,9 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.errors.exceptions import AppException
+from app.application.errors.exceptions import AppException, NotFoundError
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
@@ -35,6 +36,9 @@ from app.domain.platform_consent import PlatformAction, PlatformPreview, Platfor
 from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.security import Principal
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES
+from app.infrastructure.repositories.correction_access import Correction, visible
+from app.infrastructure.security.public_access import public_gate
+from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints import library_uploads
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
@@ -69,6 +73,7 @@ from app.interfaces.schemas.web_library import (
     WebEntryRead,
     WebShelfPage,
 )
+from core.config import get_settings
 
 router = APIRouter(prefix="/web/v1/library", tags=["Web 资料库"])
 router.include_router(library_uploads.router)
@@ -79,6 +84,20 @@ ACTING_APP = "knowbase"
 WebUser = Annotated[Principal, Depends(get_web_current_user)]
 Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
 Runs = Annotated[UserRunService, Depends(get_user_run_service)]
+
+
+@router.get("/corrections/{event}")
+async def correction(
+    event: UUID,
+    user: WebUser,
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Correction:
+    response.headers["Cache-Control"] = "private, no-store"
+    result = await visible(db, user.subject, event, public_gate(get_settings()))
+    if not result:
+        raise NotFoundError()
+    return result
 
 
 async def _web_entry(

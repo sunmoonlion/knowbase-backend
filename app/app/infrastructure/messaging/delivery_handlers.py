@@ -27,10 +27,13 @@ async def ingest(session, payload):
 
 
 def get_delivery_handlers() -> dict[str, Handler]:
+    from app.infrastructure.messaging.reading_inbox import notify
     from app.infrastructure.repositories import standard_batches as batches
+    from app.infrastructure.repositories.reading_corrections import NOTIFY
 
     return {
         "knowledge.ingest.v1": ingest,
+        NOTIFY: notify,
         batches.DISPATCH: batches.dispatch,
         batches.CALCULATE: batches.calculate,
     }
