@@ -9,6 +9,7 @@ import httpx
 import pytest
 from display_support import choose_display, set_display
 from fastapi import FastAPI
+from original_sample import header, report_origin
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -961,20 +962,44 @@ async def test_knowfeed_delivers_public_originals_and_references(api):
     }
     state["service"] = "knowbench"
     denied = await client.post(
-        f"{BASE}/service/public-originals", params=params, content=CSV
+        f"{BASE}/service/public-originals",
+        params=params,
+        content=CSV,
+        headers=header(report_origin()),
     )
     assert (denied.status_code, denied.json()["code"]) == (403, "service_scope_denied")
     state["service"] = "knowfeed"
+    for invalid in ({}, {"X-SunMoon-Origin": "{}"}):
+        missing = await client.post(
+            f"{BASE}/service/public-originals",
+            params=params,
+            content=CSV,
+            headers=invalid,
+        )
+        assert missing.status_code == 422
     made = await client.post(
-        f"{BASE}/service/public-originals", params=params, content=CSV
+        f"{BASE}/service/public-originals",
+        params=params,
+        content=CSV,
+        headers=header(report_origin()),
     )
     assert made.status_code == 201, made.text
     assert made.json()["created"] is True and made.json()["version_no"] == 1
     again = await client.post(
-        f"{BASE}/service/public-originals", params=params, content=CSV
+        f"{BASE}/service/public-originals",
+        params=params,
+        content=CSV,
+        headers=header(report_origin()),
     )
     assert again.json()["created"] is False
     assert again.json()["material_id"] == made.json()["material_id"]
+    conflict = await client.post(
+        f"{BASE}/service/public-originals",
+        params=params,
+        content=CSV + b"42,43\n",
+        headers=header(report_origin()),
+    )
+    assert (conflict.status_code, conflict.json()["code"]) == (409, "original_review")
     refs = await client.post(
         f"{BASE}/service/public-originals/{made.json()['material_id']}/references",
         json={"version_no": 1, "references": [{"subject": "alice", "ref": "basis-1"}]},
@@ -1003,7 +1028,10 @@ async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
     state["service"] = "knowfeed"
     made = (
         await client.post(
-            f"{BASE}/service/public-originals", params=params, content=CSV
+            f"{BASE}/service/public-originals",
+            params=params,
+            content=CSV,
+            headers=header(report_origin()),
         )
     ).json()
     grant = await client.post(

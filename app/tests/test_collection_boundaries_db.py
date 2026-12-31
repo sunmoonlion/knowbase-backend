@@ -8,6 +8,7 @@ from datetime import date, timedelta
 
 import pytest
 from display_support import choose_display
+from original_sample import header, private_origin
 from test_durable_delivery_db import db as db
 from test_library_web_http import INTERNAL
 from test_library_web_http import api as api
@@ -76,6 +77,7 @@ async def test_collected_multipart_dates_processing_basis_and_retry(api):
         return await client.post(
             path,
             params=params(),
+            headers=header(private_origin()),
             files={"file": ("report.csv", CSV)},
             data={"beneficiaries": json.dumps(beneficiaries())},
         )
@@ -117,6 +119,7 @@ async def test_invalid_beneficiaries_are_422_not_500(api, content):
     response = await client.post(
         f"{INTERNAL}/service/collected-originals",
         params=params(),
+        headers=header(private_origin()),
         files={"file": ("report.csv", CSV)},
         data={"beneficiaries": content},
     )
@@ -130,6 +133,7 @@ async def test_collected_file_required(api):
     response = await client.post(
         f"{INTERNAL}/service/collected-originals",
         params=params(),
+        headers=header(private_origin()),
         files={"beneficiaries": (None, json.dumps(beneficiaries()))},
     )
     assert response.status_code == 422
@@ -146,6 +150,7 @@ async def test_collected_receipt_lists_only_latest_ready_readings_of_each_copy(a
         return await client.post(
             f"{INTERNAL}/service/collected-originals",
             params=params(),
+            headers=header(private_origin()),
             files={"file": ("report.csv", CSV)},
             data={"beneficiaries": json.dumps(bens)},
         )
@@ -208,6 +213,7 @@ async def test_a_removed_copy_does_not_block_the_other_beneficiaries(api):
         return await client.post(
             f"{INTERNAL}/service/collected-originals",
             params=params(),
+            headers=header(private_origin()),
             files={"file": ("report.csv", CSV)},
             data={"beneficiaries": json.dumps(bens)},
         )
@@ -240,6 +246,7 @@ async def test_bad_basis_or_description_is_refused_before_storing(api, change, c
     response = await client.post(
         f"{INTERNAL}/service/collected-originals",
         params=params(),
+        headers=header(private_origin()),
         files={"file": ("report.csv", CSV)},
         data={"beneficiaries": json.dumps([{**beneficiaries()[0], **change}])},
     )
@@ -261,6 +268,7 @@ async def test_valid_bases_are_kept_in_the_provenance(api):
     response = await client.post(
         f"{INTERNAL}/service/collected-originals",
         params=params(),
+        headers=header(private_origin()),
         files={"file": ("report.csv", CSV)},
         data={"beneficiaries": json.dumps(bens)},
     )
@@ -285,6 +293,7 @@ async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
         return await client.post(
             f"{INTERNAL}/service/collected-originals",
             params=params(),
+            headers=header(private_origin()),
             files={"file": ("report.csv", content)},
             data={"beneficiaries": json.dumps(people)},
         )

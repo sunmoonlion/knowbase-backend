@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime
 from typing import Protocol
 
+from app.application.original_delivery import Delivered, OriginalDelivery, Recipient
+from app.application.upload_preparation import UploadPreparation
 from app.domain.classification import Catalog
 from app.domain.display import (
     DisplayDecision,
@@ -17,6 +18,7 @@ from app.domain.display import (
     DisplayRequest,
     PreferenceDecision,
 )
+from app.domain.knowledge_identity import SourcePage
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.personal_table import TablePage, TableWindow
 from app.domain.user_library import (
@@ -33,26 +35,6 @@ from app.domain.user_library import (
     ShelfEntry,
     Use,
 )
-
-
-class CollectedBatch(Protocol):
-    async def find(
-        self, subject: str, item_ref: str
-    ) -> tuple[Material, ContentVersion] | None: ...
-    async def insert(
-        self, material: Material, version: ContentVersion, holding: Holding, use: Use
-    ) -> Material: ...
-    async def renditions(self, version_id: str) -> list[Rendition]: ...
-
-
-class PublicOriginalBatch(Protocol):
-    async def current(self) -> tuple[Material, ContentVersion] | None: ...
-    async def insert(
-        self, material: Material, version: ContentVersion, holding: Holding
-    ) -> Material: ...
-    async def append(
-        self, version: ContentVersion, description: Description
-    ) -> Material: ...
 
 
 class UserLibraryRepository(Protocol):
@@ -86,17 +68,12 @@ class UserLibraryRepository(Protocol):
         """版本号必须正好是当前的下一个，否则 409 `version_conflict`。"""
         ...
 
-    async def find_public(
-        self, channel: str, channel_doc_id: str
-    ) -> Material | None: ...
-
-    def public_batch(
-        self, channel: str, channel_doc_id: str
-    ) -> AbstractAsyncContextManager[PublicOriginalBatch]: ...
-
-    def collected_batch(
-        self, channel: str, channel_doc_id: str
-    ) -> AbstractAsyncContextManager[CollectedBatch]: ...
+    async def receive_original(
+        self,
+        delivery: OriginalDelivery,
+        targets: list[Recipient],
+        preparation: UploadPreparation,
+    ) -> list[Delivered]: ...
 
     async def renditions(self, version_id: str) -> list[Rendition]: ...
 
@@ -105,6 +82,15 @@ class UserLibraryRepository(Protocol):
     ) -> list[HoldingMatch]: ...
 
     async def get_material(self, material_id: str) -> Material | None: ...
+
+    async def sources(
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int,
+        holding_id: str | None,
+        page: int,
+    ) -> SourcePage | None: ...
 
     async def versions(self, material_id: str) -> list[ContentVersion]: ...
 

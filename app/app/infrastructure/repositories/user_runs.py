@@ -501,10 +501,14 @@ class SqlUserRunRepository:
             return _rendition(row) if row is not None else None
 
     async def facts(
-        self, query: FactQuery, *, rendition_ids: list[str] | None = None
+        self,
+        query: FactQuery,
+        *,
+        rendition_ids: list[str] | None = None,
+        first_release: bool = False,
     ) -> list[FactRow]:
         """按读法版本查（钉住的那几份）；`rendition_ids` 为空时查公开原件层全市场：
-        每份公开原件取当前版本最新就绪的表格读法。"""
+        公开原件按要求取首版或当前版，再选该版最新就绪的表格读法。"""
         table = UserDataFact if query.layer == "standard" else UserDataFactRaw
         latest = (
             select(func.max(UserDataRendition.rendition_no))
@@ -517,7 +521,7 @@ class SqlUserRunRepository:
             .scalar_subquery()
         )
         stmt = (
-            select(table, UserDataItem, UserDataRendition)
+            select(table, UserDataItem, UserDataRendition, UserDataVersion.disclosed_on)
             .join(UserDataRendition, UserDataRendition.id == table.rendition_id)
             .join(UserDataVersion, UserDataVersion.id == UserDataRendition.version_id)
             .join(UserDataItem, UserDataItem.id == table.item_id)
@@ -531,7 +535,9 @@ class SqlUserRunRepository:
                 UserDataItem.owner_subject == PUBLIC_OWNER,
                 UserDataItem.disabled_at.is_(None),
                 UserDataItem.purged_at.is_(None),
-                UserDataVersion.version_no == UserDataItem.current_version,
+                UserDataItem.deleted_at.is_(None),
+                UserDataVersion.version_no
+                == (1 if first_release else UserDataItem.current_version),
                 UserDataRendition.rendition_no == latest,
             )
         if query.subjects:
@@ -571,7 +577,7 @@ class SqlUserRunRepository:
         async with self._sessions()() as session:
             rows = await session.execute(stmt.limit(query.limit))
             out: list[FactRow] = []
-            for fact, item, rendition in rows.all():
+            for fact, item, rendition, disclosed in rows.all():
                 standard = query.layer == "standard"
                 out.append(
                     FactRow(
@@ -586,7 +592,7 @@ class SqlUserRunRepository:
                         consolidation=fact.consolidation,
                         material_id=str(item.id),
                         material_name=item.name,
-                        disclosed_on=item.disclosed_on,
+                        disclosed_on=disclosed,
                         version_no=fact.version_no,
                         rendition_no=rendition.rendition_no,
                         page=fact.page,

@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date
 
 import pytest
+from original_sample import report_origin
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -72,8 +73,10 @@ class World:
             gate=gate,
         )
 
-    async def deliver(self, content=CSV, references=None, doc="cninfo:1219876543"):
-        return await self.lib.deliver_public(
+    async def deliver(
+        self, content=CSV, references=None, doc="cninfo:1219876543", revision=1
+    ):
+        m, v, _ = await self.lib.deliver_public_with_receipt(
             "knowfeed",
             "cninfo",
             doc,
@@ -81,7 +84,14 @@ class World:
             content,
             REPORT_2025,
             source_url="https://www.cninfo.com.cn/x",
-            references=references,
+            origin=report_origin(revision=revision),
+        )
+        return (
+            m,
+            v,
+            await self.lib.add_public_references(
+                "knowfeed", m.id, v.version_no, references or []
+            ),
         )
 
     async def resolve(self, subject=ALICE):
@@ -121,7 +131,9 @@ def ask(version, basis, ref) -> list[GrantRequestItem]:
     ]
 
 
-async def test_one_copy_per_channel_document_and_corrections_are_versions(open_world):
+async def test_original_release_and_approved_correction_keep_prior_references(
+    open_world,
+):
     w = open_world
     material, v1, refs = await w.deliver(references=[(ALICE, "basis-1")])
     assert (material.owner, material.content_origin, material.license) == (
@@ -135,13 +147,15 @@ async def test_one_copy_per_channel_document_and_corrections_are_versions(open_w
     ]
     again, same, _ = await w.deliver(references=[(BOB, "basis-2")])
     assert (again.id, same.version_no) == (material.id, 1)
-    corrected, v2, _ = await w.deliver(content=CSV + b"9,9\n")
+    corrected, v2, _ = await w.deliver(content=CSV + b"9,9\n", revision=2)
     assert (corrected.id, v2.version_no) == (material.id, 2)
     # 引用在他名下的「为我采集的」，到交来的那一版
     entry = await w.lib.get(ALICE, material.id)
     assert (entry.category, entry.version.version_no) == ("collected", 1)
     await refused(
-        w.lib.deliver_public("knowmart", "cninfo", "x", "a.csv", CSV, REPORT_2025),
+        w.lib.deliver_public_with_receipt(
+            "knowmart", "cninfo", "x", "a.csv", CSV, REPORT_2025, origin=report_origin()
+        ),
         403,
         "service_scope_denied",
     )

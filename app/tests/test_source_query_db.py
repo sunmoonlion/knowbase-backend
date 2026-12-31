@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 from display_support import set_display
+from original_sample import private_origin
 from test_durable_delivery_db import db as db  # noqa: F401
 from test_user_resolution_db import World
 
@@ -67,6 +68,7 @@ async def test_query_resolves_only_its_own_supplier_response_not_nearby_text(db)
         "Wind-response.txt",
         b"synthetic provider response",
         [{"subject": "alice", "item_ref": "query:1", "prefill": raw}],
+        origin=private_origin(),
     )
     await set_display(w.lib, "alice", receipt["material_id"], "knowbench")
     current = await w.resolver.refresh_mine("alice", "knowbench", initial.id)
@@ -81,6 +83,7 @@ async def test_query_resolves_only_its_own_supplier_response_not_nearby_text(db)
         SqlUserResolutionRepository,
     )
 
+    assert isinstance(initial.items[0].key, DescriptionKey)
     repo = SqlUserResolutionRepository(lambda: db)
     assert (
         await repo.candidates(

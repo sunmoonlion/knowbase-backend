@@ -8,6 +8,7 @@ from dataclasses import replace
 import httpx
 import pytest
 from fastapi import FastAPI
+from original_sample import report_origin
 from sqlalchemy import update
 from test_durable_delivery_db import db as db
 from test_public_originals_db import MAOTAI, REPORT_2025
@@ -40,7 +41,7 @@ async def test_absence_then_current_version_with_query_time(open_world):
     assert [(m.material_id, m.content_version, m.digest) for m in found] == [
         (material.id, version.version_no, version.sha256)
     ]
-    _, revised, _ = await open_world.deliver(content=CSV + b"\n")
+    _, revised, _ = await open_world.deliver(content=CSV + b"\n", revision=2)
     _, found = await lookup(open_world)
     assert [(m.content_version, m.digest) for m in found] == [
         (revised.version_no, revised.sha256)
@@ -131,13 +132,14 @@ async def test_admin_http_contract_and_authorization(open_world):
 
 
 async def test_summary_does_not_prove_full_report_collected(open_world):
-    await open_world.lib.deliver_public(
+    await open_world.lib.deliver_public_with_receipt(
         "knowfeed",
         "cninfo",
         "summary-2025",
         "摘要.csv",
         CSV,
         replace(REPORT_2025, edition="summary"),
+        origin=report_origin(),
     )
     assert (await lookup(open_world))[1] == []
     _, summaries = await open_world.lib.public_holdings(

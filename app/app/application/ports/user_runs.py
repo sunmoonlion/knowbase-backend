@@ -86,7 +86,11 @@ class UserRunRepository(Protocol):
     async def latest_table(self, version_id: str) -> Rendition | None: ...
 
     async def facts(
-        self, query: FactQuery, *, rendition_ids: list[str] | None = None
+        self,
+        query: FactQuery,
+        *,
+        rendition_ids: list[str] | None = None,
+        first_release: bool = False,
     ) -> list[FactRow]: ...
 
     async def save_input_set(self, input_set: InputSet) -> InputSet: ...

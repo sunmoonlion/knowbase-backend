@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 import pytest
 from display_support import set_display
+from original_sample import report_origin
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -1034,13 +1035,22 @@ async def test_concurrent_public_delivery_reports_one_creator_and_preserves_corr
     )
     args = ("knowfeed", "cninfo", "revised-original", "annual.csv")
     first, replay = await asyncio.gather(
-        *(world.lib.deliver_public_with_receipt(*args, CSV, original) for _ in range(2))
+        *(
+            world.lib.deliver_public_with_receipt(
+                *args, CSV, original, origin=report_origin()
+            )
+            for _ in range(2)
+        )
     )
     assert sorted([first[-1], replay[-1]]) == [False, True]
     assert first[0].id == replay[0].id
     revised = replace(original, disclosed_on=date(2026, 8, 15))
-    material, second, _, created = await world.lib.deliver_public_with_receipt(
-        *args, CSV + b"more", revised, source_url="https://example.org/version-2"
+    material, second, created = await world.lib.deliver_public_with_receipt(
+        *args,
+        CSV + b"more",
+        revised,
+        origin=report_origin(revision=2),
+        source_url="https://example.org/version-2",
     )
     assert (
         created

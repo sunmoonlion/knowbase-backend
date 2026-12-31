@@ -91,6 +91,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261231_0045_classification.py",
         "20261231_0046_dimension_terms.py",
         "20261231_0047_library_upload.py",
+        "20261231_0048_knowledge_origin.py",
     ]
     previous = None
     for path in revisions:

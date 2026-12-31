@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from original_sample import report_origin
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -107,10 +108,16 @@ def statements(revenue: int, cost: int, prior_revenue: int, *, assets=1000, ok=T
         ("BS.TOTAL_LIABILITIES", Y2025, "instant", 4),
         ("BS.TOTAL_EQUITY", Y2025, "instant", 5),
     ]
+
+    def normalized(i: int):
+        value = raw[i].value
+        assert value is not None
+        return value * 10_000
+
     standard = [
         StandardFact(
             code,
-            raw[i].value * 10_000,
+            normalized(i),
             period,
             duration,
             "consolidated",
@@ -139,13 +146,14 @@ class World:
         )
 
     async def publish(self, subject: str, revenue: int, cost: int, prior: int, **kw):
-        material, version, _ = await self.lib.deliver_public(
+        material, version, _ = await self.lib.deliver_public_with_receipt(
             "knowfeed",
             "cninfo",
             f"ar-{subject}",
             f"{subject}-2025.csv",
             CSV + subject.encode(),
             report(subject),
+            origin=report_origin(subject),
         )
         grant = await self.runs.issue_processing(
             "knowfeed", PUBLIC_OWNER, material.id, version.version_no
@@ -249,13 +257,14 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
     pins = []
     for correction, profit in enumerate((20, 30)):
         day = date(2026, 3, 28 + correction)
-        material, version, _ = await world.lib.deliver_public(
+        material, version, _ = await world.lib.deliver_public_with_receipt(
             "knowfeed",
             "cninfo",
             f"ar-{correction}",
             f"report-{correction}.csv",
             CSV + str(correction).encode(),
             replace(report(stock), disclosed_on=day),
+            origin=report_origin(stock, correction + 1),
         )
         grant = await world.runs.issue_processing(
             "knowfeed", PUBLIC_OWNER, material.id, version.version_no
@@ -301,6 +310,11 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
             )
         )
     query = FactQuery(subjects=(stock,), period_from=Y2025, duration="year")
+    assert pins[0].material_id == pins[1].material_id
+    assert [p.version_no for p in pins] == [1, 2]
+    for first, day in ((True, 28), (False, 29)):
+        facts = await world.runs.query_market(ALICE, query, first_release=first)
+        assert {r.disclosed_on for r in facts} == {date(2026, 3, day)}
     for policy, expected in (("first", "0.20"), ("latest", "0.30")):
         result = await world.runs.query_metric(
             "roe_simple", query, subject=ALICE, disclosure=policy
@@ -407,8 +421,14 @@ async def test_market_queries_need_the_qualification_when_required(db):
 
 
 async def test_bad_batches_are_refused(world):
-    material, version, _ = await world.lib.deliver_public(
-        "knowfeed", "cninfo", "ar-x", "x.csv", CSV, report("600519.SH")
+    material, version, _ = await world.lib.deliver_public_with_receipt(
+        "knowfeed",
+        "cninfo",
+        "ar-x",
+        "x.csv",
+        CSV,
+        report("600519.SH"),
+        origin=report_origin(),
     )
     grant = await world.runs.issue_processing(
         "knowfeed", PUBLIC_OWNER, material.id, version.version_no

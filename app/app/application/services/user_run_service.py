@@ -1238,12 +1238,14 @@ class UserRunService:
                 await self._log(grant, item, version, reader, "rendition")
         return rows
 
-    async def query_market(self, subject: str, query: FactQuery) -> list[FactRow]:
+    async def query_market(
+        self, subject: str, query: FactQuery, *, first_release: bool = False
+    ) -> list[FactRow]:
         """跨全市场查公开原件的事实（筛选、排序、排名、统计）：过资格、权限、平台总开关
         那道门；条件由用户或他的专家给（决定 ⑪）。只查公开原件的行（权限）。
         公开数据不逐份记读数。"""
         self.gate.check(subject)
-        return await self.runs.facts(query.checked())
+        return await self.runs.facts(query.checked(), first_release=first_release)
 
     async def query_metric(
         self,
@@ -1298,7 +1300,11 @@ class UserRunService:
                 )
             else:
                 assert subject is not None
-                rows.extend(await self.query_market(subject, part))
+                rows.extend(
+                    await self.query_market(
+                        subject, part, first_release=disclosure == "first"
+                    )
+                )
         results = compute_metric(
             metric, rows, disclosure=disclosure, duration=query.duration
         )

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import date, datetime
 from typing import cast
 
@@ -18,6 +18,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from app.application.original_delivery import Delivered, OriginalDelivery, Recipient
+from app.application.upload_preparation import UploadPreparation
 from app.domain.classification import Catalog
 from app.domain.display import (
     DisplayDecision,
@@ -27,6 +29,7 @@ from app.domain.display import (
     DisplayRequest,
     PreferenceDecision,
 )
+from app.domain.knowledge_identity import SourcePage
 from app.domain.library_search import (
     READING_KINDS,
     ListedEntry,
@@ -74,6 +77,11 @@ from app.infrastructure.repositories import (
     platform_consent,
 )
 from app.infrastructure.repositories.classification import catalog
+from app.infrastructure.repositories.knowledge_arrivals import (
+    Plan,
+    held_sources,
+    prepare,
+)
 
 
 def _rendition(row: UserDataRendition) -> Rendition:
@@ -362,78 +370,84 @@ async def append_version(
     return entity
 
 
-class SqlPublicOriginalBatch:
-    def __init__(self, session: AsyncSession, channel: str, channel_doc_id: str):
-        self.session = session
-        self.channel = channel
-        self.channel_doc_id = channel_doc_id
+async def _receive_one(
+    db: AsyncSession,
+    delivery: OriginalDelivery,
+    plan: Plan,
+    preparation: UploadPreparation,
+    written: list[str],
+) -> Delivered:
+    row = plan.arrival
+    target = plan.target
+    public = target.owner == PUBLIC_OWNER
+    if row.version_id is not None:
+        version = await db.get(UserDataVersion, row.version_id)
+        if not version or version.sha256 != row.sha256:
+            raise conflict("original_changed", "check the original receipt")
+        saved = await db.get(UserDataItem, version.item_id, with_for_update=True)
+        if not saved:
+            raise not_found()
+        if not plan.replay:
+            db.add(row)
+        readings = [] if public else await _renditions(db, str(version.id))
+        return Delivered(_material(saved), _version(version), False, readings)
 
-    async def current(self) -> tuple[Material, ContentVersion] | None:
-        found = (
-            await self.session.execute(
-                select(UserDataItem, UserDataVersion)
-                .join(
-                    UserDataVersion,
-                    and_(
-                        UserDataVersion.item_id == UserDataItem.id,
-                        UserDataVersion.version_no == UserDataItem.current_version,
-                    ),
-                )
-                .where(
-                    UserDataItem.owner_subject == PUBLIC_OWNER,
-                    UserDataItem.provenance["channel"].astext == self.channel,
-                    UserDataItem.provenance["channel_doc_id"].astext
-                    == self.channel_doc_id,
-                    UserDataItem.purged_at.is_(None),
-                )
-            )
-        ).one_or_none()
-        return (_material(found[0]), _version(found[1])) if found else None
-
-    async def insert(
-        self, material: Material, version: ContentVersion, holding: Holding
-    ) -> Material:
-        return await insert_material(self.session, material, version, holding)
-
-    async def append(
-        self, version: ContentVersion, description: Description
-    ) -> Material:
-        return await append_version(self.session, version, description=description)
-
-
-class SqlCollectedBatch:
-    def __init__(self, session: AsyncSession, channel: str, channel_doc_id: str):
-        self.session = session
-        self.channel = channel
-        self.channel_doc_id = channel_doc_id
-
-    async def find(
-        self, subject: str, item_ref: str
-    ) -> tuple[Material, ContentVersion] | None:
-        result = await self.session.execute(
-            select(UserDataItem, UserDataVersion)
-            .join(UserDataVersion, UserDataVersion.item_id == UserDataItem.id)
-            .where(
-                UserDataItem.owner_subject == subject,
-                UserDataItem.content_origin == "collected",
-                UserDataItem.provenance["channel"].astext == self.channel,
-                UserDataItem.provenance["channel_doc_id"].astext == self.channel_doc_id,
-                UserDataItem.provenance["item_ref"].astext == item_ref,
-                UserDataVersion.version_no == 1,
-            )
+    previous = plan.previous
+    now = preparation.now()
+    material_id = str(previous.item_id) if previous else preparation.new_id()
+    content = replace(
+        preparation.content_version(
+            target.owner,
+            material_id,
+            previous.version_no + 1 if previous else 1,
+            delivery.media,
+            delivery.content,
+            now,
+        ),
+        disclosed_on=target.description.disclosed_on,
+        source_url=delivery.source_url,
+    )
+    if previous:
+        material = await append_version(db, content, description=target.description)
+    else:
+        material = await insert_material(
+            db,
+            Material(
+                id=material_id,
+                owner=target.owner,
+                name=delivery.name,
+                content_origin="disclosure" if public else "collected",
+                license=target.license,
+                description=target.description,
+                current_version=1,
+                created_at=now,
+                provenance=delivery.provenance(target),
+            ),
+            content,
+            Holding(
+                id=preparation.new_id(),
+                subject=target.owner,
+                material_id=material_id,
+                basis="collect",
+                license=target.license,
+                created_at=now,
+            ),
         )
-        row = result.one_or_none()
-        return (_material(row[0]), _version(row[1])) if row else None
-
-    async def insert(
-        self, material: Material, version: ContentVersion, holding: Holding, use: Use
-    ) -> Material:
-        stored = await insert_material(self.session, material, version, holding)
-        await _ensure_use(self.session, use)
-        return stored
-
-    async def renditions(self, version_id: str) -> list[Rendition]:
-        return await _renditions(self.session, version_id)
+        if not public:
+            await _ensure_use(
+                db,
+                replace(
+                    preparation.processing_basis(target.owner, content),
+                    created_via="knowfeed",
+                ),
+            )
+    row.version_id = uuid.UUID(content.id)
+    row.object_key = content.object_key
+    db.add(row)
+    await db.flush()
+    written.append(content.object_key)
+    await preparation.objects.put(content.object_key, delivery.content, delivery.media)
+    return Delivered(material, content, True, [])
 
 
 class SqlUserLibraryRepository:
@@ -467,44 +481,47 @@ class SqlUserLibraryRepository:
         async with self._sessions()() as session, session.begin():
             return await append_version(session, version, uses)
 
-    @asynccontextmanager
-    async def public_batch(self, channel: str, channel_doc_id: str):
+    async def receive_original(
+        self,
+        delivery: OriginalDelivery,
+        targets: list[Recipient],
+        preparation: UploadPreparation,
+    ) -> list[Delivered]:
+        written: list[str] = []
+        outcomes: dict[str, Delivered] = {}
         async with self._sessions()() as session, session.begin():
-            await session.execute(
-                select(
-                    func.pg_advisory_xact_lock(
-                        func.hashtextextended(f"public:{channel}:{channel_doc_id}", 0)
-                    )
-                )
-            )
-            yield SqlPublicOriginalBatch(session, channel, channel_doc_id)
-
-    @asynccontextmanager
-    async def collected_batch(self, channel: str, channel_doc_id: str):
-        async with self._sessions()() as session, session.begin():
-            # Serialize replay against a simultaneous delivery of the same source.
-            await session.execute(
-                select(
-                    func.pg_advisory_xact_lock(
-                        func.hashtextextended(
-                            f"collected:{channel}:{channel_doc_id}", 0
+            plans = await prepare(session, delivery, targets)
+            pending = [p for p in plans if p.arrival.decision == "review"]
+            try:
+                if pending:
+                    # No partial grants when another recipient's delivery conflicts.
+                    for plan in pending:
+                        if plan.replay:
+                            continue
+                        row = plan.arrival
+                        row.object_key = (
+                            f"{preparation.prefix.rstrip('/')}/review/{row.id}"
                         )
-                    )
-                )
-            )
-            yield SqlCollectedBatch(session, channel, channel_doc_id)
-
-    async def find_public(self, channel: str, channel_doc_id: str) -> Material | None:
-        """公开原件按「渠道 × 渠道里的编号」认，同一份只存一份。"""
-        async with self._sessions()() as session:
-            row = await session.scalar(
-                select(UserDataItem).where(
-                    UserDataItem.owner_subject == PUBLIC_OWNER,
-                    UserDataItem.provenance["channel"].astext == channel,
-                    UserDataItem.provenance["channel_doc_id"].astext == channel_doc_id,
-                )
-            )
-            return _material(row) if row is not None else None
+                        session.add(row)
+                        written.append(row.object_key)
+                        await preparation.objects.put(
+                            row.object_key, delivery.content, delivery.media
+                        )
+                    await session.flush()
+                else:
+                    for plan in sorted(plans, key=lambda p: p.target.realm):
+                        outcomes[plan.target.realm] = await _receive_one(
+                            session, delivery, plan, preparation, written
+                        )
+            except Exception:
+                # Only roll back objects belonging to this uncommitted transaction.
+                # A lost commit reply leaves all objects available for reconciliation.
+                for key in written:
+                    await preparation.objects.delete(key)
+                raise
+        if pending:
+            raise conflict("original_review", "check delivery evidence by handoff")
+        return [outcomes[t.realm] for t in targets]
 
     async def renditions(self, version_id: str) -> list[Rendition]:
         async with self._sessions()() as session:
@@ -545,6 +562,21 @@ class SqlUserLibraryRepository:
         async with self._sessions()() as session:
             row = await session.get(UserDataItem, key)
             return _material(row) if row is not None else None
+
+    async def sources(
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int,
+        holding_id: str | None,
+        page: int,
+    ) -> SourcePage | None:
+        item = _uuid(material_id)
+        holding = _uuid(holding_id) if holding_id is not None else None
+        if item is None or (holding_id is not None and holding is None):
+            return None
+        async with self._sessions()() as session:
+            return await held_sources(session, subject, item, version_no, holding, page)
 
     async def versions(self, material_id: str) -> list[ContentVersion]:
         key = _uuid(material_id)

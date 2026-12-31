@@ -12,13 +12,12 @@ from datetime import date
 from email.parser import BytesParser
 from email.policy import default
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
 from app.application.errors.exceptions import AppException
-from app.application.services.user_library_service import (
-    MAX_PUBLIC_BYTES,
-    UserLibraryService,
-)
+from app.application.original_delivery import MAX_PUBLIC_BYTES
+from app.application.services.user_library_service import UserLibraryService
+from app.domain.original_evidence import Origin
 from app.domain.table_format import column_status
 from app.domain.user_data import MAX_ITEM_BYTES, Owner
 from app.domain.user_library import (
@@ -770,6 +769,19 @@ async def raise_frozen_license(
     )
 
 
+def source_evidence(
+    x_sunmoon_origin: str = Header(min_length=1, max_length=8192),
+) -> Origin:
+    try:
+        return Origin.model_validate_json(x_sunmoon_origin)
+    except ValueError:
+        raise AppException(
+            code="origin_invalid",
+            status_code=422,
+            msg="check handoff and publication evidence",
+        ) from None
+
+
 @router.post(
     "/service/collected-originals",
     response_model=list[CollectedOriginalRead],
@@ -784,6 +796,7 @@ async def deliver_collected(
     source_url: str | None = Query(default=None, max_length=2000),
     caller: ServiceCaller = Depends(require_supply_service),
     service: UserLibraryService = Depends(get_user_library_service),
+    origin: Origin = Depends(source_evidence),
 ):
     """knowfeed 交非公开采集的原件（multipart），每位受益人各得名下资料。"""
     body = await _public_body(request)
@@ -836,6 +849,7 @@ async def deliver_collected(
             b_list,
             license_=license,
             source_url=source_url,
+            origin=origin,
         )
     )
     return [CollectedOriginalRead(**r) for r in results]
@@ -861,10 +875,11 @@ async def deliver_public(
     source_url: str | None = Query(default=None, max_length=2000),
     caller: ServiceCaller = Depends(require_supply_service),
     service: UserLibraryService = Depends(get_user_library_service),
+    origin: Origin = Depends(source_evidence),
 ):
-    """knowfeed 交一份公开披露（请求体就是文件）：同一渠道同一编号只存一份。"""
+    """knowfeed 交一份公开披露（请求体就是文件）：按发布依据核对确切版本。"""
     content = await _public_body(request)
-    material, version, _, created = await _call(
+    material, version, created = await _call(
         lambda: service.deliver_public_with_receipt(
             caller.caller,
             channel,
@@ -881,6 +896,7 @@ async def deliver_public(
                 topics=tuple(topics),
             ),
             source_url=source_url,
+            origin=origin,
         )
     )
     return PublicOriginalRead(

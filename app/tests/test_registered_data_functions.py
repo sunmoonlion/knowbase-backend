@@ -16,6 +16,7 @@ from display_support import set_display
 from fastapi import FastAPI
 from joserfc import jwt
 from joserfc.jwk import ECKey
+from original_sample import report_origin
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -119,7 +120,7 @@ class World:
         return response.json()["output"]
 
     async def publish(self):
-        material, version, _ = await self.lib.deliver_public(
+        material, version, _ = await self.lib.deliver_public_with_receipt(
             "knowfeed",
             "cninfo",
             "ar-600519-2025",
@@ -131,6 +132,7 @@ class World:
                 period_start=date(2025, 1, 1),
                 period_end=date(2025, 12, 31),
             ),
+            origin=report_origin(),
         )
         grant = await self.runs.issue_processing(
             "knowfeed", PUBLIC_OWNER, material.id, 1

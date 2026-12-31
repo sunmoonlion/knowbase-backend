@@ -12,6 +12,7 @@ from app.infrastructure.models.knowledge import (
     KnowledgeDocumentVersion,
     KnowledgeIngestionJob,
 )
+from app.infrastructure.models.knowledge_arrival import KnowledgeArrival
 from app.infrastructure.models.library_favorite import FavoriteRecord
 from app.infrastructure.models.library_folders import (
     FolderMember,
@@ -40,6 +41,7 @@ __all__ = [
     "ReadingMarkRecord",
     "ReadingOfferRecord",
     "FavoriteRecord",
+    "KnowledgeArrival",
     "UploadItem",
     "FolderMember",
     "FolderRecord",

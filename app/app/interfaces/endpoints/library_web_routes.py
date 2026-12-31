@@ -27,6 +27,7 @@ from app.domain.display import (
     DisplayRequest,
     PreferenceDecision,
 )
+from app.domain.knowledge_identity import SourcePage
 from app.domain.library_reader import ReadingPage, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery
 from app.domain.personal_table import TablePage, TableWindow
@@ -252,6 +253,26 @@ async def my_reads(
 
 
 # —— 内容版本与读法 ——
+
+
+@router.get("/materials/{material_id}/versions/{version_no}/sources")
+async def sources(
+    material_id: UUID,
+    version_no: int,
+    user: WebUser,
+    service: Library,
+    holding_id: UUID | None = None,
+    page: int = Query(0, ge=0, le=1000000),
+) -> SourcePage:
+    return await _call(
+        lambda: service.sources(
+            user.subject,
+            str(material_id),
+            version_no,
+            str(holding_id) if holding_id else None,
+            page,
+        )
+    )
 
 
 @router.get("/materials/{material_id}/versions", response_model=list[VersionRead])
