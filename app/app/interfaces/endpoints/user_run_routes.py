@@ -69,7 +69,6 @@ from app.interfaces.schemas.user_runs import (
     PinRead,
     PlatformEndIn,
     PlatformProcessRead,
-    ProcessingGrantIn,
     RenditionRead,
     RunGrantIn,
     RunGrantRead,
@@ -717,25 +716,27 @@ async def processing_progress(
     return await _call(lambda: service.processing_progress(caller.caller, operation))
 
 
+@router.post("/processing/withdrawals")
+async def withdraw_delivery(
+    payload: ProcessingOrder,
+    caller: ServiceCaller = Depends(require_supply_service),
+    service: UserRunService = Depends(get_user_run_service),
+) -> ProcessingProgress:
+    """KnowFeed 对已撤回需求停止原交接项，不扩大至同一版的其他读法。"""
+    return await _call(lambda: service.withdraw_delivery(caller.caller, payload))
+
+
 @router.post(
     "/processing/grants",
     response_model=RunGrantRead,
     status_code=status.HTTP_201_CREATED,
 )
 async def issue_processing(
-    payload: ProcessingOrder | ProcessingGrantIn,
+    payload: ProcessingOrder,
     caller: ServiceCaller = Depends(require_supply_service),
     service: UserRunService = Depends(get_user_run_service),
 ):
-    grant = await _call(
-        lambda: service.issue_processing(
-            caller.caller,
-            payload.owner,
-            payload.material_id,
-            payload.version_no,
-            order=payload if isinstance(payload, ProcessingOrder) else None,
-        )
-    )
+    grant = await _call(lambda: service.issue_processing(caller.caller, payload))
     return _grant(grant)
 
 

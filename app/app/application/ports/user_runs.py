@@ -46,6 +46,10 @@ class UserRunRepository(Protocol):
 
     async def pending_processing(self, limit: int) -> list[ProcessingOrder]: ...
 
+    async def withdraw_delivery(
+        self, order: ProcessingOrder, at: datetime
+    ) -> ProcessingProgress: ...
+
     async def processing_progress(self, operation: uuid.UUID) -> ProcessingProgress: ...
 
     async def renditions(self, version_id: str) -> list[Rendition]: ...
@@ -97,12 +101,15 @@ class UserRunRepository(Protocol):
         first_release: bool = False,
     ) -> list[FactRow]: ...
 
-    async def save_input_set(self, input_set: InputSet) -> InputSet: ...
-
     async def input_set(self, input_set_id: str) -> InputSet | None: ...
 
     async def add_grant(
-        self, grant: RunGrant, *, appendable: bool, order: ProcessingOrder | None = None
+        self,
+        grant: RunGrant,
+        *,
+        input_set: InputSet,
+        appendable: bool,
+        order: ProcessingOrder | None = None,
     ) -> RunGrant:
         """同一件事排队取下一个修订号；别人的同名事 409 `ref_taken`。"""
         ...

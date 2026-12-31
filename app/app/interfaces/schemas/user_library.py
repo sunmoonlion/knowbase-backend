@@ -349,12 +349,8 @@ class CollectedOriginalRead(BaseModel):
     material_id: str
     version_no: int
     created: bool
-    has_readings: bool = False
-    # 向后兼容的显式回执；布尔值只表示至少一种读法，不能证明需求全部完成。
-    readings: list[Literal["text", "pages", "table", "index", "parse"]] = Field(
-        default_factory=list
-    )
-    renditions: list[CollectedRenditionRead] = Field(default_factory=list)
+    readings: list[Literal["text", "pages", "table", "index", "parse"]]
+    renditions: list[CollectedRenditionRead]
 
 
 class PublicOriginalRead(BaseModel):

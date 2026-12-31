@@ -10,7 +10,7 @@ import pytest
 from display_support import choose_display, set_display
 from fastapi import FastAPI
 from original_sample import header, report_origin
-from reading_support import choose
+from reading_support import choose, incoming
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -1043,7 +1043,7 @@ async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
     params = {
         "channel": "cninfo",
         "channel_doc_id": "ar-600519-2025",
-        "name": "maotai-2025.csv",
+        "name": "maotai-2025.pdf",
         "subject": "600519.SH",
         "doc_type": "annual_report",
         "period_start": "2025-01-01",
@@ -1054,23 +1054,20 @@ async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
         await client.post(
             f"{BASE}/service/public-originals",
             params=params,
-            content=CSV,
+            content=b"%PDF-1.7\nreport",
             headers=header(report_origin()),
         )
     ).json()
+    order = incoming(made["material_id"], 1, report_origin(), "table")
     grant = await client.post(
         f"{BASE}/processing/grants",
-        json={
-            "owner": "public:disclosure",
-            "material_id": made["material_id"],
-            "version_no": 1,
-        },
+        json=order.model_dump(mode="json"),
     )
     assert grant.status_code == 201, grant.text
     written = await client.post(
         f"{BASE}/processing/grants/{grant.json()['grant_id']}/facts",
         json={
-            "processor_version": "ar-0.1",
+            "processor_version": order.rule,
             "raw": [
                 {
                     "label": "营业收入",
@@ -1274,3 +1271,159 @@ async def test_owner_confirmed_filing_matches_origin_not_name(api):
     await state["library"].remove("alice", receipt["material_id"])
     assert (await client.get(path, params={"beneficiary": "alice"})).json() == receipt
     assert (await client.post(base + "/check", json=file)).json() == receipt
+
+
+@pytest.mark.parametrize("source", ["upload", "disclosure", "collected"])
+async def test_three_fields_cannot_claim_any_origin(api, db, source):
+    from original_sample import private_origin
+    from test_collection_boundaries_db import beneficiaries
+    from test_durable_delivery_db import sql
+    from test_public_originals_db import REPORT_2025
+
+    client, state = api
+    state["service"] = "knowfeed"
+    lib = state["library"]
+    owner = "alice"
+    if source == "upload":
+        item, _ = await lib.upload(owner, "report.csv", CSV, process=True)
+        mid = item.id
+    elif source == "disclosure":
+        owner = "public:disclosure"
+        item, _, _ = await lib.deliver_public_with_receipt(
+            "knowfeed",
+            "cninfo",
+            "report-2025",
+            "report.csv",
+            CSV,
+            REPORT_2025,
+            origin=report_origin(),
+        )
+        mid = item.id
+    else:
+        [receipt] = await lib.deliver_collected(
+            "knowfeed",
+            "channel",
+            "one",
+            "report.csv",
+            CSV,
+            beneficiaries(),
+            origin=private_origin(),
+        )
+        mid = receipt["material_id"]
+
+    async def effects():
+        return [
+            await sql(db, "SELECT count(*) FROM " + table)
+            for table in (
+                "user_data_input_set",
+                "user_data_run_grant",
+                "user_data_run_grant_item",
+                "user_data_read",
+                "user_data_rendition",
+                "reading_attempt",
+                "outbox_message",
+            )
+        ]
+
+    before = await effects()
+    pending = (await client.get(f"{BASE}/processing/pending")).json()
+    result = await client.post(
+        f"{BASE}/processing/grants",
+        json={"owner": owner, "material_id": mid, "version_no": 1},
+    )
+    assert result.status_code == 422
+    assert await effects() == before
+    assert (await client.get(f"{BASE}/processing/pending")).json() == pending
+
+
+@pytest.mark.parametrize("source", ["disclosure", "collected"])
+async def test_only_one_delivery_claim_and_withdrawal_matches_full_order(
+    api, db, source
+):
+    import asyncio
+    from uuid import uuid4
+
+    from original_sample import private_origin
+    from test_collection_boundaries_db import beneficiaries
+    from test_durable_delivery_db import sql
+    from test_public_originals_db import REPORT_2025
+
+    client, state = api
+    state["service"] = "knowfeed"
+    lib = state["library"]
+    if source == "disclosure":
+        origin = report_origin()
+        item, _, _ = await lib.deliver_public_with_receipt(
+            "knowfeed",
+            "cninfo",
+            "report-2025",
+            "report.csv",
+            CSV,
+            REPORT_2025,
+            origin=origin,
+        )
+        mid, owner = item.id, "public:disclosure"
+    else:
+        origin = private_origin()
+        [receipt] = await lib.deliver_collected(
+            "knowfeed",
+            "channel",
+            "one",
+            "report.csv",
+            CSV,
+            beneficiaries(),
+            origin=origin,
+        )
+        mid, owner = receipt["material_id"], "alice"
+    order = incoming(mid, 1, origin, "text", owner=owner, media="text/csv").model_dump(
+        mode="json"
+    )
+    prefix = f"{BASE}/processing"
+    take = f"{prefix}/grants"
+    for changes in [
+        dict(handoff=None),
+        dict(handoff=str(uuid4())),
+        dict(rule="unknown"),
+    ]:
+        invalid = await client.post(take, json={**order, **changes})
+        assert invalid.status_code in (403, 409)
+    assert await sql(db, "SELECT count(*) FROM reading_attempt") == 0
+    results = await asyncio.gather(*(client.post(take, json=order) for _ in range(2)))
+    assert sorted(r.status_code for r in results) == [201, 409]
+    [grant] = [r.json()["grant_id"] for r in results if r.status_code == 201]
+    assert await sql(db, "SELECT count(*) FROM user_data_input_set") == 1
+    assert await sql(db, "SELECT count(*) FROM user_data_run_grant") == 1
+    withdraw = f"{prefix}/withdrawals"
+    for changes in [
+        dict(owner="bob"),
+        dict(handoff=str(uuid4())),
+        dict(version_no=2),
+        dict(rule="other"),
+        dict(kind="pages"),
+    ]:
+        assert (
+            await client.post(withdraw, json={**order, **changes})
+        ).status_code == 404
+    lookup = f"{prefix}/attempts/{order['operation']}"
+    assert (await client.get(lookup)).json() == dict(order, status="unconfirmed")
+    assert (await client.post(withdraw, json=order)).json() == dict(
+        order, status="withdrawn"
+    )
+    write = await client.post(
+        f"{take}/{grant}/renditions/text",
+        params={"processor_version": order["rule"]},
+        content=b"late",
+    )
+    assert write.status_code == 403
+    assert await sql(db, "SELECT count(*) FROM user_data_rendition") == 0
+    assert (await client.get(lookup)).json() == dict(order, status="withdrawn")
+
+    from sqlalchemy.exc import DBAPIError
+    from test_drop_legacy_data_db import _run
+    from test_durable_delivery_db import ROOT
+
+    target = next((ROOT / "alembic/versions").glob("*_0051_arrival_readings.py"))
+    with pytest.raises(DBAPIError, match="cannot drop arrival processing evidence"):
+        async with db() as session, session.begin():
+            await (await session.connection()).run_sync(_run, [target], "downgrade")
+    assert (await client.get(lookup)).json() == dict(order, status="withdrawn")

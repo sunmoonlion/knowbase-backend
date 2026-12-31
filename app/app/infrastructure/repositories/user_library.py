@@ -1041,16 +1041,22 @@ class SqlUserLibraryRepository:
         self, subject: str, version: ContentVersion, operation: uuid.UUID | None
     ) -> list[ProcessingItem]:
         async with self._sessions()() as session, session.begin():
-            await reading_orders.lock_version(session, subject, version)
+            origin = await reading_orders.lock_version(session, subject, version)
             if operation:
                 return [await reading_orders.receipt(session, version, operation)]
-            return await reading_orders.preview(session, subject, version)
+            return await reading_orders.preview(
+                session, subject, version, personal=origin == "upload"
+            )
 
     async def confirm_processing(
         self, version: ContentVersion, request: ProcessingChoice, basis: Use
     ) -> ProcessingItem:
         async with self._sessions()() as session, session.begin():
-            await reading_orders.lock_version(session, basis.subject, version)
+            if (
+                await reading_orders.lock_version(session, basis.subject, version)
+                != "upload"
+            ):
+                raise not_found()
             return await reading_orders.consent(
                 session, version, request, basis, _ensure_use
             )

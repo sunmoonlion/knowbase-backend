@@ -192,7 +192,6 @@ class Delivered:
             "material_id": self.material.id,
             "version_no": self.version.version_no,
             "created": self.created,
-            "has_readings": bool(ready),
             "readings": sorted(ready),
             "renditions": [
                 {

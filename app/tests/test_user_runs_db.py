@@ -728,7 +728,10 @@ async def test_processing_reads_one_version_and_writes_renditions(world):
     # 别人的资料没有加工依据
     theirs, _ = await world.upload(BOB)
     await refused(
-        world.runs.issue_processing("knowfeed", BOB, theirs.id, 1),
+        world.runs.issue_processing(
+            "knowfeed",
+            order.model_copy(update={"owner": BOB, "material_id": theirs.id}),
+        ),
         403,
         "no_processing_consent",
     )
@@ -1794,9 +1797,7 @@ async def test_processing_concurrent_claim_and_duplicate_receipt(world):
     [order] = await world.runs.pending_processing("knowfeed")
 
     async def take():
-        return await world.runs.issue_processing(
-            "knowfeed", ALICE, material.id, 1, order=order
-        )
+        return await world.runs.issue_processing("knowfeed", order)
 
     got = await asyncio.gather(take(), take(), return_exceptions=True)
     [grant] = [g for g in got if not isinstance(g, Exception)]
@@ -1902,9 +1903,15 @@ async def test_legacy_processing_upgrade_leaves_unknown_grant_out_of_queue(world
 
     target = next((ROOT / "alembic/versions").glob("*_0050_reading_attempt.py"))
 
+    arrival = next((ROOT / "alembic/versions").glob("*_0051_arrival_readings.py"))
+
     async def migrate(direction):
         async with world.db() as session, session.begin():
-            await (await session.connection()).run_sync(_run, [target], direction)
+            await (await session.connection()).run_sync(
+                _run,
+                [target, arrival] if direction == "upgrade" else [arrival, target],
+                direction,
+            )
 
     m, v = await world.upload(ALICE, "a.pdf", b"%PDF-1.7\nlegacy")
     await migrate("downgrade")
@@ -1918,11 +1925,6 @@ async def test_legacy_processing_upgrade_leaves_unknown_grant_out_of_queue(world
     assert not await world.runs.pending_processing("knowfeed")
     items = await world.lib.processing_items(ALICE, m.id, 1)
     assert all(i.status == "unconfirmed" and i.quote is None for i in items)
-    await refused(
-        world.runs.issue_processing("knowfeed", ALICE, m.id, 1),
-        422,
-        "processing_order_required",
-    )
     assert (await world.lib.uses(ALICE, m.id))[0].id == old.id
     await world.upload(ALICE, process=True)
     [before] = await world.runs.pending_processing("knowfeed")
@@ -1979,9 +1981,7 @@ async def test_claim_cannot_exchange_version_kind_or_rule(world):
     for changed in ({"version_no": 2}, {"kind": "pages"}, {"rule": "text-2"}):
         order = first.model_copy(update=changed)
         await refused(
-            world.runs.issue_processing(
-                "knowfeed", ALICE, m.id, order.version_no, order=order
-            ),
+            world.runs.issue_processing("knowfeed", order),
             409,
             "processing_changed",
         )

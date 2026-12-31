@@ -5,7 +5,7 @@ from datetime import datetime
 from hashlib import sha256
 from uuid import UUID, uuid4
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.processing_order import (
@@ -74,7 +74,7 @@ async def pending(db: AsyncSession, limit: int) -> list[ProcessingOrder]:
 
 
 async def preview(
-    db: AsyncSession, owner: str, version: ContentVersion
+    db: AsyncSession, owner: str, version: ContentVersion, *, personal: bool = True
 ) -> list[ProcessingItem]:
     rows = await db.execute(
         text("""
@@ -142,7 +142,9 @@ async def preview(
                 item.status = "unconfirmed"
         elif source and not (source.scope or {}).get("by_reading"):
             item.status = "unconfirmed"
-        if item.status in ("available", "failed"):
+        if not personal and item.status == "available":
+            continue
+        if personal and item.status in ("available", "failed"):
             item.fee_minor = 0
             item.quote = sha256(
                 (
@@ -154,7 +156,7 @@ async def preview(
     return result
 
 
-async def lock_version(db: AsyncSession, owner: str, version: ContentVersion) -> None:
+async def lock_version(db: AsyncSession, owner: str, version: ContentVersion) -> str:
     item = await db.get(UserDataItem, UUID(version.material_id), with_for_update=True)
     if (
         not item
@@ -162,10 +164,11 @@ async def lock_version(db: AsyncSession, owner: str, version: ContentVersion) ->
         or item.deleted_at
         or item.purged_at
         or item.disabled_at
-        or item.content_origin != "upload"
+        or item.content_origin not in ("upload", "collected")
     ):
         raise not_found()
     await db.get(UserDataVersion, UUID(version.id), with_for_update=True)
+    return item.content_origin
 
 
 async def consent(
@@ -226,14 +229,22 @@ async def progress(
         (
             await db.execute(
                 text("""
-        SELECT u.subject AS owner,v.item_id::text AS material_id,v.version_no,
+        SELECT i.owner_subject AS owner,v.item_id::text AS material_id,
+          v.version_no,h.handoff,
           a.operation,a.kind,a.rule,
           CASE WHEN r.status IN ('ready','failed') THEN r.status
                WHEN a.withdrawn_at IS NOT NULL OR u.withdrawn_at IS NOT NULL
+                    OR (g.revoked_at IS NOT NULL
+                        AND g.revoke_reason IS DISTINCT FROM 'released')
+                    OR i.disabled_at IS NOT NULL OR i.purged_at IS NOT NULL
+                    OR i.deleted_at IS NOT NULL
                     THEN 'withdrawn'
                WHEN a.grant_id IS NULL THEN 'queued' ELSE 'unconfirmed' END AS status
         FROM reading_attempt a JOIN user_data_version v ON v.id=a.version_id
-        JOIN user_data_use u ON u.id=a.basis
+        JOIN user_data_item i ON i.id=v.item_id
+        LEFT JOIN user_data_use u ON u.id=a.basis
+        LEFT JOIN knowledge_arrival h ON h.id=a.arrival
+        LEFT JOIN user_data_run_grant g ON g.id=a.grant_id
         LEFT JOIN user_data_rendition r ON r.id=a.rendition_id
         WHERE a.operation=:op AND (CAST(:v AS uuid) IS NULL OR v.id=:v)
     """),
@@ -278,6 +289,34 @@ async def receipt(
 async def withdraw(
     db: AsyncSession, version: ContentVersion, operation: UUID, at: datetime
 ) -> ProcessingItem:
+    await _withdraw(db, UUID(version.id), operation, at)
+    return await receipt(db, version, operation)
+
+
+async def withdraw_delivery(
+    db: AsyncSession, order: ProcessingOrder, at: datetime
+) -> ProcessingProgress:
+    # The service can cancel its own supplied reading only, never an upload.
+    info = await progress(db, order.operation)
+    if (
+        order.handoff is None
+        or info.model_dump(exclude={"status"}) != order.model_dump()
+    ):
+        raise not_found("attempt")
+    vid = await db.scalar(
+        text("""
+        SELECT v.id FROM user_data_version v JOIN user_data_item i ON i.id=v.item_id
+         WHERE i.id=:i AND v.version_no=:n AND i.owner_subject=:s FOR UPDATE OF i
+    """),
+        dict(i=UUID(order.material_id), n=order.version_no, s=order.owner),
+    )
+    if not vid:
+        raise not_found("attempt")
+    await _withdraw(db, vid, order.operation, at)
+    return await progress(db, order.operation)
+
+
+async def _withdraw(db: AsyncSession, vid: UUID, operation: UUID, at: datetime) -> None:
     row = (
         await db.execute(
             text("""
@@ -285,7 +324,7 @@ async def withdraw(
         WHERE operation=:op AND version_id=:v AND rendition_id IS NULL
         RETURNING grant_id
     """),
-            dict(at=at, op=operation, v=UUID(version.id)),
+            dict(at=at, op=operation, v=vid),
         )
     ).first()
     if row and row.grant_id:
@@ -297,12 +336,80 @@ async def withdraw(
         """),
             dict(at=at, g=row.grant_id),
         )
-    return await receipt(db, version, operation)
 
 
-async def claim(
-    db: AsyncSession, grant: RunGrant, order: ProcessingOrder | None
+async def _record_arrival(
+    db: AsyncSession,
+    grant: RunGrant,
+    order: ProcessingOrder,
+    material: UserDataItem,
+    version: UserDataVersion,
 ) -> None:
+    # A service identity alone cannot place an order. The handoff must have
+    # delivered this exact copy. Never turn legacy, unobserved work into a retry.
+    arrival = await db.scalar(
+        text("""
+        SELECT id FROM knowledge_arrival WHERE handoff=:handoff AND owner=:owner
+          AND version_id=:v AND decision <> 'review' AND sha256=:sha FOR SHARE
+    """),
+        dict(
+            handoff=order.handoff, owner=order.owner, v=version.id, sha=version.sha256
+        ),
+    )
+    if not arrival:
+        raise denied("outside_consent", "check the delivery receipt")
+    basis = None
+    if material.content_origin == "collected":
+        basis = await db.scalar(
+            text("""
+            SELECT id FROM user_data_use WHERE subject=:owner AND item_id=:i
+             AND version_no=:n AND use=:ref
+          AND withdrawn_at IS NULL FOR SHARE
+        """),
+            dict(
+                owner=order.owner,
+                i=version.item_id,
+                n=order.version_no,
+                ref=grant.items[0].basis_ref,
+            ),
+        )
+        if not basis:
+            raise denied("grant_inactive", "processing consent was withdrawn")
+    blocked = await db.scalar(
+        text("""
+        SELECT EXISTS (
+            SELECT FROM user_data_run_grant_item x
+            JOIN user_data_run_grant g ON g.id=x.grant_id
+            WHERE x.item_id=:i AND x.version_no=:n AND g.process='processing'
+              AND NOT EXISTS (SELECT FROM reading_attempt a WHERE a.grant_id=g.id)
+        ) OR EXISTS (
+            SELECT FROM user_data_rendition r WHERE r.version_id=:v
+              AND r.kind=:kind AND r.status IN ('ready','pending')
+        )
+    """),
+        dict(i=version.item_id, n=order.version_no, v=version.id, kind=order.kind),
+    )
+    if blocked or not await db.scalar(
+        text("""
+        INSERT INTO reading_attempt
+            (operation,version_id,basis,arrival,kind,rule,quote,created_at)
+        VALUES (:op,:v,:basis,:arrival,:kind,:rule,'delivery',:at)
+        ON CONFLICT DO NOTHING RETURNING operation
+    """),
+        dict(
+            op=order.operation,
+            v=version.id,
+            basis=basis,
+            arrival=arrival,
+            kind=order.kind,
+            rule=order.rule,
+            at=grant.issued_at,
+        ),
+    ):
+        raise conflict("processing_changed", "check the original reading")
+
+
+async def claim(db: AsyncSession, grant: RunGrant, order: ProcessingOrder) -> None:
     item = grant.items[0]
     material = await db.get(UserDataItem, UUID(item.material_id), with_for_update=True)
     if (
@@ -312,42 +419,54 @@ async def claim(
         or material.purged_at
     ):
         raise not_found()
-    if material.content_origin != "upload":
-        if order is not None or material.content_origin not in (
-            "collected",
-            "disclosure",
-        ):
-            raise denied("outside_consent", "not an upload attempt")
-        return
-    if not order:
-        raise refused("processing_order_required", "claim the selected reading")
+    version = await db.scalar(
+        select(UserDataVersion)
+        .where(
+            UserDataVersion.item_id == material.id,
+            UserDataVersion.version_no == item.version_no,
+        )
+        .with_for_update()
+    )
+    if (
+        not version
+        or order.owner != material.owner_subject
+        or (order.owner, order.material_id, order.version_no)
+        != (grant.beneficiary, item.material_id, item.version_no)
+        or processing_rules(version.media_type).get(order.kind) != order.rule
+    ):
+        raise conflict("processing_changed", "check version, reading and rule")
+    if material.content_origin in ("collected", "disclosure") and order.handoff:
+        await _record_arrival(db, grant, order, material, version)
+    elif material.content_origin != "upload" or order.handoff is not None:
+        raise denied("outside_consent", "check the source of this reading")
+    # One transition for all three sources, under the version and authority locks.
     row = (
         await db.execute(
             text("""
-        SELECT a.kind,a.rule,v.media_type FROM reading_attempt a
-          JOIN user_data_version v ON v.id=a.version_id
-          JOIN user_data_use u ON u.id=a.basis
-         WHERE a.operation=:op AND a.grant_id IS NULL AND a.withdrawn_at IS NULL
-           AND v.item_id=:item AND v.version_no=:n
-           AND u.withdrawn_at IS NULL AND u.subject=:owner AND u.use=:ref
-           AND u.item_id=v.item_id AND u.version_no=v.version_no FOR UPDATE OF a,u
+        SELECT a.basis, a.arrival FROM reading_attempt a
+         WHERE a.operation=:op AND a.version_id=:v AND a.kind=:kind AND a.rule=:rule
+           AND a.grant_id IS NULL AND a.withdrawn_at IS NULL FOR UPDATE
     """),
-            dict(
-                op=order.operation,
-                item=material.id,
-                n=item.version_no,
-                owner=grant.beneficiary,
-                ref=item.basis_ref,
-            ),
+            dict(op=order.operation, v=version.id, kind=order.kind, rule=order.rule),
         )
     ).first()
-    if (
-        not row
-        or (order.owner, order.material_id, order.version_no, order.kind, order.rule)
-        != (grant.beneficiary, item.material_id, item.version_no, row.kind, row.rule)
-        or processing_rules(row.media_type).get(order.kind) != row.rule
-    ):
+    if not row or bool(row.arrival) != bool(order.handoff):
         raise conflict("processing_changed", "check the original attempt")
+    if row.basis and not await db.scalar(
+        text("""
+        SELECT id FROM user_data_use WHERE id=:id AND subject=:owner
+          AND item_id=:i AND version_no=:n AND use=:ref
+          AND withdrawn_at IS NULL FOR SHARE
+    """),
+        dict(
+            id=row.basis,
+            owner=order.owner,
+            i=version.item_id,
+            n=order.version_no,
+            ref=item.basis_ref,
+        ),
+    ):
+        raise denied("grant_inactive", "processing consent was withdrawn")
     await db.execute(
         text("UPDATE reading_attempt SET grant_id=:g WHERE operation=:op"),
         dict(g=UUID(grant.id), op=order.operation),
@@ -384,28 +503,41 @@ async def require_live(
     ).first()
     if not row or row.revoked_at or row.expires_at <= at:
         raise denied("grant_inactive", "processing grant is no longer active")
-    if row.content_origin == "disclosure":
-        return
-    if row.content_origin == "collected":
-        if not await db.scalar(
-            text("""
-            SELECT 1 FROM user_data_use WHERE subject=:s AND use=:ref
-              AND withdrawn_at IS NULL FOR SHARE
-        """),
-            dict(s=row.beneficiary, ref=row.basis_ref),
-        ):
-            raise denied("grant_inactive", "processing consent was withdrawn")
-        return
     a = (
         await db.execute(
             text("""
-        SELECT a.kind,a.rule,a.rendition_id FROM reading_attempt a
-          JOIN user_data_use u ON u.id=a.basis WHERE a.grant_id=:g AND a.version_id=:v
-           AND a.withdrawn_at IS NULL AND u.withdrawn_at IS NULL FOR UPDATE OF a,u
+        SELECT a.kind,a.rule,a.rendition_id,a.basis,a.arrival FROM reading_attempt a
+         WHERE a.grant_id=:g AND a.version_id=:v AND a.withdrawn_at IS NULL
+         FOR UPDATE
     """),
             dict(g=grant_id, v=version_id),
         )
     ).first()
+    if (
+        a
+        and a.basis
+        and not await db.scalar(
+            text("""
+        SELECT id FROM user_data_use WHERE id=:basis AND subject=:s
+          AND use=:ref
+          AND withdrawn_at IS NULL FOR SHARE
+    """),
+            dict(basis=a.basis, s=row.beneficiary, ref=row.basis_ref),
+        )
+    ):
+        raise denied("grant_inactive", "processing consent was withdrawn")
+    if (
+        a
+        and a.arrival
+        and not await db.scalar(
+            text("""
+        SELECT id FROM knowledge_arrival WHERE id=:id AND owner=:s
+          AND version_id=:v AND decision <> 'review' FOR SHARE
+    """),
+            dict(id=a.arrival, s=row.beneficiary, v=version_id),
+        )
+    ):
+        raise denied("grant_inactive", "the delivery is no longer active")
     if not a or (a.rendition_id and not rendition):
         raise denied("grant_inactive", "check the original processing attempt")
     if rendition:

@@ -242,6 +242,12 @@ class SqlUserRunRepository:
         async with self._sessions()() as session:
             return await reading_orders.pending(session, limit)
 
+    async def withdraw_delivery(
+        self, order: ProcessingOrder, at: datetime
+    ) -> ProcessingProgress:
+        async with self._sessions()() as session, session.begin():
+            return await reading_orders.withdraw_delivery(session, order, at)
+
     async def processing_progress(self, operation: uuid.UUID) -> ProcessingProgress:
         async with self._sessions()() as session:
             return await reading_orders.progress(session, operation)
@@ -585,21 +591,6 @@ class SqlUserRunRepository:
 
     # —— 输入组合 ——
 
-    async def save_input_set(self, input_set: InputSet) -> InputSet:
-        """编号就是摘要：已有的就是同一个组合，不再写。"""
-        async with self._sessions()() as session:
-            await session.execute(
-                insert(UserDataInputSet)
-                .values(
-                    id=input_set.id,
-                    pins=[p.as_dict() for p in input_set.pins],
-                    created_at=input_set.created_at,
-                )
-                .on_conflict_do_nothing(index_elements=["id"])
-            )
-            await session.commit()
-        return input_set
-
     async def input_set(self, input_set_id: str) -> InputSet | None:
         async with self._sessions()() as session:
             row = await session.get(UserDataInputSet, input_set_id)
@@ -614,7 +605,12 @@ class SqlUserRunRepository:
     # —— 运行授权 ——
 
     async def add_grant(
-        self, grant: RunGrant, *, appendable: bool, order: ProcessingOrder | None = None
+        self,
+        grant: RunGrant,
+        *,
+        input_set: InputSet,
+        appendable: bool,
+        order: ProcessingOrder | None = None,
     ) -> RunGrant:
         """同一件事（执行应用 + ref）排队取下一个修订号；不许追加的已有就 409。"""
         async with self._sessions()() as session:
@@ -667,6 +663,16 @@ class SqlUserRunRepository:
                     raise conflict(
                         "not_shown", "the selected version is no longer displayed"
                     )
+            # Never leave a new input set behind after a rejected claim.
+            await session.execute(
+                insert(UserDataInputSet)
+                .values(
+                    id=input_set.id,
+                    pins=[p.as_dict() for p in input_set.pins],
+                    created_at=input_set.created_at,
+                )
+                .on_conflict_do_nothing(index_elements=["id"])
+            )
             row = UserDataRunGrant(
                 id=uuid.UUID(grant.id),
                 process=grant.process,
@@ -686,6 +692,8 @@ class SqlUserRunRepository:
             session.add(row)
             await session.flush()
             if grant.process == "processing":
+                if order is None:
+                    raise conflict("processing_changed", "missing reading order")
                 await reading_orders.claim(session, grant, order)
             items = [
                 UserDataRunGrantItem(

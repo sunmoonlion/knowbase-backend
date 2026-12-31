@@ -11,8 +11,9 @@ from decimal import Decimal
 
 import pytest
 from original_sample import report_origin
+from reading_support import incoming
 from test_durable_delivery_db import db as db
-from test_user_data import CSV, Clock, MemoryObjects
+from test_user_data import Clock, MemoryObjects
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
@@ -150,17 +151,18 @@ class World:
             "knowfeed",
             "cninfo",
             f"ar-{subject}",
-            f"{subject}-2025.csv",
-            CSV + subject.encode(),
+            f"{subject}-2025.pdf",
+            b"%PDF-1.7\n" + subject.encode(),
             report(subject),
             origin=report_origin(subject),
         )
         grant = await self.runs.issue_processing(
-            "knowfeed", PUBLIC_OWNER, material.id, version.version_no
+            "knowfeed",
+            incoming(material.id, version.version_no, report_origin(subject), "table"),
         )
         raw, standard = statements(revenue, cost, prior, **kw)
         table = await self.runs.write_facts(
-            "knowfeed", grant.id, "ar-0.1", raw, standard
+            "knowfeed", grant.id, "periodic-statements-4", raw, standard
         )
         return material, version, table
 
@@ -261,13 +263,19 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
             "knowfeed",
             "cninfo",
             f"ar-{correction}",
-            f"report-{correction}.csv",
-            CSV + str(correction).encode(),
+            f"report-{correction}.pdf",
+            b"%PDF-1.7\n" + str(correction).encode(),
             replace(report(stock), disclosed_on=day),
             origin=report_origin(stock, correction + 1),
         )
         grant = await world.runs.issue_processing(
-            "knowfeed", PUBLIC_OWNER, material.id, version.version_no
+            "knowfeed",
+            incoming(
+                material.id,
+                version.version_no,
+                report_origin(stock, correction + 1),
+                "table",
+            ),
         )
         raw, standard = [], []
         for code, label, amount, unit, duration in [
@@ -297,7 +305,7 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
                 )
             )
         table = await world.runs.write_facts(
-            "knowfeed", grant.id, "ar-v1", raw, standard
+            "knowfeed", grant.id, "periodic-statements-4", raw, standard
         )
         pins.append(
             InputPin(
@@ -425,20 +433,22 @@ async def test_bad_batches_are_refused(world):
         "knowfeed",
         "cninfo",
         "ar-x",
-        "x.csv",
-        CSV,
+        "x.pdf",
+        b"%PDF-1.7\nreport",
         report("600519.SH"),
         origin=report_origin(),
     )
     grant = await world.runs.issue_processing(
-        "knowfeed", PUBLIC_OWNER, material.id, version.version_no
+        "knowfeed", incoming(material.id, version.version_no, report_origin(), "table")
     )
     raw, standard = statements(1, 1, 1)
     bad_code = [
         StandardFact("IS.NOPE", Decimal(1), Y2025, "year", "consolidated", (0,), "r")
     ]
     await refused(
-        world.runs.write_facts("knowfeed", grant.id, "v", raw, bad_code),
+        world.runs.write_facts(
+            "knowfeed", grant.id, "periodic-statements-4", raw, bad_code
+        ),
         422,
         "code_invalid",
     )
@@ -448,23 +458,31 @@ async def test_bad_batches_are_refused(world):
         )
     ]
     await refused(
-        world.runs.write_facts("knowfeed", grant.id, "v", raw, outside),
+        world.runs.write_facts(
+            "knowfeed", grant.id, "periodic-statements-4", raw, outside
+        ),
         422,
         "derived_from_invalid",
     )
     await refused(
-        world.runs.write_facts("knowfeed", grant.id, "v", raw, standard + standard[:1]),
+        world.runs.write_facts(
+            "knowfeed", grant.id, "periodic-statements-4", raw, standard + standard[:1]
+        ),
         422,
         "facts_duplicate",
     )
     bad_unit = [RawFact("营业收入", Decimal(1), "美元")]
     await refused(
-        world.runs.write_facts("knowfeed", grant.id, "v", bad_unit, []),
+        world.runs.write_facts(
+            "knowfeed", grant.id, "periodic-statements-4", bad_unit, []
+        ),
         422,
         "unit_invalid",
     )
     await refused(
-        world.runs.write_facts("knowbench", grant.id, "v", raw, standard),
+        world.runs.write_facts(
+            "knowbench", grant.id, "periodic-statements-4", raw, standard
+        ),
         403,
         "service_scope_denied",
     )

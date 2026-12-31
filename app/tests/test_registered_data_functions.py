@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from joserfc import jwt
 from joserfc.jwk import ECKey
 from original_sample import report_origin
+from reading_support import incoming
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -119,13 +120,18 @@ class World:
             return {"error": response.json()["detail"]}
         return response.json()["output"]
 
-    async def publish(self):
+    async def claim(self, material, kind):
+        return await self.runs.issue_processing(
+            "knowfeed", incoming(material.id, 1, report_origin(), kind)
+        )
+
+    async def publish(self, *, csv=False):
         material, version, _ = await self.lib.deliver_public_with_receipt(
             "knowfeed",
             "cninfo",
             "ar-600519-2025",
-            "maotai-2025.csv",
-            CSV,
+            "maotai-2025.csv" if csv else "maotai-2025.pdf",
+            CSV if csv else b"%PDF-1.7\nreport",
             Description(
                 subject="600519.SH",
                 doc_type="annual_report",
@@ -134,14 +140,14 @@ class World:
             ),
             origin=report_origin(),
         )
-        grant = await self.runs.issue_processing(
-            "knowfeed", PUBLIC_OWNER, material.id, 1
-        )
+        if csv:
+            return material, version
+        grant = await self.claim(material, "pages")
         await self.runs.write_rendition(
             "knowfeed",
             grant.id,
             "pages",
-            "p-0.1",
+            "pages-pdfplumber-1",
             json.dumps(PAGES, ensure_ascii=False).encode(),
         )
         raw = [
@@ -180,7 +186,10 @@ class World:
                     page=88,
                 )
             )
-        await self.runs.write_facts("knowfeed", grant.id, "t-0.1", raw, standard)
+        table = await self.claim(material, "table")
+        await self.runs.write_facts(
+            "knowfeed", table.id, "periodic-statements-4", raw, standard
+        )
         return material, version
 
 
@@ -431,12 +440,12 @@ async def test_a_session_queries_facts_of_what_it_has_read(world):
 async def test_text_reading_carries_title_and_date(world):
     """正文读法在库里一行：标题、发布日期、正文（0043 第五节）。"""
     material, version = await world.publish()
-    grant = await world.runs.issue_processing("knowfeed", PUBLIC_OWNER, material.id, 1)
+    grant = await world.claim(material, "text")
     await world.runs.write_rendition(
         "knowfeed",
         grant.id,
         "text",
-        "t-0.1",
+        "pdf-text-1",
         "第一节 重要提示……".encode(),
         title="贵州茅台 2025 年年度报告",
         published_on=date(2026, 3, 28),
@@ -823,7 +832,7 @@ async def test_direct_facts_match_granted_rows_and_empty_scope_denies(
 
 
 async def test_material_read_requires_live_scoped_grant_for_approved_reread(world):
-    material, _ = await world.publish()
+    material, _ = await world.publish(csv=True)
     session = await world.runs.register_session("alice", "knowbench")
 
     async def read(**extra):

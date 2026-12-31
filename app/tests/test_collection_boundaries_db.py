@@ -85,7 +85,7 @@ async def test_collected_multipart_dates_processing_basis_and_retry(api):
     first = await send()
     assert first.status_code == 201, first.text
     row = first.json()[0]
-    assert row["created"] and not row["has_readings"]
+    assert row["created"]
     assert row["readings"] == row["renditions"] == []
     material = await services.library.repo.get_material(row["material_id"])
     assert material.description.period_end == date(2024, 12, 31)
@@ -186,7 +186,7 @@ async def test_collected_receipt_lists_only_latest_ready_readings_of_each_copy(a
     assert retry.status_code == 201, retry.text
     a, b = retry.json()
     assert a["material_id"] == alice["material_id"] and not a["created"]
-    assert a["has_readings"] is True and a["readings"] == ["text"]
+    assert a["readings"] == ["text"]
     assert a["renditions"] == [
         {
             "kind": "text",
@@ -197,7 +197,7 @@ async def test_collected_receipt_lists_only_latest_ready_readings_of_each_copy(a
         }
     ]
     assert b["material_id"] == bob["material_id"]
-    assert b["readings"] == b["renditions"] == [] and not b["has_readings"]
+    assert b["readings"] == b["renditions"] == []
 
 
 async def test_a_removed_copy_does_not_block_the_other_beneficiaries(api):

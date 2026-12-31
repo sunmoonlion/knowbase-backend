@@ -1024,22 +1024,25 @@ class UserRunService:
         self._processor(caller)
         return await self.runs.pending_processing(max(1, min(limit, 200)))
 
+    async def withdraw_delivery(
+        self, caller: str, order: ProcessingOrder
+    ) -> ProcessingProgress:
+        self._processor(caller)
+        return await self.runs.withdraw_delivery(order, self.now())
+
     async def processing_progress(
         self, caller: str, operation: uuid.UUID
     ) -> ProcessingProgress:
         self._processor(caller)
         return await self.runs.processing_progress(operation)
 
-    async def issue_processing(
-        self,
-        caller: str,
-        owner: str,
-        material_id: str,
-        version_no: int,
-        *,
-        order: ProcessingOrder | None = None,
-    ) -> RunGrant:
+    async def issue_processing(self, caller: str, order: ProcessingOrder) -> RunGrant:
         self._processor(caller)
+        owner, material_id, version_no = (
+            order.owner,
+            order.material_id,
+            order.version_no,
+        )
         version = await self.library.version(material_id, version_no)
         if version is None:
             raise not_found("version")
@@ -1048,7 +1051,7 @@ class UserRunService:
             executor_app=caller,
             beneficiary=owner,
             issued_by="knowbase",
-            ref=f"reading:{order.operation}" if order else processing_use(version.id),
+            ref=f"reading:{order.operation}",
             order=order,
             items=[
                 GrantRequestItem(
@@ -1681,9 +1684,7 @@ class UserRunService:
                     "method_read_expiry", "expiry exceeds the parent grant limit"
                 )
             expiry = absolute_expiry
-        input_set = await self.runs.save_input_set(
-            InputSet(id=input_set_id(pins), pins=pins, created_at=now)
-        )
+        input_set = InputSet(id=input_set_id(pins), pins=pins, created_at=now)
         return await self.runs.add_grant(
             RunGrant(
                 id=self.new_id(),
@@ -1702,6 +1703,7 @@ class UserRunService:
                 expires_at=expiry,
                 platform_use=platform_use,
             ),
+            input_set=input_set,
             appendable=appendable,
             order=order,
         )

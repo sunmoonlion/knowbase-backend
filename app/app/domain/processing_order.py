@@ -1,4 +1,4 @@
-"""The KnowFeed upload queue and read-only progress contract."""
+"""The KnowFeed reading order and read-only progress contract."""
 
 from typing import Literal
 from uuid import UUID
@@ -8,19 +8,14 @@ from pydantic import BaseModel, ConfigDict, Field
 Kind = Literal["text", "pages", "table"]
 
 
-class PendingProcessingRead(BaseModel):
-    owner: str
-    material_id: str
-    version_no: int
-
-
-class ProcessingOrder(PendingProcessingRead):
+class ProcessingOrder(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     owner: str = Field(min_length=1, max_length=255)
     material_id: str = Field(min_length=1, max_length=64)
     version_no: int = Field(ge=1)
     operation: UUID
+    handoff: UUID | None = None
     kind: Kind
     rule: str = Field(min_length=1, max_length=40)
 

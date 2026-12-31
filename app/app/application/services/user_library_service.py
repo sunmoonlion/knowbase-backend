@@ -812,7 +812,9 @@ class UserLibraryService:
     async def consent_processing(
         self, subject: str, material_id: str, version_no: int, request: ProcessingChoice
     ) -> ProcessingItem:
-        version = await self._processing_version(subject, material_id, version_no)
+        version = await self._processing_version(
+            subject, material_id, version_no, consent=True
+        )
         return await self.repo.confirm_processing(
             version, request, self.uploads.processing_basis(subject, version)
         )
@@ -826,10 +828,12 @@ class UserLibraryService:
         )
 
     async def _processing_version(
-        self, subject: str, material_id: str, version_no: int
+        self, subject: str, material_id: str, version_no: int, *, consent: bool = False
     ) -> ContentVersion:
         material = await self._owned(subject, material_id)
-        if material.content_origin != "upload":
+        if material.content_origin != "upload" and (
+            consent or material.content_origin != "collected"
+        ):
             raise refused(
                 "not_upload", "only uploaded material is processed on consent"
             )

@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from app.domain.processing_order import ProcessingOrder, processing_rules
 from app.domain.reading_orders import ProcessingChoice
 
 
@@ -18,8 +19,26 @@ async def claim(runs, material_id, kind="text", version=1, owner="alice"):
         if (p.owner, p.material_id, p.version_no, p.kind)
         == (owner, material_id, version, kind)
     )
-    return await runs.issue_processing(
-        "knowfeed", owner, material_id, version, order=order
+    return await runs.issue_processing("knowfeed", order)
+
+
+def incoming(
+    material_id,
+    version,
+    origin,
+    kind,
+    *,
+    owner="public:disclosure",
+    media="application/pdf",
+):
+    return ProcessingOrder(
+        owner=owner,
+        material_id=material_id,
+        version_no=version,
+        handoff=origin.handoff,
+        operation=uuid4(),
+        kind=kind,
+        rule=processing_rules(media)[kind],
     )
 
 

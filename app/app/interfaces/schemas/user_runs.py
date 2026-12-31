@@ -182,11 +182,3 @@ class OutputLookupRead(BaseModel):
     material_id: str
     version_no: int
     sha256: str
-
-
-class ProcessingGrantIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    owner: str = Field(min_length=1, max_length=255)
-    material_id: str = Field(min_length=1, max_length=64)
-    version_no: int = Field(ge=1)
