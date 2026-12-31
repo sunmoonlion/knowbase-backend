@@ -73,6 +73,7 @@ class Entry(Strict):
     id: UUID
     duty: str
     label: str
+    kind: Literal["job", "origin"]
     revision: int
     received_at: datetime
     due_at: datetime | None

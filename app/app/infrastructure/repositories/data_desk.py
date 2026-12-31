@@ -1,4 +1,4 @@
-"""Only failed intake/collection attempts enter this queue. No source payloads."""
+"""Assign intake exceptions without exposing source payloads in the queue."""
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -57,10 +57,12 @@ async def release_revoked(principal: Principal, assigned: tuple[str, ...]) -> No
 
 
 def _entry(row, role: str) -> Entry:
+    origin = row.source_state == "origin_review"
     return Entry(
         id=row.id,
         duty=row.duty,
-        label=LABEL,
+        label="核对资料出处" if origin else LABEL,
+        kind="origin" if origin else "job",
         revision=row.revision,
         received_at=row.received_at,
         due_at=row.due_at,
@@ -99,14 +101,15 @@ async def _list(
         await db.execute(
             text("""
         WITH permitted AS (
-          SELECT id,revision,duty,received_at,due_at,assignee,
+          SELECT id,source_state,revision,duty,received_at,due_at,assignee,
                  CASE WHEN id::text=:term THEN 0 ELSE 1 END AS rank
           FROM data_case WHERE closed_at IS NULL
             AND (:view='supervise' OR (:view='mine' AND assignee=:actor)
                 OR (:view='available' AND assignee IS NULL))
             AND (NOT :soon OR due_at <= CAST(:at AS timestamptz) + interval '24 hours')
             AND (:term='' OR strpos(id::text,:term)>0
-                 OR strpos(CAST(:label AS text),:term)>0)
+                 OR strpos(CASE WHEN source_state='origin_review' THEN '核对资料出处'
+                                ELSE CAST(:label AS text) END,:term)>0)
         ), page AS (
           SELECT * FROM permitted WHERE :initial OR
             (rank,coalesce(due_at,:infinity),received_at,id)
@@ -173,8 +176,7 @@ async def _change(
         raise AppException("case_changed", 409)
     if target == row.assignee or (role == SUPERVISOR and result.operator == target):
         raise ForbiddenError()
-    # No applicant decision or approval is granted. These cases are generated only by
-    # machine failure transitions; business review must use separate recusal evidence.
+    # Assignment grants no decision. Business review rechecks its subject and scope.
     receiver = await verify(target)
     if (
         receiver.actor_id != target

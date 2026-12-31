@@ -370,12 +370,14 @@ async def append_version(
     return entity
 
 
-async def _receive_one(
+async def receive_one(
     db: AsyncSession,
     delivery: OriginalDelivery,
     plan: Plan,
     preparation: UploadPreparation,
     written: list[str],
+    *,
+    staged_key: str | None = None,
 ) -> Delivered:
     row = plan.arrival
     target = plan.target
@@ -403,6 +405,7 @@ async def _receive_one(
             delivery.media,
             delivery.content,
             now,
+            object_key=staged_key,
         ),
         disclosed_on=target.description.disclosed_on,
         source_url=delivery.source_url,
@@ -445,8 +448,11 @@ async def _receive_one(
     row.object_key = content.object_key
     db.add(row)
     await db.flush()
-    written.append(content.object_key)
-    await preparation.objects.put(content.object_key, delivery.content, delivery.media)
+    if staged_key is None:
+        written.append(content.object_key)
+        await preparation.objects.put(
+            content.object_key, delivery.content, delivery.media
+        )
     return Delivered(material, content, True, [])
 
 
@@ -510,7 +516,7 @@ class SqlUserLibraryRepository:
                     await session.flush()
                 else:
                     for plan in sorted(plans, key=lambda p: p.target.realm):
-                        outcomes[plan.target.realm] = await _receive_one(
+                        outcomes[plan.target.realm] = await receive_one(
                             session, delivery, plan, preparation, written
                         )
             except Exception:

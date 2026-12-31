@@ -10,6 +10,13 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.dto.origin_review import (
+    Assessment,
+    Confirm,
+    Proposal,
+    Resolution,
+    Review,
+)
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.chart_of_accounts import CHART_VERSION
@@ -24,6 +31,7 @@ from app.infrastructure.repositories.classification_admin import (
     Preview,
     Publication,
 )
+from app.infrastructure.repositories.origin_review import Assigned, OriginReview
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import get_user_library_service
@@ -271,3 +279,34 @@ async def classification_preview(operation: UUID, user: Viewer, db: DB) -> Previ
 async def classification_publish(request: Publish, user: Viewer, db: DB) -> Publication:
     editor = await _call(lambda: Editor.open(db, user, write=True))
     return await _call(lambda: editor.publish(request))
+
+
+# Only the current assignee in the intake desk can compare source evidence.
+@router.get("/origins/cases/{case}")
+async def origin_case(case: UUID, revision: int, user: Viewer, db: DB) -> Review:
+    _, detail = await _call(lambda: Assigned(db, user).current(case, revision))
+    return detail
+
+
+@router.post("/origins/cases/{case}/preview")
+async def origin_preview(
+    case: UUID, change: Proposal, user: Viewer, db: DB, library: Library
+) -> Assessment:
+    preview, _ = await _call(
+        lambda: OriginReview(db, user, library.uploads).assess(case, change)
+    )
+    return preview
+
+
+@router.post("/origins/cases/{case}/decide")
+async def origin_decide(
+    case: UUID, change: Confirm, user: Viewer, db: DB, library: Library
+) -> Resolution:
+    return await _call(
+        lambda: OriginReview(db, user, library.uploads).decide(case, change)
+    )
+
+
+@router.get("/origins/receipts/{operation}")
+async def origin_receipt(operation: UUID, user: Viewer, db: DB) -> Resolution:
+    return await _call(lambda: Assigned(db, user).receipt(operation))
