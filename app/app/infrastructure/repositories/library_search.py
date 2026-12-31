@@ -17,6 +17,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    true,
     tuple_,
 )
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by, array
@@ -29,9 +30,11 @@ from app.domain.library_search import READING_KINDS, ShelfQuery, ShelfWindow
 from app.domain.user_data import conflict, refused
 from app.domain.user_library import BASES, CATEGORY_OF_BASIS
 from app.domain.vocabulary import DOC_CLASSES, DOC_TYPES, PERIODIC, TOPICS
+from app.infrastructure.models.classification import IndustryImport
 from app.infrastructure.models.library_folders import FolderMember, LibraryFolder
 from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
+from app.infrastructure.models.user_data import UserDataMaterialLog as Review
 from app.infrastructure.models.user_data import UserDataRendition as Rendition
 from app.infrastructure.models.user_data import UserDataUse as Use
 from app.infrastructure.models.user_data import UserDataVersion as Version
@@ -203,22 +206,40 @@ def _keywords(q: str):
 
 
 def _classification(condition: Condition) -> ColumnElement[bool]:
+    # SQL NULL preserves the same three outcomes as Catalog.decide through AND/OR.
     tests = []
+    known = Item.classification_revision.is_not(None)
     if condition.industries:
-        tests.append(Item.industry.in_(condition.industries))
-    if condition.unclassified:
-        tests.append(Item.affiliations == {})
-    if condition.services or condition.specialties:
-        group = func.jsonb_each(Item.affiliations).table_valued("key", "value")
-        query = select(1).select_from(group).correlate(Item)
-        if condition.services:
-            query = query.where(group.c.key.in_(condition.services))
-        if condition.specialties:
-            query = query.where(
-                cast(group.c.value, JSONB).has_any(array(sorted(condition.specialties)))
-            )
-        tests.append(query.exists())
+        tests.append(
+            case((known, func.coalesce(Item.industry.in_(condition.industries), False)))
+        )
+    if condition.unclassified or condition.services or condition.specialties:
+        # The 0045 import attests only the research industry. No service
+        # coverage was offered to that user until a published form was saved.
+        imported = exists().where(IndustryImport.item_id == Item.id)
+        reviewed = exists().where(
+            Review.item_id == Item.id,
+            Review.what == "description",
+            Review.after["classification_revision"].as_integer().is_not(None),
+        )
+        verified = known & (~imported | reviewed)
+        tests.append(case((verified, _group(condition))))
     return and_(*tests)
+
+
+def _group(condition: Condition) -> ColumnElement[bool]:
+    if condition.unclassified:
+        return Item.affiliations == {}
+
+    group = func.jsonb_each(Item.affiliations).table_valued("key", "value")
+    query = select(1).select_from(group).correlate(Item)
+    if condition.services:
+        query = query.where(group.c.key.in_(condition.services))
+    if condition.specialties:
+        query = query.where(
+            cast(group.c.value, JSONB).has_any(array(sorted(condition.specialties)))
+        )
+    return query.exists()
 
 
 async def search(db: AsyncSession, owner: str, p: ShelfQuery):
@@ -269,6 +290,7 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
         query = query.where(Holding.basis == p.basis)
     if p.topic:
         query = query.where(Item.topics.contains([p.topic]))
+    decision: ColumnElement[bool] = true()
     if p.classification:
         current = await catalog(db)
         if p.classification.revision != current.revision:
@@ -279,7 +301,7 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
             raise refused(
                 "classification_invalid", "check classification filters"
             ) from error
-        query = query.where(or_(*map(_classification, plan.alternatives)))
+        decision = or_(*map(_classification, plan.alternatives))
     if p.data_format:
         query = query.where(Item.data_format == p.data_format)
     if p.institution:
@@ -329,11 +351,23 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
             func.concat_ws(" ", Holding.id, Version.id, Holding.license, changed), 0
         )
     )
-    total, revision = (
-        await db.execute(query.with_only_columns(func.count(distinct(Item.id)), stamp))
+    total, uncertain, revision = (
+        await db.execute(
+            query.with_only_columns(
+                func.count(distinct(Item.id)).filter(decision),
+                func.count(distinct(Item.id)).filter(decision.is_(None)),
+                stamp.filter(decision.is_not(False)),
+            )
+        )
     ).one()
+    query = query.where(decision)
     offset, cursor = page_window(
-        [owner, p.model_dump(mode="json", exclude={"cursor"}), str(revision)],
+        [
+            owner,
+            p.model_dump(mode="json", exclude={"cursor"}),
+            str(revision),
+            uncertain,
+        ],
         total,
         p.limit,
         p.cursor,
@@ -369,6 +403,7 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
         overall=stats[0],
         years=sorted(stats[1] or [], reverse=True),
         unconfirmed=stats[2],
+        classification_pending=uncertain,
         basis_counts=dict(zip(BASES, stats[3:], strict=True)),
         total=total,
         next_cursor=cursor,

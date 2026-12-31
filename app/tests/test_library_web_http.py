@@ -1534,3 +1534,71 @@ async def test_cross_industry_filters_use_one_assignment_before_pagination(api, 
         await search(dict(bank, unknown=True), status=422)
         state["user"] = "bob"
         assert (await search(bank))["total"] == 0
+
+
+async def test_assignment_evidence_keeps_unreviewed_materials_out_of_known_totals(
+    api, db
+):
+    from sqlalchemy import select
+
+    from app.infrastructure.models.classification import IndustryImport
+    from app.infrastructure.models.user_data import UserDataItem
+
+    client, state, _ = api
+    async with client:
+        await _upload(client, "unknown.csv")
+        await _upload(client, "empty.csv", classification_revision=1)
+        old = await _upload(
+            client, "legacy.csv", classification_revision=1, industry="ind_0021"
+        )
+        async with db() as session, session.begin():
+            item = await session.scalar(
+                select(UserDataItem).where(UserDataItem.name == "legacy.csv")
+            )
+            assert item
+            session.add(
+                IndustryImport(
+                    item_id=item.id,
+                    original_name="银行",
+                    vocab_version=2,
+                    resolved_code="ind_0021",
+                )
+            )
+
+        async def result(*choices, **params):
+            conditions = json.dumps(dict(revision=1, choices=choices))
+            r = await client.get(
+                f"{WEB}/materials", params={"classification": conditions, **params}
+            )
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        empty = dict(unclassified=True)
+        bank = dict(industry="ind_0021")
+        first = await result(empty)
+        assert first["total"] == 1
+        assert first["classification_pending"] == 2
+        assert first["items"][0]["material"]["name"] == "empty.csv"
+        either = await result(empty, bank)
+        assert (either["total"], either["classification_pending"]) == (2, 1)
+        selected = await result(empty, q="legacy")
+        assert (selected["total"], selected["classification_pending"]) == (0, 1)
+        # A false requirement determines the outcome even if another is unknown.
+        wrong = await result(dict(empty, industry="ind_0001"), q="legacy")
+        assert (wrong["total"], wrong["classification_pending"]) == (0, 0)
+        saved = await client.put(
+            f"{WEB}/materials/{old['material']['material_id']}/description",
+            json={
+                "classification_revision": 1,
+                "industry": "ind_0021",
+                "confirm": False,
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        revised = await result(empty)
+        assert (revised["total"], revised["classification_pending"]) == (2, 1)
+        unchanged = await result(empty, q="unknown")
+        assert (unchanged["total"], unchanged["classification_pending"]) == (0, 1)
+        state["user"] = "bob"
+        mine = await result(empty)
+        assert (mine["total"], mine["classification_pending"]) == (0, 0)

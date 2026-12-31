@@ -90,5 +90,6 @@ class ShelfWindow(BaseModel):
     basis_counts: dict[str, int]
     years: list[int]
     unconfirmed: int
+    classification_pending: int
     total: int
     next_cursor: str | None
