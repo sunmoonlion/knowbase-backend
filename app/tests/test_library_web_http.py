@@ -117,13 +117,14 @@ async def test_recognize_then_upload_with_the_confirmed_description(api):
     assert usage["max_item_bytes"] == 50 * 1024 * 1024
     assert ".pdf" in usage["accepted"] and ".md" in usage["accepted"]
     vocabulary = (await client.get(f"{WEB}/vocabulary")).json()
+    fields = {a["code"]: a for a in vocabulary["attributes"]}
     assert (
         vocabulary["doc_types"]["research_company"]["class"]
-        == vocabulary["research"]["applies_to"]
+        == fields["analysts"]["applies_to"]
         == "research"
     )
-    assert vocabulary["research"]["max_analysts"] == 20
-    assert vocabulary["research"]["max_text"] == 100
+    assert fields["analysts"]["max_items"] == 20
+    assert fields["analysts"]["max_text"] == 100
 
     page = "证券研究报告\n华泰证券研究所\n分析师：王五\n投资评级：增持\n2026年10月20日"
     found = await client.post(
@@ -1357,6 +1358,13 @@ async def test_shelf_cross_year_and_research_sources(api):
         )
 
         async def listing(**params):
+            values = {
+                k: params.pop(k)
+                for k in ("analysts", "institution", "rating")
+                if k in params
+            }
+            if values:
+                params["attributes"] = json.dumps(dict(revision=1, values=values))
             result = await c.get(url, params=params)
             assert result.status_code == 200
             return result.json()
@@ -1373,7 +1381,7 @@ async def test_shelf_cross_year_and_research_sources(api):
                 {"revision": 1, "choices": [{"industry": "ind_0021"}]}
             ),
             data_format="csv",
-            analyst="林冬",
+            analysts="林冬",
             rating="谨慎增持",
         )
         page = await listing(**filters)
@@ -1392,7 +1400,7 @@ async def test_shelf_cross_year_and_research_sources(api):
                 )
             ),
             dict(data_format="pdf"),
-            dict(analyst="林"),
+            dict(analysts="林"),
             dict(institution="%所"),
             dict(rating="增持"),
         ]:
@@ -1602,3 +1610,67 @@ async def test_assignment_evidence_keeps_unreviewed_materials_out_of_known_total
         state["user"] = "bob"
         mine = await result(empty)
         assert (mine["total"], mine["classification_pending"]) == (0, 0)
+
+
+async def test_shelf_filters_closed_and_open_attributes_on_the_same_release(api):
+    client, state, _ = api
+    async with client:
+        url = WEB + "/materials"
+        attrs = {
+            "forecast": ["initiation", "rating_change"],
+            "market": "cn",
+            "analysts": ["张华", "林冬"],
+            "rating": "增持",
+            "institution": "A_%所",
+        }
+        await _upload(
+            client,
+            "research.csv",
+            doc_type="research_company",
+            classification_revision=1,
+            attributes=json.dumps(attrs),
+        )
+
+        async def select(values, *, cls="research", revision=1, status=200):
+            r = await client.get(
+                url,
+                params={
+                    "doc_class": cls,
+                    "attributes": json.dumps({"revision": revision, "values": values}),
+                },
+            )
+            assert r.status_code == status, r.text
+            if status == 200:
+                return r.json()["total"]
+
+        filters = dict(
+            forecast="rating_change",
+            market="cn",
+            analysts="林冬",
+            rating="增持",
+            institution="_%",
+        )
+        assert await select(filters) == 1
+        for key, value in (
+            ("forecast", "estimate_change"),
+            ("market", "hk"),
+            ("analysts", "林"),
+            ("rating", "增"),
+            ("institution", "%%"),
+        ):
+            assert await select({**filters, key: value}) == 0
+        await select(filters, cls="disclosure", status=422)
+        await select(filters, revision=9, status=409)
+        for values in (
+            {},
+            {"extra": "cn"},
+            {"market": "unknown"},
+            {"forecast": ["initiation"]},
+            {"rating": "   "},
+        ):
+            await select(values, status=422)
+        assert (
+            await client.get(url, params={"doc_class": "research", "analyst": "张华"})
+        ).status_code == 422
+        state["user"] = "bob"
+        assert await select(filters) == 0

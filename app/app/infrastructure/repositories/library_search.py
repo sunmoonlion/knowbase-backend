@@ -25,11 +25,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
+from app.domain.attribute_rules import Predicate, predicates
 from app.domain.classification import Condition
 from app.domain.library_search import READING_KINDS, ShelfQuery, ShelfWindow
 from app.domain.user_data import conflict, refused
 from app.domain.user_library import BASES, CATEGORY_OF_BASIS
-from app.domain.vocabulary import DOC_CLASSES, DOC_TYPES, PERIODIC, TOPICS
+from app.domain.vocabulary import (
+    DOC_CLASSES,
+    DOC_TYPES,
+    DOCUMENT_FIELDS,
+    PERIODIC,
+    TOPICS,
+    class_of,
+)
 from app.infrastructure.models.classification import IndustryImport
 from app.infrastructure.models.library_folders import FolderMember, LibraryFolder
 from app.infrastructure.models.user_data import UserDataHolding as Holding
@@ -205,6 +213,18 @@ def _keywords(q: str):
     )
 
 
+def _attribute(test: Predicate) -> ColumnElement[bool]:
+    match test.operator:
+        case "substring":
+            return Item.attributes[test.field].astext.icontains(
+                test.value, autoescape=True
+            )
+        case "includes":
+            return Item.attributes.contains({test.field: [test.value]})
+        case "equal":
+            return Item.attributes[test.field].astext == test.value
+
+
 def _classification(condition: Condition) -> ColumnElement[bool]:
     # SQL NULL preserves the same three outcomes as Catalog.decide through AND/OR.
     tests = []
@@ -291,29 +311,30 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
     if p.topic:
         query = query.where(Item.topics.contains([p.topic]))
     decision: ColumnElement[bool] = true()
-    if p.classification:
+    if p.classification or p.attributes:
         current = await catalog(db)
-        if p.classification.revision != current.revision:
-            raise conflict("classification_changed", "check the current classification")
+        for selected in (p.classification, p.attributes):
+            if selected and selected.revision != current.revision:
+                raise conflict(
+                    "classification_changed", "check the current classification"
+                )
         try:
-            plan = current.plan(p.classification.choices)
+            if p.classification:
+                plan = current.plan(p.classification.choices)
+                decision = or_(*map(_classification, plan.alternatives))
+            if p.attributes:
+                tests = predicates(
+                    DOCUMENT_FIELDS,
+                    class_of(p.doc_type or p.doc_class),
+                    p.attributes.values,
+                )
+                query = query.where(*map(_attribute, tests))
         except ValueError as error:
             raise refused(
                 "classification_invalid", "check classification filters"
             ) from error
-        decision = or_(*map(_classification, plan.alternatives))
     if p.data_format:
         query = query.where(Item.data_format == p.data_format)
-    if p.institution:
-        query = query.where(
-            Item.attributes["institution"].astext.icontains(
-                p.institution, autoescape=True
-            )
-        )
-    if p.analyst:
-        query = query.where(Item.attributes.contains({"analysts": [p.analyst]}))
-    if p.rating:
-        query = query.where(Item.attributes["rating"].astext == p.rating)
     if p.same_name:
         query = query.where(
             Item.name == p.same_name,

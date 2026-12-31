@@ -13,13 +13,12 @@ from pydantic import (
     model_validator,
 )
 
+from app.domain.attribute_rules import AttributeFilter
 from app.domain.classification import Filter
 from app.domain.user_library import CATEGORY_OF_BASIS, Basis, ShelfEntry
 from app.domain.vocabulary import (
     DOC_CLASSES,
-    MAX_OPEN_TEXT,
     check_doc_type,
-    check_research_scope,
     class_of,
 )
 
@@ -50,9 +49,7 @@ class ShelfQuery(BaseModel):
     topic: str = Field(default="", max_length=32)
     classification: Json[Filter] | None = None
     data_format: str = Field(default="", max_length=16)
-    institution: str = Field(default="", max_length=MAX_OPEN_TEXT)
-    analyst: str = Field(default="", max_length=MAX_OPEN_TEXT)
-    rating: str = Field(default="", max_length=MAX_OPEN_TEXT)
+    attributes: Json[AttributeFilter] | None = None
     q: str = Field(default="", max_length=200)
     subject: str = Field(default="", max_length=64)
     doc_class: str = Field(default="", max_length=32)
@@ -73,8 +70,6 @@ class ShelfQuery(BaseModel):
             check_doc_type(self.doc_type)
             if self.doc_class and class_of(self.doc_type) != self.doc_class:
                 raise ValueError("document type outside selected class")
-        if self.analyst or self.institution or self.rating:
-            check_research_scope(self.doc_type or self.doc_class)
         return self
 
     @field_validator("category")

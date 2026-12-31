@@ -7,6 +7,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.attribute_rules import Attribute
+
 Category = Literal["uploaded", "collected", "purchased", "output"]
 LicenseName = Literal["self", "via_expert", "sale"]
 
@@ -160,7 +162,7 @@ class VocabularyRead(BaseModel):
     industries: list[IndustryOption]
     specialties: list[SpecialtyOption]
     languages: dict[str, str]
-    research: dict[str, object]
+    attributes: tuple[Attribute, ...]
     formats: dict[str, str]
     subject_kinds: list[str]
     # 定期报告的报告期末与法定披露截止（声明展开「最近 N 期」按它算）

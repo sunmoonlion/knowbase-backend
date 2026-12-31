@@ -162,19 +162,22 @@ class World:
                 page=88,
             ),
         ]
-        standard = [
-            StandardFact(
-                code,
-                raw[i].value * 10_000,
-                date(2025, 12, 31),
-                "year",
-                "consolidated",
-                (i,),
-                "chart-v1:alias",
-                page=88,
+        standard = []
+        for i, code in enumerate(("IS.REVENUE", "IS.COST")):
+            amount = raw[i].value
+            assert amount is not None
+            standard.append(
+                StandardFact(
+                    code,
+                    amount * 10_000,
+                    date(2025, 12, 31),
+                    "year",
+                    "consolidated",
+                    (i,),
+                    "chart-v1:alias",
+                    page=88,
+                )
             )
-            for i, code in enumerate(("IS.REVENUE", "IS.COST"))
-        ]
         await self.runs.write_facts("knowfeed", grant.id, "t-0.1", raw, standard)
         return material, version
 
@@ -273,12 +276,29 @@ async def test_market_lookup_and_sessions(world):
             session=session.id,
             query="营业收入",
             doc_type=kind,
-            research={"market": "cn"},
+            attributes={"market": "cn"},
+            classification_revision=1,
         )
         if kind == "annual_report":
             assert "error" in filtered
         else:
             assert filtered["passages"] == []
+    for invalid in (
+        {"research": {"market": "cn"}},
+        {"attributes": {"market": "cn"}},
+        {"attributes": {"market": "cn"}, "classification_revision": 2},
+        {"attributes": {"market": "cn"}, "classification_revision": True},
+        {"attributes": {"market": ["cn"]}, "classification_revision": 1},
+        {"attributes": {"analysts": "林冬"}, "classification_revision": 1},
+    ):
+        outcome = await world.facts(
+            name="search_evidence",
+            session=session.id,
+            query="营业收入",
+            doc_type="research",
+            **invalid,
+        )
+        assert "error" in outcome
     library = await world.facts(name="list_library", session=session.id)
     assert library == {"materials": []}  # 公开原件不在他名下，经 lookup 与读找
     assert "error" in await world.facts(
@@ -504,6 +524,10 @@ async def test_search_evidence_narrows_by_description_dimensions(world):
     assert "industry is not in the vocabulary" in bad["error"]
     items = await world.facts(name="describe_items")
     assert items["vocabulary"]["doc_classes"]["research"]["name"] == "研报"
+    assert "research" not in items["vocabulary"]
+    fields = {f["code"]: f for f in items["vocabulary"]["attributes"]}
+    assert fields["forecast"]["operator"] == "includes"
+    assert fields["market"]["operator"] == "equal"
 
 
 async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation(
@@ -625,6 +649,7 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
         assert "error" in await read({**scope, **changed})
     leaf = scope["path"][-1]["call_id"]
     original = await world.runs.method_receipt("alice", "knowbench", leaf)
+    assert original is not None
     action = MethodWithdrawal(
         operation_id=uuid4(), revision=parent.revision, preview_id=original.preview_id
     )

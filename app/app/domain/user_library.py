@@ -14,10 +14,11 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal
 
+from app.domain.attribute_rules import Predicate, predicates
 from app.domain.classification import Catalog, Criterion, Facts, Industry, Selection
 from app.domain.user_data import UserDataError, refused
 from app.domain.vocabulary import (
-    RESEARCH_CLOSED,
+    DOCUMENT_FIELDS,
     VOCAB_VERSION,
     VocabularyError,
     check_attributes,
@@ -28,8 +29,8 @@ from app.domain.vocabulary import (
     check_industry,
     check_language,
     check_period,
-    check_research_scope,
     check_topics,
+    class_of,
     subject_kind,
     types_of,
 )
@@ -220,8 +221,8 @@ class DescriptionFilter:
     industry: str | None = None
     language: str | None = None
     classification_revision: int | None = None
-    # 研报的封闭几维：盈利预测任一对上，其余相等
-    research: dict[str, str] = field(default_factory=dict)
+    # 资料函数使用已发布的封闭取值。
+    attributes: dict[str, str] = field(default_factory=dict)
 
     def checked(self) -> DescriptionFilter:
         try:
@@ -236,17 +237,18 @@ class DescriptionFilter:
                 check_industry(self.industry)
             if self.language is not None:
                 check_language(self.language)
-            if (self.industry is None) != (self.classification_revision is None):
+            if (self.industry is None and not self.attributes) != (
+                self.classification_revision is None
+            ):
                 raise refused(
                     "classification_required",
-                    "supply the industry code and revision together",
+                    "select a release with the industry or attributes",
                 )
-            if self.research:
-                check_research_scope(self.doc_type)
-            for key, value in self.research.items():
-                closed = RESEARCH_CLOSED.get(key)
-                if closed is None or value not in closed:
-                    raise VocabularyError("research", f"{key} is not a closed value")
+            if self.attributes:
+                try:
+                    self._predicates()
+                except ValueError as exc:
+                    raise VocabularyError("attributes", str(exc)) from exc
         except VocabularyError as exc:
             raise UserDataError(422, f"{exc.field}_invalid", str(exc)) from None
         if len(self.subjects) > 200:
@@ -257,11 +259,24 @@ class DescriptionFilter:
     def empty(self) -> bool:
         return self == DescriptionFilter()
 
-    def validate_industry(self, catalog: Catalog) -> None:
+    def validate_classification(self, catalog: Catalog) -> None:
+        if (
+            type(self.classification_revision) is not int
+            or self.classification_revision != catalog.revision
+        ):
+            raise UserDataError(
+                409, "classification_changed", "check the current classification"
+            )
         if self.industry is not None:
             require_industry(catalog, self.industry, self.classification_revision)
 
     def matches(self, d: Description, catalog: Catalog | None = None) -> bool:
+        if self.attributes:
+            if not catalog:
+                raise refused(
+                    "classification_required", "check the published classification"
+                )
+            self.validate_classification(catalog)
         if self.doc_type is not None and d.doc_type not in types_of(self.doc_type):
             return False
         if self.subjects and d.subject not in self.subjects:
@@ -292,14 +307,15 @@ class DescriptionFilter:
                 return False
         if self.language is not None and d.language != self.language:
             return False
-        for key, value in self.research.items():
-            got = d.attributes.get(key)
-            if key == "forecast":
-                if not isinstance(got, list) or value not in got:
-                    return False
-            elif got != value:
-                return False
-        return True
+        return all(test.accepts(d.attributes) for test in self._predicates())
+
+    def _predicates(self) -> tuple[Predicate, ...]:
+        return predicates(
+            DOCUMENT_FIELDS,
+            class_of(self.doc_type) if self.doc_type else None,
+            self.attributes,
+            closed_only=True,
+        )
 
 
 def require_industry(catalog: Catalog, code: str, revision: int | None) -> None:

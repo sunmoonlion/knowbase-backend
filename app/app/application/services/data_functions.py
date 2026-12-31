@@ -65,9 +65,13 @@ _DIMENSIONS = {
     },
     "classification_revision": {"type": "integer", "minimum": 1},
     "language": {"enum": ["zh", "en", "other"]},
-    "research": {
+    "attributes": {
         "type": "object",
-        "description": "forecast, market, depth or frequency values.",
+        "minProperties": 1,
+        "additionalProperties": {"type": "string"},
+        "description": (
+            "Use closed choices from describe_items with classification_revision."
+        ),
     },
 }
 
@@ -201,7 +205,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "already read). Narrow the materials first by their description: doc_type "
             "(a type such as annual_report, or a class such as disclosure or "
             "research), subjects, report period, disclosure dates, edition, topics, "
-            "industry, language, research dimensions. Returns page snippets with "
+            "industry, language, document attributes. Returns page snippets with "
             "sources."
         ),
         "inputSchema": {
@@ -514,9 +518,13 @@ class DataFunctions:
             raise DataFunctionError("query is empty")
         top_k = min(max(_int(args, "top_k") or 5, 1), 20)
         narrow = _dimension_filter(args)
-        catalog = await runs.library.classification() if narrow.industry else None
+        catalog = (
+            await runs.library.classification()
+            if narrow.industry or narrow.attributes
+            else None
+        )
         if catalog:
-            narrow.validate_industry(catalog)
+            narrow.validate_classification(catalog)
         if args.get("session"):
             grants = await runs.session_grants(
                 token.user, token.executor, _text(args, "session")
@@ -727,9 +735,16 @@ def _dimension_filter(args: dict[str, Any]) -> DescriptionFilter:
             raise ValueError(f"{key} must be a list")
         return tuple(str(v) for v in value)
 
-    research = args.get("research") or {}
-    if not isinstance(research, dict):
-        raise ValueError("research must be an object")
+    allowed = TOOLS["search_evidence"]["inputSchema"]["properties"]
+    if args.keys() - allowed.keys():
+        raise ValueError("unknown evidence filter")
+    attributes = args.get("attributes", {})
+    if (
+        not isinstance(attributes, dict)
+        or ("attributes" in args and not attributes)
+        or any(not isinstance(value, str) for value in attributes.values())
+    ):
+        raise ValueError("supply named attribute values")
     return DescriptionFilter(
         doc_type=str(args["doc_type"]) if args.get("doc_type") else None,
         subjects=strings("subjects"),
@@ -742,7 +757,7 @@ def _dimension_filter(args: dict[str, Any]) -> DescriptionFilter:
         industry=str(args["industry"]) if "industry" in args else None,
         classification_revision=args.get("classification_revision"),
         language=str(args["language"]) if args.get("language") else None,
-        research={str(k): str(v) for k, v in research.items()},
+        attributes=attributes,
     ).checked()
 
 

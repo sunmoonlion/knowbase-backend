@@ -18,6 +18,7 @@ from datetime import date
 from app.domain.classification import Catalog
 from app.domain.user_library import Description
 from app.domain.vocabulary import (
+    DOCUMENT_FIELDS,
     PERIODIC,
     VOCAB_VERSION,
     class_of,
@@ -183,7 +184,6 @@ _INSTITUTION_GENERIC = ("证券研究", "研究所", "研究院")
 _RESEARCH_ARM = re.compile(r"(证券|期货)(研究所|研究院)$")
 _ANALYST = re.compile(r"(?:分析师|研究员)[\s：:]{0,3}([一-龥]{2,4})")
 _NOT_A_NAME = ("执业", "证书", "登记", "编号", "声明", "承诺", "联系")
-MAX_ANALYSTS = 20
 
 # —— 主体、日期 ——
 
@@ -316,7 +316,7 @@ def _analysts(text: str) -> list[str]:
         if _has(name, _NOT_A_NAME) or name in names:
             continue
         names.append(name)
-        if len(names) >= MAX_ANALYSTS:
+        if len(names) >= DOCUMENT_FIELDS["analysts"].max_items:
             break
     return names
 

@@ -82,7 +82,7 @@ def auxiliary_output_schema(name):
                         "industries",
                         "specialties",
                         "languages",
-                        "research",
+                        "attributes",
                     ],
                 },
             }

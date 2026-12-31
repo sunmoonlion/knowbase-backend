@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
+from app.domain.attribute_rules import Attribute, Option, applicable
 from app.domain.classification import INDUSTRY_PATTERN
 
 VOCAB_VERSION = 2
@@ -128,28 +129,74 @@ TOPICS: dict[str, str] = {
 
 LANGUAGES: dict[str, str] = {"zh": "中文", "en": "英文", "other": "其他"}
 
-# 研报的几维（Wind 研报平台的筛选条件）：封闭的有清单，开放的照原文记
-RESEARCH_CLASS = "research"
-RESEARCH_CLOSED: dict[str, dict[str, str]] = {
-    "forecast": {
-        "initiation": "首次覆盖",
-        "rating_change": "评级变动",
-        "estimate_change": "预测变动",
-    },
-    "market": {"cn": "A股", "hk": "港股", "us": "美股", "other": "其他"},
-    "depth": {"deep": "深度", "regular": "一般"},
-    "frequency": {
-        "daily": "日",
-        "weekly": "周",
-        "monthly": "月",
-        "quarterly": "季",
-        "yearly": "年",
-        "irregular": "不定期",
-    },
+# SDD 0049 的初始字段与语义。登记和检索共用同一份定义。
+DOCUMENT_FIELDS: dict[str, Attribute] = {
+    spec.code: spec
+    for spec in (
+        Attribute(
+            code="institution",
+            label="来源机构",
+            applies_to="research",
+            operator="substring",
+        ),
+        Attribute(
+            code="analysts",
+            label="研究员",
+            applies_to="research",
+            operator="includes",
+            max_items=20,
+        ),
+        Attribute(code="rating", label="评级", applies_to="research", operator="equal"),
+        Attribute(
+            code="market",
+            label="市场",
+            applies_to="research",
+            operator="equal",
+            choices=(
+                Option(code="cn", label="A股"),
+                Option(code="hk", label="港股"),
+                Option(code="us", label="美股"),
+                Option(code="other", label="其他"),
+            ),
+        ),
+        Attribute(
+            code="depth",
+            label="深度",
+            applies_to="research",
+            operator="equal",
+            choices=(
+                Option(code="deep", label="深度"),
+                Option(code="regular", label="一般"),
+            ),
+        ),
+        Attribute(
+            code="frequency",
+            label="更新频率",
+            applies_to="research",
+            operator="equal",
+            choices=(
+                Option(code="daily", label="日"),
+                Option(code="weekly", label="周"),
+                Option(code="monthly", label="月"),
+                Option(code="quarterly", label="季"),
+                Option(code="yearly", label="年"),
+                Option(code="irregular", label="不定期"),
+            ),
+        ),
+        Attribute(
+            code="forecast",
+            label="盈利预测",
+            applies_to="research",
+            operator="includes",
+            max_items=20,
+            choices=(
+                Option(code="initiation", label="首次覆盖"),
+                Option(code="rating_change", label="评级变动"),
+                Option(code="estimate_change", label="预测变动"),
+            ),
+        ),
+    )
 }
-RESEARCH_OPEN: tuple[str, ...] = ("institution", "analysts", "rating")
-MAX_ANALYSTS = 20
-MAX_OPEN_TEXT = 100
 
 # 格式：和上传收的内容类型对得上（pdf、Excel、CSV、文本、Markdown），外加网页
 FORMATS: dict[str, str] = {
@@ -262,48 +309,13 @@ def check_language(language: str) -> str:
     return language
 
 
-def check_research_scope(doc_type_or_class: str | None) -> None:
-    if not doc_type_or_class or class_of(doc_type_or_class) != RESEARCH_CLASS:
-        raise VocabularyError("attributes", "only research reports carry attributes")
-
-
 def check_attributes(doc_type: str | None, attributes: dict[str, object]) -> None:
-    """研报的几维：只有研报能带；封闭的从清单里选，开放的照原文、限长。"""
-    if not attributes:
-        return
-    check_research_scope(doc_type)
-    for key, value in attributes.items():
-        if key == "forecast":
-            if (
-                not isinstance(value, list)
-                or any(not isinstance(item, str) for item in value)
-                or len(set(value)) != len(value)
-            ):
-                raise VocabularyError("attributes", "forecast is a list, each once")
-            if any(v not in RESEARCH_CLOSED["forecast"] for v in value):
-                raise VocabularyError("attributes", "forecast is not in the vocabulary")
-        elif key in RESEARCH_CLOSED:
-            if not isinstance(value, str) or value not in RESEARCH_CLOSED[key]:
-                raise VocabularyError("attributes", f"{key} is not in the vocabulary")
-        elif key == "analysts":
-            if (
-                not isinstance(value, list)
-                or len(value) > MAX_ANALYSTS
-                or any(
-                    not isinstance(v, str) or not v.strip() or len(v) > MAX_OPEN_TEXT
-                    for v in value
-                )
-            ):
-                raise VocabularyError("attributes", "analysts is a list of names")
-        elif key in RESEARCH_OPEN:
-            if (
-                not isinstance(value, str)
-                or not value.strip()
-                or len(value) > MAX_OPEN_TEXT
-            ):
-                raise VocabularyError("attributes", f"{key} is a short text")
-        else:
-            raise VocabularyError("attributes", f"{key} is not a research attribute")
+    group = class_of(doc_type) if doc_type else None
+    try:
+        for key, raw in attributes.items():
+            applicable(DOCUMENT_FIELDS, group, key).check(raw)
+    except ValueError as exc:
+        raise VocabularyError("attributes", str(exc)) from exc
 
 
 def check_period(start: date | None, end: date | None) -> None:
@@ -350,10 +362,7 @@ def snapshot() -> dict[str, object]:
         "editions": dict(EDITIONS),
         "topics": dict(TOPICS),
         "languages": dict(LANGUAGES),
-        "research": {
-            "closed": {k: dict(v) for k, v in RESEARCH_CLOSED.items()},
-            "open": list(RESEARCH_OPEN),
-        },
+        "attributes": [f.model_dump(mode="json") for f in DOCUMENT_FIELDS.values()],
         "formats": dict(FORMATS),
         "subject_kinds": [kind for kind, _ in _SUBJECT_PATTERNS],
         "periodic": {
