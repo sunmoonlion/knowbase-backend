@@ -62,6 +62,7 @@ class RecognizedDescription(BaseModel):
     edition: str
     topics: list[str]
     industry: str | None
+    classification_revision: int | None
     language: str | None
     attributes: dict[str, object]
 

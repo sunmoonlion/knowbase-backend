@@ -18,6 +18,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from app.domain.classification import Catalog
 from app.domain.display import (
     DisplayDecision,
     DisplayPreference,
@@ -33,7 +34,7 @@ from app.domain.library_search import (
     ShelfWindow,
 )
 from app.domain.personal_table import TablePage, TableWindow
-from app.domain.user_data import conflict, not_found
+from app.domain.user_data import conflict, not_found, refused
 from app.domain.user_library import (
     PUBLIC_OWNER,
     ContentVersion,
@@ -71,6 +72,7 @@ from app.infrastructure.repositories import (
     personal_table,
     platform_consent,
 )
+from app.infrastructure.repositories.classification import catalog
 
 
 def _rendition(row: UserDataRendition) -> Rendition:
@@ -118,6 +120,11 @@ def _description(row: UserDataItem) -> Description:
         edition=row.doc_edition or "full",
         topics=tuple(row.topics or ()),
         industry=row.industry,
+        classification_revision=row.classification_revision,
+        service_industries=tuple(row.affiliations),
+        specialties=tuple(
+            code for group in row.affiliations.values() for code in group
+        ),
         language=row.language,
         attributes=dict(row.attributes or {}),
     )
@@ -193,7 +200,24 @@ def _listed(
     )
 
 
-def _apply_description(row: UserDataItem, description: Description) -> None:
+async def _apply_description(
+    session: AsyncSession, row: UserDataItem, description: Description
+) -> None:
+    if description.classification_revision is None:
+        if description.classified or row.industry or row.affiliations:
+            raise refused(
+                "classification_required", "review the current classification"
+            )
+        row.affiliations = {}
+    else:
+        row.affiliations = description.affiliations(
+            await catalog(session, writing=True)
+        )
+    _store_description(row, description)
+
+
+def _store_description(row: UserDataItem, description: Description) -> None:
+    row.classification_revision = description.classification_revision
     row.subject_code = description.subject
     row.doc_type = description.doc_type
     row.period_start = description.period_start
@@ -244,7 +268,7 @@ async def insert_material(
         current_version=1,
         provenance=material.provenance,
     )
-    _apply_description(row, material.description)
+    await _apply_description(session, row, material.description)
     session.add(row)
     await session.flush()
     session.add(_version_row(version))
@@ -286,7 +310,7 @@ async def _append_version(
     for use in uses:
         await _ensure_use(session, use)
     if description is not None:
-        _apply_description(row, description)
+        await _apply_description(session, row, description)
         row.provenance = {**(row.provenance or {}), "source_url": version.source_url}
     await session.flush()
     await session.refresh(row)
@@ -373,6 +397,10 @@ class SqlUserLibraryRepository:
         self, sessions: Callable[[], async_sessionmaker[AsyncSession]]
     ) -> None:
         self._sessions = sessions
+
+    async def classification(self) -> Catalog:
+        async with self._sessions()() as session:
+            return await catalog(session)
 
     async def add_material(
         self,
@@ -688,7 +716,7 @@ class SqlUserLibraryRepository:
             if row is None or row.deleted_at is not None:
                 raise not_found()
             before = _description(row).as_dict()
-            _apply_description(row, description)
+            await _apply_description(session, row, description)
             session.add(
                 UserDataMaterialLog(
                     item_id=key,

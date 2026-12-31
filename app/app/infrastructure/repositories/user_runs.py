@@ -50,6 +50,7 @@ from app.domain.user_runs import (
     Session,
     denied,
 )
+from app.infrastructure.models.classification import IndustryImport
 from app.infrastructure.models.user_data import (
     UserDataDeletion,
     UserDataFact,
@@ -75,9 +76,9 @@ from app.infrastructure.models.user_data import (
 )
 from app.infrastructure.repositories import authorizations, platform_consent
 from app.infrastructure.repositories.user_library import (
-    _apply_description,
     _rendition,
     _renditions,
+    _store_description,
     _version,
     covering_holding,
     insert_material,
@@ -1692,7 +1693,11 @@ class SqlUserRunRepository:
             row.purged_at = at
             row.deleted_at = row.deleted_at or at
             row.name = "(cleared)"
-            _apply_description(row, Description())
+            row.affiliations = {}
+            _store_description(row, Description())
+            await session.execute(
+                delete(IndustryImport).where(IndustryImport.item_id == row.id)
+            )
             row.provenance = None
             await session.execute(
                 update(UserDataHolding)

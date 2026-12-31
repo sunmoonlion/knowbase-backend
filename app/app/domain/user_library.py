@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal
 
+from app.domain.classification import Catalog, Criterion, Facts, Industry, Selection
 from app.domain.user_data import UserDataError, refused
 from app.domain.vocabulary import (
     RESEARCH_CLOSED,
@@ -113,6 +114,42 @@ class Description:
     language: str | None = None
     attributes: dict[str, object] = field(default_factory=dict)
 
+    classification_revision: int | None = None
+    service_industries: tuple[str, ...] = ()
+    specialties: tuple[str, ...] = ()
+
+    @property
+    def classified(self) -> bool:
+        return bool(self.industry or self.service_industries or self.specialties)
+
+    def affiliations(self, catalog: Catalog) -> dict[str, list[str]]:
+        if self.classification_revision is None:
+            if self.classified:
+                raise refused(
+                    "classification_required", "choose a published classification"
+                )
+            return {}
+        if self.classification_revision != catalog.revision:
+            raise UserDataError(
+                409,
+                "classification_changed",
+                "check the current classification before saving",
+            )
+        try:
+            return catalog.group(
+                Selection(
+                    revision=self.classification_revision,
+                    industry=self.industry,
+                    service_industries=self.service_industries,
+                    specialties=self.specialties,
+                )
+            )
+        except ValueError as error:
+            raise refused(
+                "classification_invalid",
+                "check the selected industries and specialties",
+            ) from error
+
     def checked(self) -> Description:
         """按词表核每一栏；不认得的拒（422 带是哪一栏）。"""
         try:
@@ -130,6 +167,10 @@ class Description:
             if self.language is not None:
                 check_language(self.language)
             check_attributes(self.doc_type, self.attributes)
+            if self.classified and self.classification_revision is None:
+                raise refused(
+                    "classification_required", "choose a published classification"
+                )
         except VocabularyError as exc:
             raise UserDataError(422, f"{exc.field}_invalid", str(exc)) from None
         return self
@@ -155,6 +196,9 @@ class Description:
             "edition": self.edition,
             "topics": list(self.topics),
             "industry": self.industry,
+            "classification_revision": self.classification_revision,
+            "service_industries": list(self.service_industries),
+            "specialties": list(self.specialties),
             "language": self.language,
             "attributes": dict(self.attributes),
         }
@@ -175,6 +219,7 @@ class DescriptionFilter:
     topics: tuple[str, ...] = ()
     industry: str | None = None
     language: str | None = None
+    classification_revision: int | None = None
     # 研报的封闭几维：盈利预测任一对上，其余相等
     research: dict[str, str] = field(default_factory=dict)
 
@@ -191,6 +236,11 @@ class DescriptionFilter:
                 check_industry(self.industry)
             if self.language is not None:
                 check_language(self.language)
+            if (self.industry is None) != (self.classification_revision is None):
+                raise refused(
+                    "classification_required",
+                    "supply the industry code and revision together",
+                )
             if self.research:
                 check_research_scope(self.doc_type)
             for key, value in self.research.items():
@@ -207,7 +257,11 @@ class DescriptionFilter:
     def empty(self) -> bool:
         return self == DescriptionFilter()
 
-    def matches(self, d: Description) -> bool:
+    def validate_industry(self, catalog: Catalog) -> None:
+        if self.industry is not None:
+            require_industry(catalog, self.industry, self.classification_revision)
+
+    def matches(self, d: Description, catalog: Catalog | None = None) -> bool:
         if self.doc_type is not None and d.doc_type not in types_of(self.doc_type):
             return False
         if self.subjects and d.subject not in self.subjects:
@@ -220,8 +274,22 @@ class DescriptionFilter:
             return False
         if self.topics and not set(self.topics) & set(d.topics):
             return False
-        if self.industry is not None and d.industry != self.industry:
-            return False
+        if self.industry is not None:
+            if catalog is None or self.classification_revision is None:
+                raise refused(
+                    "classification_required", "check the published classification"
+                )
+            result = catalog.decide(
+                self.classification_revision,
+                (Criterion(industry=self.industry),),
+                Facts(d.industry, None),
+            )
+            if result.status not in ("yes", "no"):
+                raise refused(
+                    "classification_invalid", "check the published classification"
+                )
+            if result.status == "no":
+                return False
         if self.language is not None and d.language != self.language:
             return False
         for key, value in self.research.items():
@@ -232,6 +300,21 @@ class DescriptionFilter:
             elif got != value:
                 return False
         return True
+
+
+def require_industry(catalog: Catalog, code: str, revision: int | None) -> None:
+    if type(revision) is not int or revision <= 0:
+        raise refused(
+            "classification_required", "supply the published industry revision"
+        )
+    if revision != catalog.revision:
+        raise UserDataError(
+            409, "classification_changed", "check the current classification"
+        )
+    try:
+        catalog.active(code, Industry)
+    except ValueError as exc:
+        raise refused("classification_invalid", "check the industry code") from exc
 
 
 def _within(day: date | None, start: date | None, end: date | None) -> bool:

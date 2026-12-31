@@ -11,119 +11,60 @@ ROLES = {
     "knowbase.knowledge": "知识维护人员",
     "knowbase.restrict": "数据处置人员 · 禁用",
     "knowbase.restore_data": "数据处置人员 · 恢复",
-    "knowbase.erase": "数据处置人员 · 清除"
+    "knowbase.erase": "数据处置人员 · 清除",
 }
 ACTIONS = {
-    "enqueue_ping": [
-        "knowbase.operations"
-    ],
-    "assign": [
-        "knowbase.supervisor"
-    ],
-    "reassign": [
-        "knowbase.supervisor"
-    ],
-    "data_queue": [
-        "knowbase.supervisor",
-        "knowbase.intake"
-    ],
+    "enqueue_ping": ["knowbase.operations"],
+    "assign": ["knowbase.supervisor"],
+    "reassign": ["knowbase.supervisor"],
+    "data_queue": ["knowbase.supervisor", "knowbase.intake"],
     "update_ingestion_status": [],
-    "submit_ingestion": [
-        "knowbase.intake"
-    ],
-    "dispatch_ingestion": [
-        "knowbase.intake"
-    ],
-    "retry_ingestion": [
-        "knowbase.intake"
-    ],
-    "check_ragflow_config": [
-        "knowbase.intake"
-    ],
-    "list_ingestions": [
-        "knowbase.intake"
-    ],
-    "get_ingestion": [
-        "knowbase.intake"
-    ],
-    "disable": [
-        "knowbase.restrict"
-    ],
-    "restore_material": [
-        "knowbase.restore_data"
-    ],
-    "purge": [
-        "knowbase.erase"
-    ],
-    "deletions": [
-        "knowbase.erase"
-    ],
-    "vocabulary": [
-        "knowbase.standards",
-        "knowbase.knowledge"
-    ],
-    "public_holdings": [
-        "knowbase.intake",
-        "knowbase.contribution"
-    ],
-    "usage": [
-        "knowbase.audit"
-    ],
+    "submit_ingestion": ["knowbase.intake"],
+    "dispatch_ingestion": ["knowbase.intake"],
+    "retry_ingestion": ["knowbase.intake"],
+    "check_ragflow_config": ["knowbase.intake"],
+    "list_ingestions": ["knowbase.intake"],
+    "get_ingestion": ["knowbase.intake"],
+    "disable": ["knowbase.restrict"],
+    "restore_material": ["knowbase.restore_data"],
+    "purge": ["knowbase.erase"],
+    "deletions": ["knowbase.erase"],
+    "vocabulary": ["knowbase.standards", "knowbase.knowledge"],
+    "public_holdings": ["knowbase.intake", "knowbase.contribution"],
+    "usage": ["knowbase.audit"],
     "materials": [
         "knowbase.intake",
         "knowbase.contribution",
         "knowbase.restrict",
         "knowbase.restore_data",
-        "knowbase.erase"
+        "knowbase.erase",
     ],
-    "review_contribution": [
-        "knowbase.contribution"
-    ],
-    "draft_standard": [
-        "knowbase.standards"
-    ],
-    "maintain_object": [
-        "knowbase.knowledge"
-    ],
-    "audit_records": [
-        "knowbase.audit"
-    ],
-    "audit_opinion": [
-        "knowbase.audit"
-    ],
-    "system_settings": [
-        "knowbase.system"
-    ],
-    "deployment": [
-        "knowbase.operations"
-    ],
-    "monitoring": [
-        "knowbase.operations"
-    ],
-    "backup": [
-        "knowbase.operations"
-    ],
-    "restore": [
-        "knowbase.operations"
-    ]
+    "review_contribution": ["knowbase.contribution"],
+    "draft_standard": ["knowbase.standards"],
+    "maintain_object": ["knowbase.knowledge"],
+    "classification_overview": ["knowbase.knowledge"],
+    "classification_draft": ["knowbase.knowledge"],
+    "classification_receipt": ["knowbase.knowledge"],
+    "classification_preview": ["knowbase.knowledge"],
+    "classification_publish": ["knowbase.knowledge"],
+    "audit_records": ["knowbase.audit"],
+    "audit_opinion": ["knowbase.audit"],
+    "system_settings": ["knowbase.system"],
+    "deployment": ["knowbase.operations"],
+    "monitoring": ["knowbase.operations"],
+    "backup": ["knowbase.operations"],
+    "restore": ["knowbase.operations"],
 }
 PAGES = {
-    "knowledge-ingestions": [
-        "knowbase.intake"
-    ],
-    "user-data-usage": [
-        "knowbase.audit"
-    ],
-    "user-data-vocabulary": [
-        "knowbase.standards",
-        "knowbase.knowledge"
-    ],
+    "knowledge-ingestions": ["knowbase.intake"],
+    "user-data-usage": ["knowbase.audit"],
+    "user-data-vocabulary": ["knowbase.standards", "knowbase.knowledge"],
     "user-data-materials": [
         "knowbase.intake",
         "knowbase.contribution",
         "knowbase.restrict",
         "knowbase.restore_data",
-        "knowbase.erase"
-    ]
+        "knowbase.erase",
+    ],
 }
-VERSION = "3923fb72466ccc57974695e195574ac1a3fd3a86dd76cd413cb3bc24266331f8"
+VERSION = "dfba0baa5c6bcd7cac3bbfd109861afac1d0301b9084afd17ea2579aee15910c"

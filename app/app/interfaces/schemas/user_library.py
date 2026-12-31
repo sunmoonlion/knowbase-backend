@@ -25,6 +25,9 @@ class DescriptionFields(BaseModel):
     edition: str = Field(default="full", max_length=16)
     topics: list[str] = Field(default_factory=list, max_length=12)
     industry: str | None = Field(default=None, max_length=16)
+    classification_revision: int | None = Field(default=None, gt=0)
+    service_industries: list[str] = Field(default_factory=list)
+    specialties: list[str] = Field(default_factory=list)
     language: str | None = Field(default=None, max_length=8)
     confirm: bool = False
 
@@ -48,6 +51,9 @@ class DescriptionRead(BaseModel):
     edition: str = "full"
     topics: list[str] = Field(default_factory=list)
     industry: str | None = None
+    classification_revision: int | None
+    service_industries: list[str]
+    specialties: list[str]
     language: str | None = None
     attributes: dict[str, object] = Field(default_factory=dict)
     status: Literal["unconfirmed", "confirmed", "checked"]
@@ -131,6 +137,17 @@ class HistoryEntryRead(BaseModel):
     after: dict
 
 
+class IndustryOption(BaseModel):
+    code: str
+    label: str
+    active: bool
+    parent: str | None
+
+
+class SpecialtyOption(IndustryOption):
+    industry: str
+
+
 class VocabularyRead(BaseModel):
     """整份词表（SDD 0049）：类型的大类与细类，各封闭维度的取值清单，开放维度的格式。"""
 
@@ -139,7 +156,9 @@ class VocabularyRead(BaseModel):
     doc_types: dict[str, dict[str, str]]
     editions: dict[str, str]
     topics: dict[str, str]
-    industries: list[str]
+    classification_revision: int
+    industries: list[IndustryOption]
+    specialties: list[SpecialtyOption]
     languages: dict[str, str]
     research: dict[str, object]
     formats: dict[str, str]

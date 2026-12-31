@@ -1,10 +1,11 @@
 """统一词表（SDD 0049）：描述资料与写专家的数据声明共用这一份。
 
 描述分维度并列：类型、主体、期间、版本形态进「认这一份」的键；事项、行业、语言、格式、
-研报的几维只用来筛选。封闭的维度在这里有取值清单（类型、版本形态、事项、行业、语言、
+研报的几维只用来筛选。封闭的维度在这里有取值清单（类型、版本形态、事项、语言、
 格式、研报的盈利预测、市场、深度、更新频率），开放的只核格式（主体、期间）或照原文记
 （来源机构、研究员、评级）。
 
+行业和专业由独立发布的分类目录提供。
 knowbase 管这份词表，带版本号：只加取值不升版本，改名、删除、改词义才升；旧描述、
 旧声明能查出「用的是旧词」。第 2 版（10-27）把类型改成大类（发布者）加细类（文献类型）。
 """
@@ -13,6 +14,8 @@ from __future__ import annotations
 
 import re
 from datetime import date
+
+from app.domain.classification import INDUSTRY_PATTERN
 
 VOCAB_VERSION = 2
 
@@ -122,39 +125,6 @@ TOPICS: dict[str, str] = {
     "intermediary": "中介意见",
     "supervision": "监管",
 }
-
-# 行业：照 Wind 研报平台的 29 个，取值就是这个名字
-INDUSTRIES: tuple[str, ...] = (
-    "石油石化",
-    "煤炭",
-    "有色金属",
-    "电力及公用事业",
-    "钢铁",
-    "基础化工",
-    "建筑",
-    "建材",
-    "轻工制造",
-    "机械",
-    "电力设备",
-    "国防军工",
-    "汽车",
-    "商贸零售",
-    "消费者服务",
-    "家电",
-    "纺织服装",
-    "医药",
-    "食品饮料",
-    "农林牧渔",
-    "银行",
-    "非银行金融",
-    "房地产",
-    "交通运输",
-    "电子元器件",
-    "通信",
-    "计算机",
-    "传媒",
-    "综合",
-)
 
 LANGUAGES: dict[str, str] = {"zh": "中文", "en": "英文", "other": "其他"}
 
@@ -279,7 +249,9 @@ def check_topics(topics: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def check_industry(industry: str) -> str:
-    if industry not in INDUSTRIES:
+    # Only the wire format is stable. Published codes are checked in the
+    # service that owns the transaction, never against a list of labels.
+    if not re.fullmatch(INDUSTRY_PATTERN, industry):
         raise VocabularyError("industry", "industry is not in the vocabulary")
     return industry
 
@@ -377,7 +349,6 @@ def snapshot() -> dict[str, object]:
         },
         "editions": dict(EDITIONS),
         "topics": dict(TOPICS),
-        "industries": list(INDUSTRIES),
         "languages": dict(LANGUAGES),
         "research": {
             "closed": {k: dict(v) for k, v in RESEARCH_CLOSED.items()},

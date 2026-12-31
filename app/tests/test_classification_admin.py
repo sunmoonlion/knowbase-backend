@@ -1,0 +1,264 @@
+"""New classifications, reviewed changes and publication receipts across sessions."""
+
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import text
+from test_durable_delivery_db import db as db
+from test_durable_delivery_db import sql
+
+from app.infrastructure.storage.postgres import get_db_session
+from app.interfaces.endpoints import user_data_admin_routes
+from app.interfaces.errors.exception_handlers import register_exception_handlers
+
+BASE = "/api/admin/v1/user-data/classification"
+
+
+@pytest.fixture
+async def editor(db):
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(user_data_admin_routes.router, prefix="/api")
+    identity = SimpleNamespace(subject="editor", roles=("knowbase.knowledge",))
+
+    async def session():
+        async with db() as s:
+            yield s
+
+    app.dependency_overrides[get_db_session] = session
+    app.dependency_overrides[user_data_admin_routes.require_knowbase_admin] = lambda: (
+        identity
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://knowbase"
+    ) as c:
+        yield c, identity
+
+
+async def grant(db, actor, *, industry="*", edit=True, publish=True):
+    async with db() as s, s.begin():
+        await s.execute(
+            text("""
+        INSERT INTO classification_grant(subject,industry,can_edit,can_publish)
+        VALUES(:subject,:industry,:edit,:publish)
+        """),
+            dict(subject=actor, industry=industry, edit=edit, publish=publish),
+        )
+
+
+def add(**fields) -> dict:
+    return dict(
+        operation=str(uuid4()),
+        base=1,
+        version=0,
+        node=dict(
+            kind="industry",
+            label="设施运维",
+            meaning="提供设施的持续运行和维护服务",
+            boundary="不含设备生产",
+            **fields,
+        ),
+    )
+
+
+async def test_only_publication_changes_the_catalog(editor, db):
+    c, user = editor
+    new = add()
+    assert (await c.post(BASE + "/draft", json=new)).status_code == 403
+    await grant(db, user.subject)
+    response = await c.post(BASE + "/draft", json=new)
+    assert response.status_code == 200, response.text
+    draft = response.json()
+    assert draft["version"] == 1 and draft["draft"] == new["operation"]
+    assert draft["node"]["code"].startswith("ind_")
+    assert draft["node"]["mappings"] == []
+    assert (await c.get(BASE)).json()["revision"] == 1
+    assert (await c.get(BASE + "/receipts/" + new["operation"])).json() == draft
+    assert (await c.post(BASE + "/draft", json=new)).json() == draft
+    assert (await c.post(BASE + "/draft", json={**new, "base": 2})).status_code == 409
+    request = {
+        **new,
+        "operation": str(uuid4()),
+        "draft": draft["draft"],
+        "version": 1,
+        "node": {**draft["node"], "label": "设施维护"},
+    }
+    edited = (await c.post(BASE + "/draft", json=request)).json()
+    assert edited["node"]["code"] == draft["node"]["code"] and edited["version"] == 2
+    assert (
+        await c.post(BASE + "/draft", json={**request, "operation": str(uuid4())})
+    ).status_code == 409
+    assert (await c.get(BASE + "/preview/" + new["operation"])).status_code == 409
+    preview = (await c.get(BASE + "/preview/" + request["operation"])).json()
+    publish = dict(
+        operation=str(uuid4()), change=request["operation"], preview=preview["digest"]
+    )
+    bad = {**publish, "preview": "0" * 64}
+    assert (await c.post(BASE + "/publish", json=bad)).status_code == 409
+    published = await c.post(BASE + "/publish", json=publish)
+    assert published.status_code == 200, published.text
+    assert published.json()["revision"] == 2
+    assert (
+        await c.get(BASE + "/receipts/" + publish["operation"])
+    ).json() == published.json()
+    assert (await c.post(BASE + "/publish", json=publish)).json() == published.json()
+    assert (
+        await c.post(BASE + "/publish", json={**publish, "operation": str(uuid4())})
+    ).status_code == 409
+    assert await sql(db, "SELECT count(*) FROM classification_release") == 2
+    assert (
+        await sql(db, "SELECT count(*) FROM classification_notice WHERE revision=2")
+        == 4
+    )
+    current = (await c.get(BASE)).json()
+    assert current["definition"]["industries"][-1]["label"] == "设施维护"
+    assert (
+        len(
+            (await c.get(BASE, params=dict(revision=1))).json()["definition"][
+                "industries"
+            ]
+        )
+        == 29
+    )
+    assert (await c.post(BASE + "/draft", json=add())).status_code == 409
+    user.subject = "unrelated"
+    assert (await c.get(BASE + "/receipts/" + publish["operation"])).status_code == 403
+
+
+async def test_scoped_suggestion_is_not_public_edit_authority(editor, db):
+    c, user = editor
+    await grant(db, user.subject, industry="ind_0021")
+    proposal = add()
+    draft = (await c.post(BASE + "/draft", json=proposal)).json()
+    assert draft["suggestion"] is True
+    preview = (await c.get(BASE + "/preview/" + proposal["operation"])).json()
+    payload = dict(
+        operation=str(uuid4()), change=proposal["operation"], preview=preview["digest"]
+    )
+    assert (await c.post(BASE + "/publish", json=payload)).status_code == 403
+    node = dict(
+        kind="specialty",
+        label="授信评估",
+        meaning="信用分析",
+        boundary="企业",
+        industry="ind_0022",
+    )
+    assert (
+        await c.post(BASE + "/draft", json={**add(), "node": node})
+    ).status_code == 403
+    scoped = {**add(), "node": {**node, "industry": "ind_0021"}}
+    response = await c.post(BASE + "/draft", json=scoped)
+    assert response.status_code == 200 and not response.json()["suggestion"]
+    async with db() as s, s.begin():
+        await s.execute(text("DELETE FROM classification_grant"))
+    assert (await c.get(BASE + "/receipts/" + scoped["operation"])).status_code == 403
+    assert (await c.post(BASE + "/draft", json=scoped)).status_code == 403
+    user.subject = "supervisor"
+    await grant(db, "supervisor", edit=False)
+    assert (await c.post(BASE + "/draft", json=add())).status_code == 403
+    assert (await c.post(BASE + "/publish", json=payload)).status_code == 409
+    payload["preview"] = (
+        await c.get(BASE + "/preview/" + proposal["operation"])
+    ).json()["digest"]
+    assert (await c.post(BASE + "/publish", json=payload)).status_code == 200
+
+
+async def test_parallel_draft_updates_and_concurrent_publication(editor, db):
+    import asyncio
+
+    c, user = editor
+    await grant(db, user.subject)
+    first = (await c.post(BASE + "/draft", json=add())).json()
+    edits = [
+        dict(
+            operation=str(uuid4()),
+            draft=first["draft"],
+            version=1,
+            base=1,
+            node={**first["node"], "label": title},
+        )
+        for title in ("新名称一", "新名称二")
+    ]
+    changes = await asyncio.gather(
+        *(c.post(BASE + "/draft", json=edit) for edit in edits)
+    )
+    assert sorted(r.status_code for r in changes) == [200, 409]
+    chosen = next(r.json() for r in changes if r.status_code == 200)
+    preview = (await c.get(BASE + "/preview/" + chosen["operation"])).json()
+    actions = [
+        dict(
+            operation=str(uuid4()),
+            change=chosen["operation"],
+            preview=preview["digest"],
+        )
+        for _ in range(2)
+    ]
+    results = await asyncio.gather(
+        *(c.post(BASE + "/publish", json=p) for p in actions)
+    )
+    assert sorted(r.status_code for r in results) == [200, 409]
+    assert await sql(db, "SELECT count(*) FROM classification_change") == 2
+    assert (
+        await sql(db, "SELECT count(*) FROM classification_notice WHERE revision=2")
+        == 4
+    )
+
+
+async def test_rejected_rename_cannot_change_meaning_or_reuse_another_code(editor, db):
+    c, user = editor
+    await grant(db, user.subject)
+    data = (await c.get(BASE)).json()["definition"]
+    bank = {**data["industries"][20], "kind": "industry"}
+    for invalid in (
+        dict(meaning="这是其他行业"),
+        dict(boundary="改变边界"),
+        dict(code="ind_9999"),
+        dict(label=data["industries"][0]["label"]),
+        dict(parent=bank["code"]),
+    ):
+        response = await c.post(
+            BASE + "/draft", json={**add(), "node": {**bank, **invalid}}
+        )
+        assert response.status_code == 422, response.text
+    assert await sql(db, "SELECT count(*) FROM classification_change") == 0
+    renamed = (
+        await c.post(
+            BASE + "/draft", json={**add(), "node": {**bank, "label": "商业银行"}}
+        )
+    ).json()
+    preview = (await c.get(BASE + "/preview/" + renamed["operation"])).json()
+    assert preview["previous"]["label"] == "银行"
+    request = dict(
+        operation=str(uuid4()), change=renamed["operation"], preview=preview["digest"]
+    )
+    assert (await c.post(BASE + "/publish", json=request)).status_code == 200
+    saved = (await c.get(BASE)).json()["definition"]["industries"][20]
+    assert saved["code"] == bank["code"] and saved["label"] == "商业银行"
+    assert saved["mappings"] == bank["mappings"]
+
+
+async def test_only_import_can_establish_original_evidence(editor, db):
+    c, user = editor
+    await grant(db, user.subject)
+    data = (await c.get(BASE)).json()["definition"]
+    bank = {**data["industries"][20], "kind": "industry"}
+    entry = bank["mappings"][0]
+    for node in (
+        {**bank, "mappings": []},
+        {**bank, "mappings": [{**entry, "basis": "伪造的原始依据"}]},
+        {**add()["node"], "mappings": [entry]},
+    ):
+        assert (
+            await c.post(BASE + "/draft", json={**add(), "node": node})
+        ).status_code == 422
+    assert await sql(db, "SELECT count(*) FROM classification_change") == 0
+
+
+async def test_removed_scope_does_not_confer_edit_rights(editor, db):
+    c, user = editor
+    await grant(db, user.subject, industry="ind_9999")
+    assert (await c.post(BASE + "/draft", json=add())).status_code == 403
+    assert (await c.get(BASE)).status_code == 403

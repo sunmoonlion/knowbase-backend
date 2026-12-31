@@ -529,9 +529,23 @@ async def test_expert_binding_states_for_knowmart_and_knowlab(api):
     assert (denied.status_code, denied.json()["code"]) == (403, "service_scope_denied")
 
 
-async def test_admin_usage_vocabulary_and_disabled_materials(api):
+async def test_admin_usage_vocabulary_and_disabled_materials(api, db):
+    from sqlalchemy import text
+
     client, state, services = api
-    material_id = (await _upload(client))["material"]["material_id"]
+    material_id = (
+        await _upload(
+            client,
+            industry="ind_0021",
+            classification_revision=1,
+            service_industries=["ind_0022"],
+        )
+    )["material"]["material_id"]
+    async with db() as s, s.begin():
+        await s.execute(
+            text("INSERT INTO industry_import VALUES (:id,'银行',2,'ind_0021')"),
+            {"id": material_id},
+        )
     state["user"] = "bob"
     await _upload(client, "b.csv", confirm="true", doc_type="other_table")
     usage = (await client.get(f"{ADMIN}/usage")).json()
@@ -568,6 +582,18 @@ async def test_admin_usage_vocabulary_and_disabled_materials(api):
         f"{ADMIN}/materials/{material_id}/purge", json={"reason": "依法删除"}
     )
     assert purged.json() == {"purged": True, "result": "purged"}
+    async with db() as s:
+        snapshot = (
+            await s.execute(
+                text("""
+            SELECT i.industry,i.affiliations,i.classification_revision,m.item_id
+            FROM user_data_item i LEFT JOIN industry_import m ON i.id=m.item_id
+            WHERE i.id=:id
+        """),
+                {"id": material_id},
+            )
+        ).one()
+        assert snapshot == (None, {}, None, None)
     events = (await client.get(f"{ADMIN}/materials/{material_id}/deletions")).json()
     assert [(e["action"], e["reason"]) for e in events] == [
         ("disable", "违规内容"),
@@ -1262,7 +1288,12 @@ async def test_material_reclassification_keeps_original_on_rejection(api):
     client, _, _ = api
     url = f"{WEB}/materials"
     attrs = {"analysts": ["林冬"], "rating": "稳健"}
-    source = {"doc_type": "research_company", "industry": "银行", "attributes": attrs}
+    source = {
+        "doc_type": "research_company",
+        "classification_revision": 1,
+        "industry": "ind_0021",
+        "attributes": attrs,
+    }
     entry = await client.post(
         url,
         params={**source, "attributes": json.dumps(attrs), "name": "证据.txt"},
@@ -1286,7 +1317,7 @@ async def test_material_reclassification_keeps_original_on_rejection(api):
     )
     assert result.status_code == 200, result.text
     material = result.json()["material"]
-    assert material["description"]["industry"] == "银行"
+    assert material["description"]["industry"] == "ind_0021"
     assert material["description"]["attributes"] == {}
     assert material["current_version"] == 1
     history = (await client.get(resource + "/history")).json()
@@ -1311,7 +1342,8 @@ async def test_shelf_cross_year_and_research_sources(api):
             "研究.csv",
             doc_type="research_company",
             topics=["results"],
-            industry="银行",
+            classification_revision=1,
+            industry="ind_0021",
             period_start="2024-01-01",
             period_end="2024-12-31",
             disclosed_on="2025-03-10",
@@ -1337,7 +1369,9 @@ async def test_shelf_cross_year_and_research_sources(api):
             basis="upload",
             institution="_所",
             topic="results",
-            industry="银行",
+            classification=json.dumps(
+                {"revision": 1, "choices": [{"industry": "ind_0021"}]}
+            ),
             data_format="csv",
             analyst="林冬",
             rating="谨慎增持",
@@ -1352,7 +1386,11 @@ async def test_shelf_cross_year_and_research_sources(api):
         for change in [
             dict(basis="convert"),
             dict(topic="ipo"),
-            dict(industry="非银行金融"),
+            dict(
+                classification=json.dumps(
+                    {"revision": 1, "choices": [{"industry": "ind_0022"}]}
+                )
+            ),
             dict(data_format="pdf"),
             dict(analyst="林"),
             dict(institution="%所"),
@@ -1366,3 +1404,133 @@ async def test_shelf_cross_year_and_research_sources(api):
             and not other["years"]
             and not any(other["basis_counts"].values())
         )
+
+
+async def test_published_codes_reject_unversioned_or_outdated_edits(api):
+    client, _, services = api
+    url = f"{WEB}/materials"
+    objects = services.library.objects.data
+    for fields, status in [
+        ({"industry": "银行"}, 422),
+        ({"industry": "ind_0021"}, 422),
+        ({"classification_revision": 1, "industry": "ind_7777"}, 422),
+        ({"classification_revision": 1, "specialties": ["spc_0012"]}, 422),
+        ({"classification_revision": 5, "industry": "ind_0021"}, 409),
+    ]:
+        res = await client.post(
+            url, params={"name": "report.txt", **fields}, content=b"bad"
+        )
+        assert res.status_code == status, res.text
+        assert not objects
+    vocabulary = (await client.get(f"{WEB}/vocabulary")).json()
+    assert vocabulary["classification_revision"] == 1
+    assert vocabulary["industries"][20] == {
+        "code": "ind_0021",
+        "label": "银行",
+        "parent": None,
+        "active": True,
+    }
+    fields = dict(
+        industry="ind_0019",
+        classification_revision=1,
+        service_industries=["ind_0022", "ind_0021"],
+    )
+    added = await client.post(
+        url, params={"name": "report.txt", **fields}, content=b"original"
+    )
+    assert added.status_code == 201, added.text
+    entry = added.json()["material"]
+    resource = f"{url}/{entry['material_id']}"
+    before = (await client.get(resource)).json()["material"]["description"]
+    assert before["industry"] == "ind_0019"
+    assert before["classification_revision"] == 1
+    assert sorted(before["service_industries"]) == ["ind_0021", "ind_0022"]
+    assert before["specialties"] == []
+    for extra, status in [
+        ({"classification_revision": 2}, 409),
+        ({"industry": "银行"}, 422),
+        ({"industry": "ind_8888"}, 422),
+        ({"specialties": ["spc_0012"]}, 422),
+    ]:
+        changed = await client.put(resource + "/description", json={**fields, **extra})
+        assert changed.status_code == status, changed.text
+    assert (await client.get(resource)).json()["material"]["description"] == before
+    assert list(objects.values()) == [b"original"]
+
+
+async def test_cross_industry_filters_use_one_assignment_before_pagination(api, db):
+    from uuid import uuid4
+
+    from test_classification import BANK, CREDIT, FIN, FOOD, LOAN, STUDY, sample
+
+    from app.domain.semantic_catalog import fingerprint
+    from app.infrastructure.models.classification import ClassificationRelease
+
+    async with db() as s, s.begin():
+        current = await s.get(ClassificationRelease, 1)
+        assert current
+        definition = sample().model_dump(mode="json")
+        definition["term"] = current.definition["term"]
+        s.add(
+            ClassificationRelease(
+                revision=2,
+                operation_id=uuid4(),
+                actor="ops",
+                definition=definition,
+                digest=fingerprint(definition),
+            )
+        )
+    client, state, _ = api
+    async with client:
+        url = WEB + "/materials"
+        await _upload(
+            client,
+            "a.csv",
+            classification_revision=2,
+            industry=FOOD,
+            service_industries=[BANK, FIN],
+            specialties=[CREDIT, STUDY],
+        )
+        await _upload(
+            client,
+            "b.csv",
+            classification_revision=2,
+            industry=BANK,
+            service_industries=[BANK],
+            specialties=[LOAN],
+        )
+        await _upload(client, "c.csv", classification_revision=2)
+
+        async def search(*clauses, status=200, revision=2, **paging):
+            criteria = json.dumps({"revision": revision, "choices": clauses})
+            page = await client.get(
+                url, params={"classification": criteria, "limit": 1, **paging}
+            )
+            assert page.status_code == status, page.text
+            return page.json()
+
+        bank = dict(services=[BANK], specialties=[LOAN], descendants=True)
+        study = dict(services=[FIN], specialties=[STUDY])
+        result = await search(bank, study)
+        assert result["total"] == 2
+        cursor = result["next_cursor"]
+        assert cursor
+        page = await search(bank, study, cursor=cursor)
+        assert page["next_cursor"] is None
+        assert {r["items"][0]["material"]["name"] for r in (page, result)} == {
+            "a.csv",
+            "b.csv",
+        }
+        assert (await search(dict(services=[BANK], specialties=[STUDY])))["total"] == 0
+        assert (await search(dict(bank, descendants=False)))["total"] == 1
+        assert (await search(dict(bank, industry=FOOD)))["total"] == 1
+        assert (await search(dict(unclassified=True)))["items"][0]["material"][
+            "name"
+        ] == "c.csv"
+        await search(bank, revision=1, status=409)
+        await search(bank, dict(industry="ind_8888"), status=422)
+        await search(bank, {}, status=422)
+        await search(dict(bank, unclassified=True), status=422)
+        await search(dict(bank, unknown=True), status=422)
+        state["user"] = "bob"
+        assert (await search(bank))["total"] == 0

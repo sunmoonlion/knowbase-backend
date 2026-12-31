@@ -113,7 +113,7 @@ def foundation(slots: SlotSource) -> tuple[Snapshot, ...]:
         raise ValueError("Unknown document class")
     documents = Snapshot(
         "knowbase.document",
-        str(vocabulary.VOCAB_VERSION),
+        f"{vocabulary.VOCAB_VERSION}.1",  # 行业改由独立修订提供，旧语义来源保持原文
         vocabulary.snapshot(),
         (*doc_classes, *doc_types),
     )

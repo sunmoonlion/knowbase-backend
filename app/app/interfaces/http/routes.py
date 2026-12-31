@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 
+from app.interfaces.endpoints.classification_sync import router as classification_router
 from app.interfaces.endpoints.knowledge_routes import (
     internal_router as knowledge_internal_router,
 )
@@ -64,6 +65,7 @@ router.include_router(
 router.include_router(knowledge_internal_router)
 # 用户资料：数据第四版 user-data/v2（SDD 0043）
 router.include_router(user_library_router)
+router.include_router(classification_router)
 router.include_router(user_run_router)
 router.include_router(user_resolution_router)
 router.include_router(user_fact_router)

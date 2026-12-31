@@ -16,6 +16,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from app.domain.classification import Definition
+from app.domain.classification_sync import Progress, Report, Snapshot
 from app.domain.library_favorites import FavoriteDecision, FavoriteReceipt, PublicCards
 from app.domain.method_reads import (
     MethodParentRequest,
@@ -34,6 +36,10 @@ CONTRACT_DIR = Path(__file__).resolve().parents[3] / "contracts/user-data/v2"
 SCHEMA = CONTRACT_DIR / "user-data.schema.json"
 MANIFEST = CONTRACT_DIR / "contract-manifest.json"
 MODELS: tuple[type[BaseModel], ...] = (
+    Definition,
+    Snapshot,
+    Report,
+    Progress,
     models.DescriptionIn,
     models.DescriptionRead,
     models.VersionRead,

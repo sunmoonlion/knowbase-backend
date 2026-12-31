@@ -15,9 +15,9 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
+from app.domain.classification import Catalog
 from app.domain.user_library import Description
 from app.domain.vocabulary import (
-    INDUSTRIES,
     PERIODIC,
     VOCAB_VERSION,
     class_of,
@@ -25,7 +25,7 @@ from app.domain.vocabulary import (
 )
 
 # 识别规则的版本：改了下面任何一条规则（关键词、先后、取值）就加一
-RULES_VERSION = 3
+RULES_VERSION = 4
 # 首页文字最多看多少字
 MAX_TEXT_CHARS = 6000
 
@@ -224,6 +224,7 @@ class Recognition:
                     "edition",
                     "topics",
                     "industry",
+                    "classification_revision",
                     "language",
                     "attributes",
                 )
@@ -359,7 +360,11 @@ def _language(title: str, text: str) -> str | None:
 
 
 def recognize(
-    name: str, first_page: str = "", data_format: str | None = None
+    name: str,
+    first_page: str = "",
+    data_format: str | None = None,
+    *,
+    catalog: Catalog | None = None,
 ) -> Recognition:
     """按文件名与首页文字猜描述。认不出的栏空着；认出的都要本人确认。"""
     title = _stem(name).strip()
@@ -414,7 +419,21 @@ def recognize(
     industry = None
     if doc_type is not None and class_of(doc_type) == "research":
         attributes = _research_attributes(title, text, subject)
-        industry = max((i for i in INDUSTRIES if i in title), key=len, default=None)
+        if catalog:
+            labels = [
+                n
+                for n in catalog.definition.industries
+                if n.active and n.label in title
+            ]
+            # A more specific title can contain a shorter industry label.
+            # An unrelated second match or a homonym needs a human decision.
+            unique = [
+                n
+                for n in labels
+                if not any(n.label != m.label and n.label in m.label for m in labels)
+            ]
+            if len(unique) == 1:
+                industry = unique[0].code
     language = _language(title, text)
 
     description = Description(
@@ -429,6 +448,7 @@ def recognize(
         edition=edition,
         topics=topics,
         industry=industry,
+        classification_revision=catalog.revision if catalog and industry else None,
         language=language,
         attributes=attributes,
     )

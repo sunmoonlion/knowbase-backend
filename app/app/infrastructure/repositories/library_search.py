@@ -5,8 +5,11 @@ import json
 from uuid import UUID
 
 from sqlalchemy import (
+    ColumnElement,
     Integer,
+    and_,
     case,
+    cast,
     distinct,
     exists,
     extract,
@@ -16,12 +19,14 @@ from sqlalchemy import (
     text,
     tuple_,
 )
-from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by, array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
+from app.domain.classification import Condition
 from app.domain.library_search import READING_KINDS, ShelfQuery, ShelfWindow
+from app.domain.user_data import conflict, refused
 from app.domain.user_library import BASES, CATEGORY_OF_BASIS
 from app.domain.vocabulary import DOC_CLASSES, DOC_TYPES, PERIODIC, TOPICS
 from app.infrastructure.models.library_folders import FolderMember, LibraryFolder
@@ -30,6 +35,7 @@ from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataRendition as Rendition
 from app.infrastructure.models.user_data import UserDataUse as Use
 from app.infrastructure.models.user_data import UserDataVersion as Version
+from app.infrastructure.repositories.classification import catalog
 
 
 def page_window(
@@ -196,6 +202,25 @@ def _keywords(q: str):
     )
 
 
+def _classification(condition: Condition) -> ColumnElement[bool]:
+    tests = []
+    if condition.industries:
+        tests.append(Item.industry.in_(condition.industries))
+    if condition.unclassified:
+        tests.append(Item.affiliations == {})
+    if condition.services or condition.specialties:
+        group = func.jsonb_each(Item.affiliations).table_valued("key", "value")
+        query = select(1).select_from(group).correlate(Item)
+        if condition.services:
+            query = query.where(group.c.key.in_(condition.services))
+        if condition.specialties:
+            query = query.where(
+                cast(group.c.value, JSONB).has_any(array(sorted(condition.specialties)))
+            )
+        tests.append(query.exists())
+    return and_(*tests)
+
+
 async def search(db: AsyncSession, owner: str, p: ShelfQuery):
     await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     base = held_versions(owner)
@@ -244,8 +269,17 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
         query = query.where(Holding.basis == p.basis)
     if p.topic:
         query = query.where(Item.topics.contains([p.topic]))
-    if p.industry:
-        query = query.where(Item.industry == p.industry)
+    if p.classification:
+        current = await catalog(db)
+        if p.classification.revision != current.revision:
+            raise conflict("classification_changed", "check the current classification")
+        try:
+            plan = current.plan(p.classification.choices)
+        except ValueError as error:
+            raise refused(
+                "classification_invalid", "check classification filters"
+            ) from error
+        query = query.where(or_(*map(_classification, plan.alternatives)))
     if p.data_format:
         query = query.where(Item.data_format == p.data_format)
     if p.institution:

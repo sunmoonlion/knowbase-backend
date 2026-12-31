@@ -27,7 +27,6 @@ from app.domain.user_facts import (
 from app.domain.user_library import PUBLIC_OWNER, DescriptionFilter
 from app.domain.user_resolution import DescriptionKey
 from app.domain.user_runs import GrantItem, RunGrant
-from app.domain.vocabulary import snapshot as vocabulary_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +59,11 @@ _DIMENSIONS = {
     "disclosed_to": {"type": "string", "format": "date"},
     "edition": {"enum": ["full", "summary", "english"]},
     "topics": {"type": "array", "items": {"type": "string"}},
-    "industry": {"type": "string"},
+    "industry": {
+        "type": "string",
+        "description": "Published research industry code from describe_items.",
+    },
+    "classification_revision": {"type": "integer", "minimum": 1},
     "language": {"enum": ["zh", "en", "other"]},
     "research": {
         "type": "object",
@@ -494,7 +497,7 @@ class DataFunctions:
     async def _describe_items(self, token: DataToken, args: dict[str, Any]) -> Any:
         return {
             **chart_snapshot(),
-            "vocabulary": vocabulary_snapshot(),
+            "vocabulary": await self.library().vocabulary(),
             "metrics": [
                 {"key": m.key, "name": m.name, "kind": m.kind, "formula": m.description}
                 for m in METRICS.values()
@@ -511,6 +514,9 @@ class DataFunctions:
             raise DataFunctionError("query is empty")
         top_k = min(max(_int(args, "top_k") or 5, 1), 20)
         narrow = _dimension_filter(args)
+        catalog = await runs.library.classification() if narrow.industry else None
+        if catalog:
+            narrow.validate_industry(catalog)
         if args.get("session"):
             grants = await runs.session_grants(
                 token.user, token.executor, _text(args, "session")
@@ -530,7 +536,9 @@ class DataFunctions:
             for item in grant.items:
                 if not narrow.empty:
                     material = await runs.library.get_material(item.material_id)
-                    if material is None or not narrow.matches(material.description):
+                    if material is None or not narrow.matches(
+                        material.description, catalog
+                    ):
                         continue
                 targets.append((grant, item))
         found, searched = await runs.search_pages(
@@ -731,7 +739,8 @@ def _dimension_filter(args: dict[str, Any]) -> DescriptionFilter:
         disclosed_to=_date(args, "disclosed_to"),
         edition=str(args["edition"]) if args.get("edition") else None,
         topics=strings("topics"),
-        industry=str(args["industry"]) if args.get("industry") else None,
+        industry=str(args["industry"]) if "industry" in args else None,
+        classification_revision=args.get("classification_revision"),
         language=str(args["language"]) if args.get("language") else None,
         research={str(k): str(v) for k, v in research.items()},
     ).checked()

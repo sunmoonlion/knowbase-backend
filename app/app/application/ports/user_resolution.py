@@ -10,6 +10,7 @@ from app.domain.user_resolution import (
     Candidate,
     Confirmation,
     DescriptionKey,
+    IndustryPins,
     Preference,
     Resolution,
 )
@@ -35,8 +36,16 @@ class ResolutionRepository(Protocol):
         public_access: bool = False,
     ) -> list[tuple[Candidate, list[DatedFact]]]: ...
 
+    async def check_industries(
+        self, pins: IndustryPins, *, continuing: bool
+    ) -> None: ...
+
     async def add_resolution(
-        self, resolution: Resolution, *, expected_revision: int
+        self,
+        resolution: Resolution,
+        *,
+        expected_revision: int,
+        continuing: bool = False,
     ) -> Resolution:
         """Append only if the latest revision matches the snapshot (0 for new)."""
         ...
@@ -51,4 +60,6 @@ class ResolutionRepository(Protocol):
 
     async def preferences(self, subject: str, consumer: str) -> list[Preference]: ...
 
-    async def save_preference(self, preference: Preference) -> Preference: ...
+    async def save_preference(
+        self, preference: Preference, key: DescriptionKey
+    ) -> Preference: ...

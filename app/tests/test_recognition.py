@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from datetime import date
 
+from test_classification import BANK, Catalog, sample
+
 from app.domain.recognition import RULES_VERSION, recognize
 from app.infrastructure.external.first_page import read_first_page
 
@@ -43,9 +45,11 @@ def test_research_types_by_title():
     assert recognize("宏观周报.pdf", "证券研究报告").description.doc_type == (
         "research_macro"
     )
-    weekly = recognize("银行行业周报.pdf", "证券研究报告").description
+    weekly = recognize(
+        "银行行业周报.pdf", "证券研究报告", catalog=Catalog(1, sample())
+    ).description
     assert weekly.doc_type == "research_industry"
-    assert weekly.industry == "银行"
+    assert weekly.industry == BANK
     assert weekly.attributes["frequency"] == "weekly"
     # 认得是研报、认不出细类也没有主体：其他报告
     assert recognize("报告.pdf", "研究所 出品").description.doc_type == (
@@ -100,6 +104,7 @@ def test_file_name_alone_guesses_little_and_never_the_language():
 def test_the_log_records_the_rules_version_and_values():
     log = recognize("2025年年度报告.pdf").as_log()
     assert log["rules_version"] == RULES_VERSION
+    assert isinstance(log["values"], dict) and isinstance(log["fields"], list)
     assert log["values"]["doc_type"] == "annual_report"
     assert "doc_type" in log["fields"]
 

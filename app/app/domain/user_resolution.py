@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -198,6 +199,7 @@ class NeedSpec:
     edition: str = "full"
     topics: tuple[str, ...] = ()
     industry: str | None = None
+    classification_revision: int | None = None
     subject: str | None = None
     source_query: str | None = None
 
@@ -213,6 +215,10 @@ class NeedSpec:
         _vocab(lambda: check_topics(self.topics))
         if self.industry is not None:
             _vocab(lambda: check_industry(self.industry))  # type: ignore[arg-type]
+        if (self.industry is None) != (self.classification_revision is None):
+            raise refused(
+                "classification_required", "supply both the industry and revision"
+            )
         if not self.formats or len(set(self.formats)) != len(self.formats):
             raise refused("formats_invalid", "list each format once")
         for f in self.formats:
@@ -283,6 +289,11 @@ class NeedSpec:
             "edition": self.edition,
             "topics": list(self.topics),
             "industry": self.industry,
+            **(
+                {"classification_revision": self.classification_revision}
+                if self.classification_revision is not None
+                else {}
+            ),
             "subject": self.subject,
             **(
                 {"source_query": json.loads(self.source_query)}
@@ -323,6 +334,7 @@ class DescriptionKey:
     edition: str = "full"
     topics: tuple[str, ...] = ()
     industry: str | None = None
+    classification_revision: int | None = None
     source_query: str | None = None
 
     def checked(self) -> DescriptionKey:
@@ -334,6 +346,10 @@ class DescriptionKey:
         _vocab(lambda: check_topics(self.topics))
         if self.industry is not None:
             _vocab(lambda: check_industry(self.industry))  # type: ignore[arg-type]
+        if (self.industry is None) != (self.classification_revision is None):
+            raise refused(
+                "classification_required", "supply both the industry and revision"
+            )
         if self.source_query is not None:
             query_json(json.loads(self.source_query))
             if (
@@ -362,6 +378,8 @@ class DescriptionKey:
             out["topics"] = sorted(self.topics)
         if self.industry is not None:
             out["industry"] = self.industry
+            if self.classification_revision is not None:
+                out["classification_revision"] = self.classification_revision
         if self.source_query is not None:
             out["source_query"] = json.loads(self.source_query)
         return out
@@ -379,11 +397,21 @@ class DescriptionKey:
             edition=str(data.get("edition") or "full"),
             topics=tuple(str(t) for t in topics),  # type: ignore[union-attr]
             industry=str(data["industry"]) if data.get("industry") else None,
+            classification_revision=_revision(data),
         )
 
 
 AnyKey = DescriptionKey | FactKey
 AnyNeed = NeedSpec | FactNeed
+IndustryPins = set[tuple[str, int | None]]
+
+
+def industry_pins(needs: Sequence[AnyNeed | AnyKey]) -> IndustryPins:
+    return {
+        (n.industry, n.classification_revision)
+        for n in needs
+        if isinstance(n, (NeedSpec, DescriptionKey)) and n.industry is not None
+    }
 
 
 def key_from_dict(data: dict[str, object]) -> AnyKey:
@@ -423,6 +451,7 @@ def expand(need: AnyNeed, params: TaskParams) -> list[Wanted]:
             edition=need.edition,
             topics=need.topics,
             industry=need.industry,
+            classification_revision=need.classification_revision,
             source_query=need.source_query,
         )
 
@@ -583,6 +612,17 @@ class Confirmation:
     resolution_revision: int | None = None
     needs: tuple[dict[str, object], ...] = field(default_factory=tuple)
 
+    def industry_pins(self) -> IndustryPins:
+        if self.kind != "description":
+            return set()
+        keys = []
+        for item in self.items:
+            raw = item.get("key")
+            if not isinstance(raw, dict):
+                raise refused("item_invalid", "missing confirmation key")
+            keys.append(key_from_dict(raw))
+        return industry_pins(keys)
+
     def valid(self, now: datetime) -> bool:
         return now < self.expires_at
 
@@ -671,6 +711,17 @@ def item_from(data: dict[str, object]) -> ResultItem:
     )
 
 
+def _revision(data: dict[str, object]) -> int | None:
+    value = data.get("classification_revision")
+    if value is None:
+        return None
+    if type(value) is not int or value <= 0:
+        raise refused(
+            "classification_invalid", "invalid stored classification revision"
+        )
+    return value
+
+
 def need_from(data: dict[str, object]) -> AnyNeed:
     if data.get("kind") == FACTS_KIND:
         return fact_need_from(data)
@@ -705,6 +756,7 @@ def need_from(data: dict[str, object]) -> AnyNeed:
         edition=str(data.get("edition") or "full"),
         topics=tuple(data.get("topics") or ()),  # type: ignore[arg-type]
         industry=data.get("industry"),  # type: ignore[arg-type]
+        classification_revision=_revision(data),
         subject=data.get("subject"),  # type: ignore[arg-type]
     )
 

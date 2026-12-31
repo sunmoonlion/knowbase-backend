@@ -66,6 +66,12 @@ class UserDataItem(TimestampMixin, Base):
         JSONB, nullable=False, default=list, server_default="[]"
     )
     industry: Mapped[str | None] = mapped_column(String(16))
+    classification_revision: Mapped[int | None] = mapped_column(
+        ForeignKey("classification_release.revision")
+    )
+    affiliations: Mapped[dict[str, list[str]]] = mapped_column(
+        JSONB, default=dict, server_default="{}"
+    )
     language: Mapped[str | None] = mapped_column(String(8))
     attributes: Mapped[dict] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
@@ -110,6 +116,13 @@ class UserDataItem(TimestampMixin, Base):
         CheckConstraint("current_version >= 1", name="ck_user_data_item_version"),
         CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="ck_user_data_item_sha256"),
         CheckConstraint("size_bytes > 0", name="ck_user_data_item_size"),
+        CheckConstraint("jsonb_typeof(affiliations)='object'"),
+        CheckConstraint(
+            "(industry IS NULL OR industry ~ '^ind_[a-z0-9]{4,12}$') AND "
+            "(classification_revision IS NOT NULL OR "
+            "(industry IS NULL AND affiliations='{}'))",
+            name="ck_item_classification_ref",
+        ),
         Index(
             "ix_user_data_item_owner",
             "owner_subject",

@@ -11,16 +11,19 @@ from sqlalchemy.dialects.postgresql import array, insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.chart_of_accounts import CHART, standard_unit
+from app.domain.classification import Catalog, Industry
 from app.domain.fact_needs import DatedFact, FactKey
 from app.domain.user_data import conflict
 from app.domain.user_facts import FactRow
-from app.domain.user_library import PUBLIC_OWNER, RESOLVABLE
+from app.domain.user_library import PUBLIC_OWNER, RESOLVABLE, require_industry
 from app.domain.user_resolution import (
     Candidate,
     Confirmation,
     DescriptionKey,
+    IndustryPins,
     Preference,
     Resolution,
+    industry_pins,
     item_dict,
     item_from,
     need_from,
@@ -38,6 +41,7 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
+from app.infrastructure.repositories.classification import catalog
 
 
 def _resolution(row: UserDataResolution) -> Resolution:
@@ -72,6 +76,43 @@ def _confirmation(row: UserDataConfirmation) -> Confirmation:
         resolution_revision=row.resolution_revision,
         needs=tuple(row.needs or ()),
     )
+
+
+async def _check_industries(
+    session: AsyncSession,
+    pins: IndustryPins,
+    *,
+    continuing: bool = False,
+    writing: bool = True,
+) -> None:
+    if not pins:
+        return
+    current = await catalog(session, writing=writing)
+    prior: dict[int, Catalog] = {}
+    for code, revision in sorted(pins, key=lambda p: p[1] or 0):
+        if continuing and revision != current.revision:
+            if not revision or revision > current.revision:
+                raise conflict(
+                    "classification_changed", "review the original classification"
+                )
+            if revision not in prior:
+                prior[revision] = await catalog(session, revision=revision)
+            original = prior[revision].definition.nodes.get(code)
+            active = current.definition.nodes.get(code)
+            # The original key denotes this exact industry, never its descendants.
+            if (
+                not isinstance(original, Industry)
+                or not isinstance(active, Industry)
+                or not original.active
+                or not active.active
+                or (original.meaning, original.boundary)
+                != (active.meaning, active.boundary)
+            ):
+                raise conflict(
+                    "classification_changed", "review the original classification"
+                )
+        else:
+            require_industry(current, code, revision)
 
 
 class SqlUserResolutionRepository:
@@ -405,11 +446,22 @@ class SqlUserResolutionRepository:
 
     # —— 解析清单 ——
 
+    async def check_industries(self, pins: IndustryPins, *, continuing: bool) -> None:
+        async with self._sessions()() as session:
+            await _check_industries(session, pins, continuing=continuing, writing=False)
+
     async def add_resolution(
-        self, resolution: Resolution, *, expected_revision: int
+        self,
+        resolution: Resolution,
+        *,
+        expected_revision: int,
+        continuing: bool = False,
     ) -> Resolution:
         """在既有修订锁内核对基版，再取新编号；不让旧解析覆盖并发提交的需求。"""
         async with self._sessions()() as session:
+            await _check_industries(
+                session, industry_pins(resolution.needs), continuing=continuing
+            )
             key = uuid.UUID(resolution.id)
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
@@ -465,6 +517,7 @@ class SqlUserResolutionRepository:
 
     async def add_confirmation(self, confirmation: Confirmation) -> Confirmation:
         async with self._sessions()() as session:
+            await _check_industries(session, confirmation.industry_pins())
             session.add(
                 UserDataConfirmation(
                     id=uuid.UUID(confirmation.id),
@@ -519,8 +572,11 @@ class SqlUserResolutionRepository:
                 for r in rows.scalars()
             ]
 
-    async def save_preference(self, preference: Preference) -> Preference:
+    async def save_preference(
+        self, preference: Preference, key: DescriptionKey
+    ) -> Preference:
         async with self._sessions()() as session:
+            await _check_industries(session, industry_pins([key]))
             values = {
                 "subject": preference.subject,
                 "consumer": preference.consumer,

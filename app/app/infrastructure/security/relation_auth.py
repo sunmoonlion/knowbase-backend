@@ -43,6 +43,7 @@ from app.infrastructure.security.oidc import OidcProviderClient
 from core.config import Settings, get_settings
 
 Relation = Literal[
+    "classification-sync",
     "user-data-grant-test",
     "user-data-read",
     "user-data-purchase",
@@ -292,3 +293,9 @@ async def require_supply_service(
     SDD 0043 第 2.7、3.3 节。
     """
     return await _verify("user-data-supply", authorization)
+
+
+async def require_classification_sync(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> ServiceCaller:
+    return await _verify("classification-sync", authorization)

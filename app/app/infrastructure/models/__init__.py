@@ -1,5 +1,12 @@
 from app.infrastructure.models.auth import AuthUser
 from app.infrastructure.models.base import Base
+from app.infrastructure.models.classification import (
+    ClassificationChange,
+    ClassificationGrant,
+    ClassificationNotice,
+    ClassificationRelease,
+    IndustryImport,
+)
 from app.infrastructure.models.knowledge import (
     KnowledgeDocument,
     KnowledgeDocumentVersion,
@@ -53,6 +60,11 @@ __all__ = [
     "SemanticReference",
     "SemanticUse",
     "SemanticSource",
+    "ClassificationRelease",
+    "ClassificationGrant",
+    "ClassificationChange",
+    "ClassificationNotice",
+    "IndustryImport",
     "UserDataItem",
     "UserDataRead",
 ]

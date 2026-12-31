@@ -14,7 +14,6 @@ from app.interfaces.schemas.data_request import (
     DataRequest,
     Edition,
     FactRequest,
-    Industry,
     PeriodRule,
     SourceQuery,
     Topic,
@@ -81,7 +80,10 @@ class DescriptionKeyModel(BaseModel):
     period_end: date | None = None
     edition: Edition = "full"
     topics: list[Topic] = Field(default_factory=list, max_length=12)
-    industry: Industry | None = None
+    # Stored receipts retain the original display name for unconverted requests.
+    # New preferences and queries are checked against the publication by the service.
+    industry: str | None = Field(default=None, max_length=16)
+    classification_revision: int | None = Field(default=None, strict=True, gt=0)
     source_query: SourceQuery | None = None
 
 

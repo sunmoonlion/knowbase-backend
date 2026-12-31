@@ -3,6 +3,7 @@
 from datetime import date
 
 import pytest
+from test_classification import FIN, Catalog, sample
 
 from app.domain.recognition import recognize
 from app.domain.vocabulary import VocabularyError, check_attributes
@@ -22,8 +23,10 @@ def test_reporting_year_is_bound_to_report_not_publication_date():
 
 
 def test_specific_industry_survives_substring_overlap():
-    found = recognize("非银行金融行业周报.pdf", "证券研究报告")
-    assert found.description.industry == "非银行金融"
+    found = recognize(
+        "非银行金融行业周报.pdf", "证券研究报告", catalog=Catalog(1, sample())
+    )
+    assert found.description.industry == FIN
 
 
 def test_descriptive_cover_can_identify_a_generically_named_pdf():

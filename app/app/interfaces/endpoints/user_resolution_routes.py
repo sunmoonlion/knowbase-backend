@@ -124,6 +124,7 @@ def _need(n: NeedSpecIn) -> NeedSpec | FactNeed:
         edition=n.edition,
         topics=tuple(n.topics),
         industry=n.industry,
+        classification_revision=n.classification_revision,
         subject=n.subject,
     )
 

@@ -26,7 +26,7 @@ from app.application.services.call_rate import RateLimiter
 from app.domain.fact_needs import FactKey, FactNeed, pick
 from app.domain.public_access import PublicGate
 from app.domain.user_data import UserDataError, not_found, refused
-from app.domain.user_library import Holding
+from app.domain.user_library import Holding, require_industry
 from app.domain.user_resolution import (
     CONFIRMATION_TTL,
     CONTRACT_VERSION,
@@ -43,6 +43,7 @@ from app.domain.user_resolution import (
     TaskParams,
     Wanted,
     expand,
+    industry_pins,
     key_from_dict,
     key_id,
     rank,
@@ -89,6 +90,12 @@ class UserResolutionService:
         开关开着时的公开原件）；held：在、没放开；unusable：在、不能用；absent：没有。
         范围：own（他名下的）、public（公开原件层）。"""
         key.checked()
+        if key.industry:
+            require_industry(
+                await self.library.classification(),
+                key.industry,
+                key.classification_revision,
+            )
         if not self.limiter.allow(f"lookup:{subject}"):
             raise UserDataError(429, "too_many_lookups", "slow down")
         found = await self.repo.candidates(
@@ -241,6 +248,7 @@ class UserResolutionService:
             current.consumer,
             list(current.needs),
             current.params,
+            continuing=True,
         )
         settled = {
             (i.need_key, i.key): i for i in current.items if i.status == "resolved"
@@ -264,6 +272,7 @@ class UserResolutionService:
                 task_ref=current.task_ref,
             ),
             expected_revision=current.revision,
+            continuing=True,
         )
 
     async def confirmed_for_run(
@@ -300,7 +309,15 @@ class UserResolutionService:
         confirmed = await self._run_resolution(
             caller, subject, resolution_id, confirmation.resolution_revision
         )
-        return resolution, frozenset(n.key for n in confirmed.needs)
+        # A caller can reuse a need key while removing its industry restriction.
+        # Only unchanged requirements from the confirmed revision are eligible.
+        if revision < confirmed.revision:
+            raise denied("confirmation_mismatch", "revision predates confirmation")
+        prior = {n.key: n for n in confirmed.needs}
+        eligible = [n for n in resolution.needs if prior.get(n.key) == n]
+        if pins := industry_pins(eligible):
+            await self.repo.check_industries(pins, continuing=True)
+        return resolution, frozenset(n.key for n in eligible)
 
     async def get_resolution(
         self, subject: str, app: str, resolution_id: str, revision: int | None
@@ -320,7 +337,11 @@ class UserResolutionService:
         consumer: str,
         needs: Sequence[AnyNeed],
         params: TaskParams,
+        *,
+        continuing: bool = False,
     ) -> list[ResultItem]:
+        if pins := industry_pins(needs):
+            await self.repo.check_industries(pins, continuing=continuing)
         preferences = {
             p.key_id: p
             for p in await self.repo.preferences(subject, consumer)
@@ -648,6 +669,8 @@ class UserResolutionService:
             raise denied(
                 "confirmation_expired", "the confirmation is older than 7 days"
             )
+        if pins := confirmation.industry_pins():
+            await self.repo.check_industries(pins, continuing=True)
         return confirmation
 
     # —— 偏好 ——
@@ -678,7 +701,8 @@ class UserResolutionService:
                 material_ids=tuple(dict.fromkeys(material_ids)),
                 vocab_version=VOCAB_VERSION,
                 updated_at=self.now(),
-            )
+            ),
+            key,
         )
 
     # —— 内部 ——

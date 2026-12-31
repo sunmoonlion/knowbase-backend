@@ -80,7 +80,9 @@ def test_only_known_targets_and_complete_sources():
 async def test_atomic_concurrent_retry_and_immutable_versions(db):
     first, second = await asyncio.gather(seed(db), seed(db))
     assert first == second == await seed(db, install=False)
-    assert await sql(db, "SELECT count(*) FROM semantic_source") == 3
+    # The initial classification source is installed by migration 0045.
+    assert await sql(db, "SELECT count(*) FROM semantic_source") == 4
+    assert await sql(db, "SELECT count(*) FROM semantic_release_source") == 3
     assert await sql(db, "SELECT count(*) FROM semantic_index") == 1
     for name, reason in [("r1", "Release id"), ("r2", "Source revision")]:
         with pytest.raises(CatalogConflict, match=reason):

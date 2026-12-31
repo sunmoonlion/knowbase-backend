@@ -8,6 +8,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime
 from typing import Protocol
 
+from app.domain.classification import Catalog
 from app.domain.display import (
     DisplayDecision,
     DisplayPreference,
@@ -55,6 +56,8 @@ class PublicOriginalBatch(Protocol):
 
 
 class UserLibraryRepository(Protocol):
+    async def classification(self) -> Catalog: ...
+
     async def raise_frozen_license(
         self,
         subject: str,

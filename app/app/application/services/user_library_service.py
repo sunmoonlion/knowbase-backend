@@ -22,6 +22,7 @@ from typing import Any
 
 from app.application.ports.user_data import FirstPageReader, UserObjects
 from app.application.ports.user_library import UserLibraryRepository
+from app.domain.classification import Catalog
 from app.domain.display import (
     DisplayDecision,
     DisplayPreference,
@@ -81,6 +82,7 @@ from app.domain.vocabulary import (
     format_of_media,
     is_periodic,
     report_period,
+    snapshot,
     subject_kind,
 )
 
@@ -116,7 +118,27 @@ class UserLibraryService:
 
     # —— 上传与版本 ——
 
-    def recognize(self, name: str | None, content: bytes) -> Recognition:
+    async def vocabulary(self) -> dict[str, object]:
+        catalog = await self.repo.classification()
+        definition = catalog.definition
+        return {
+            **snapshot(),
+            "classification_revision": catalog.revision,
+            "industries": [
+                node.model_dump(include={"code", "parent", "label", "active"})
+                for node in definition.industries
+            ],
+            "specialties": [
+                node.model_dump(
+                    include={"code", "parent", "label", "active", "industry"}
+                )
+                for node in definition.specialties
+            ],
+        }
+
+    async def recognize(
+        self, name: str | None, content: bytes, *, catalog: Catalog | None = None
+    ) -> Recognition:
         """选文件后先识别描述（文件名、首页文字、表头），交本人确认或改
         （0044 第 2.3 节）。
 
@@ -128,8 +150,17 @@ class UserLibraryService:
             raise refused("empty", "file is empty")
         if len(content) > MAX_ITEM_BYTES:
             raise UserDataError(413, "too_large", "file is larger than 50 MB")
-        text = self.first_page(media_type, content) if self.first_page else ""
-        return recognize(filename, text, format_of_media(media_type))
+        text = (
+            await asyncio.to_thread(self.first_page, media_type, content)
+            if self.first_page
+            else ""
+        )
+        return recognize(
+            filename,
+            text,
+            format_of_media(media_type),
+            catalog=catalog or await self.repo.classification(),
+        )
 
     async def usage(self, subject: str) -> tuple[int, int]:
         """空间用量：已用多少、上限多少（1 GB，0044 第 2.1 节）。"""
@@ -161,8 +192,9 @@ class UserLibraryService:
         if license_rank(license_value) > license_rank("self") and not attest:
             raise refused("attest_required", "raising the license needs an attestation")
         checked = self._description(description, media_type, confirm)
-        # 读 PDF 首页是算力活，放到线程里
-        recognition = await asyncio.to_thread(self.recognize, filename, content)
+        catalog = await self.repo.classification()
+        checked.affiliations(catalog)
+        recognition = await self.recognize(filename, content, catalog=catalog)
         material_id = self.new_id()
         now = self.now()
         version = await self._store(subject, material_id, 1, media_type, content, now)
@@ -202,9 +234,20 @@ class UserLibraryService:
         uses = []
         if process:
             uses.append(self._processing_basis(subject, version))
-        saved = await self.repo.add_material(
-            material, version, holding, uses=uses, logs=logs
-        )
+        try:
+            saved = await self.repo.add_material(
+                material, version, holding, uses=uses, logs=logs
+            )
+        except UserDataError as exc:
+            # The transaction explicitly rejected this fresh upload. For an
+            # unknown commit result keep the original until reconciliation.
+            if exc.code in {
+                "classification_changed",
+                "classification_pending",
+                "classification_invalid",
+            }:
+                await self.objects.delete(version.object_key)
+            raise
         return saved, version
 
     async def add_version(

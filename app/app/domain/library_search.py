@@ -4,14 +4,21 @@ from dataclasses import dataclass
 from typing import Literal, Self, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    Json,
+    field_validator,
+    model_validator,
+)
 
+from app.domain.classification import Filter
 from app.domain.user_library import CATEGORY_OF_BASIS, Basis, ShelfEntry
 from app.domain.vocabulary import (
     DOC_CLASSES,
     MAX_OPEN_TEXT,
     check_doc_type,
-    check_industry,
     check_research_scope,
     class_of,
 )
@@ -41,7 +48,7 @@ class ShelfQuery(BaseModel):
     category: str | None = None
     basis: Basis | None = None
     topic: str = Field(default="", max_length=32)
-    industry: str = Field(default="", max_length=16)
+    classification: Json[Filter] | None = None
     data_format: str = Field(default="", max_length=16)
     institution: str = Field(default="", max_length=MAX_OPEN_TEXT)
     analyst: str = Field(default="", max_length=MAX_OPEN_TEXT)
@@ -68,8 +75,6 @@ class ShelfQuery(BaseModel):
                 raise ValueError("document type outside selected class")
         if self.analyst or self.institution or self.rating:
             check_research_scope(self.doc_type or self.doc_class)
-        if self.industry:
-            check_industry(self.industry)
         return self
 
     @field_validator("category")

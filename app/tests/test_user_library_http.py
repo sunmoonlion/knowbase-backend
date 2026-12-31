@@ -268,7 +268,8 @@ async def test_research_reports_carry_their_dimensions(api):
         json={
             "subject": "600519.SH",
             "doc_type": "research_company",
-            "industry": "食品饮料",
+            "industry": "ind_0019",
+            "classification_revision": 1,
             "topics": ["results"],
             "language": "zh",
             "attributes": {
@@ -286,7 +287,7 @@ async def test_research_reports_carry_their_dimensions(api):
     assert (d["doc_type"], d["doc_class"], d["industry"]) == (
         "research_company",
         "research",
-        "食品饮料",
+        "ind_0019",
     )
     assert d["attributes"]["institution"] == "中信证券"
     for bad, code in (

@@ -64,6 +64,7 @@ def test_latest_periods_hold_back_the_one_not_yet_due():
         (date(2025, 12, 31), False),
         (date(2024, 12, 31), False),
     ]
+    assert isinstance(wanted[1].key, DescriptionKey)
     assert wanted[1].key.period_start == date(2025, 1, 1)
     plain = expand(
         NeedSpec(
@@ -71,7 +72,10 @@ def test_latest_periods_hold_back_the_one_not_yet_due():
         ),
         PARAMS,
     )
-    assert [w.key.period_end.year for w in plain] == [2026, 2025]
+    assert [w.key.period_end.year if w.key.period_end else None for w in plain] == [
+        2026,
+        2025,
+    ]
     half = NeedSpec(
         key="half",
         name="半年报",
@@ -566,7 +570,7 @@ async def test_the_runtime_adds_needs_but_cannot_confirm(world):
 async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
     """所有者 10-27 定：等数据的委托数据齐了自动接着跑——执行的应用重解析清单，
     凭本人那次确认续签；签进去的只能是清单里的候选。"""
-    from app.domain.user_runs import GrantRequestItem, InputPin
+    from app.domain.user_runs import GrantBasis, GrantRequestItem, InputPin
 
     have, have_version = await world.report(ALICE, 2025)
     first = await world.resolve([annual(count=2)])
@@ -622,7 +626,7 @@ async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
     resolution, confirmed_needs = await check()
     assert confirmed_needs == {"annual"}
 
-    def item(material, version, basis="display", ref="app:knowbench"):
+    def item(material, version, basis: GrantBasis = "display", ref="app:knowbench"):
         return GrantRequestItem(
             InputPin(material.id, version.version_no, version.sha256), basis, ref
         )
@@ -740,7 +744,7 @@ def test_vocabulary_v2_classes_and_dimensions():
         ("research_company", {"color": "red"}),
     ):
         with pytest.raises(v.VocabularyError):
-            v.check_attributes(doc_type, attrs)
+            v.check_attributes(doc_type, dict(attrs))
 
 
 async def test_announcements_match_by_disclosure_window_topics_and_class(world):
@@ -1045,6 +1049,7 @@ async def test_concurrent_public_delivery_reports_one_creator_and_preserves_corr
         == revised.disclosed_on
     )
     assert second.source_url == "https://example.org/version-2"
+    assert original.doc_type
     key = DescriptionKey(
         subject=original.subject,
         doc_type=original.doc_type,
@@ -1074,3 +1079,29 @@ async def test_resolution_requires_this_app_and_version(world):
     ]
     await set_display(world.lib, ALICE, material.id, "knowbench", visible=False)
     assert (await world.resolve([annual()])).items[0].status == "not_shown"
+
+
+async def test_new_needs_pin_the_publication_before_searching(world):
+    for overrides, status, code in (
+        (dict(industry="银行"), 422, "industry_invalid"),
+        (dict(industry="ind_0021"), 422, "classification_required"),
+        (
+            dict(industry="ind_8888", classification_revision=1),
+            422,
+            "classification_invalid",
+        ),
+        (
+            dict(industry="ind_0021", classification_revision=2),
+            409,
+            "classification_changed",
+        ),
+    ):
+        await refused(world.resolve([annual(count=3, **overrides)]), status, code)
+    result = await world.resolve(
+        [annual(industry="ind_0021", classification_revision=1)]
+    )
+    assert all(
+        item.key.as_dict()["classification_revision"] == 1 for item in result.items
+    )
+    loaded = await world.resolver.get_resolution(ALICE, "knowbench", result.id, None)
+    assert loaded.needs == result.needs and loaded.items == result.items

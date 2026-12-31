@@ -4,16 +4,27 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.chart_of_accounts import CHART_VERSION
+from app.domain.classification_edit import Edit, Publish
 from app.domain.security import Principal
 from app.domain.user_data import QUOTA_BYTES
-from app.domain.vocabulary import VOCAB_VERSION, snapshot
+from app.domain.vocabulary import VOCAB_VERSION
+from app.infrastructure.repositories.classification_admin import (
+    DraftReceipt,
+    Editor,
+    Overview,
+    Preview,
+    Publication,
+)
+from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import get_user_library_service
 from app.interfaces.endpoints.user_run_routes import get_user_run_service
@@ -117,7 +128,7 @@ async def vocabulary(_: Viewer, service: Library):
     stats = await _call(lambda: service.description_overview())
     return AdminVocabularyRead(
         version=VOCAB_VERSION,
-        vocabulary=VocabularyRead(**snapshot()),  # type: ignore[arg-type]
+        vocabulary=VocabularyRead.model_validate(await _call(service.vocabulary)),
         descriptions=[DescriptionStatRead(**s) for s in stats],  # type: ignore[arg-type]
     )
 
@@ -222,3 +233,41 @@ async def public_holdings(
         chart_version=CHART_VERSION,
         matches=[HoldingMatchRead(**match.__dict__) for match in matches],
     )
+
+
+# The vocabulary editor uses the same live staff checks as the other operations.
+DB = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+@router.get("/classification")
+async def classification_overview(
+    user: Viewer, db: DB, revision: int | None = Query(None, gt=0)
+) -> Overview:
+    editor = await _call(lambda: Editor.open(db, user))
+    return await _call(lambda: editor.overview(revision))
+
+
+@router.post("/classification/draft")
+async def classification_draft(change: Edit, user: Viewer, db: DB) -> DraftReceipt:
+    editor = await _call(lambda: Editor.open(db, user, write=True))
+    return await _call(lambda: editor.save(change))
+
+
+@router.get("/classification/receipts/{operation}")
+async def classification_receipt(
+    operation: UUID, user: Viewer, db: DB
+) -> DraftReceipt | Publication:
+    editor = await _call(lambda: Editor.open(db, user))
+    return await editor.receipt(operation)
+
+
+@router.get("/classification/preview/{operation}")
+async def classification_preview(operation: UUID, user: Viewer, db: DB) -> Preview:
+    editor = await _call(lambda: Editor.open(db, user))
+    return await _call(lambda: editor.preview(operation))
+
+
+@router.post("/classification/publish")
+async def classification_publish(request: Publish, user: Viewer, db: DB) -> Publication:
+    editor = await _call(lambda: Editor.open(db, user, write=True))
+    return await _call(lambda: editor.publish(request))

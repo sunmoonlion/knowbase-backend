@@ -13,6 +13,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from app.domain.classification import IndustryPin
+
 DocType = Literal[
     "disclosure",
     "research",
@@ -80,37 +82,6 @@ Topic = Literal[
     "trading",
     "intermediary",
     "supervision",
-]
-Industry = Literal[
-    "石油石化",
-    "煤炭",
-    "有色金属",
-    "电力及公用事业",
-    "钢铁",
-    "基础化工",
-    "建筑",
-    "建材",
-    "轻工制造",
-    "机械",
-    "电力设备",
-    "国防军工",
-    "汽车",
-    "商贸零售",
-    "消费者服务",
-    "家电",
-    "纺织服装",
-    "医药",
-    "食品饮料",
-    "农林牧渔",
-    "银行",
-    "非银行金融",
-    "房地产",
-    "交通运输",
-    "电子元器件",
-    "通信",
-    "计算机",
-    "传媒",
-    "综合",
 ]
 
 
@@ -189,7 +160,7 @@ class SourceQuery(_Strict):
     request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
-class DataRequest(_Strict):
+class DataRequest(IndustryPin, _Strict):
     """一样数据：主体（证券代码、机构编号；空是不限主体）、类型（细类，或只写大类）、
     期间规则、版本形态、格式、份数、是不是必需、要的读法、来源限制、多候选时的优先
     策略、表格类的表与列；事项与行业写了就是缩小范围；名字、说明（为什么要）、口径
@@ -214,7 +185,6 @@ class DataRequest(_Strict):
     description: str = Field(default="", max_length=500)
     edition: Edition = "full"
     topics: tuple[Topic, ...] = Field(default=(), max_length=12)
-    industry: Industry | None = None
     source_query: SourceQuery | None = None
 
 

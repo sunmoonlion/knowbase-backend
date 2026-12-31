@@ -95,7 +95,9 @@ def test_enumerations_follow_the_vocabulary():
     assert set(get_args(data_request.DataFormat)) == set(vocabulary.FORMATS)
     assert set(get_args(data_request.Edition)) == set(vocabulary.EDITIONS)
     assert set(get_args(data_request.Topic)) == set(vocabulary.TOPICS)
-    assert get_args(data_request.Industry) == vocabulary.INDUSTRIES
+    assert "industries" not in vocabulary.snapshot()
+    schema = data_request.DataRequest.model_json_schema()["properties"]["industry"]
+    assert "pattern" in schema["anyOf"][0] and "enum" not in schema["anyOf"][0]
 
 
 def test_contract_files_are_generated_from_the_models():
@@ -139,6 +141,18 @@ def test_a_request_is_either_a_document_or_facts_never_both():
     jsonschema.validate(document, schema)
     jsonschema.validate(facts, schema)
     data_request.DataRequest.model_validate(document)
+    pinned = {**document, "industry": "ind_2999", "classification_revision": 7}
+    assert data_request.DataRequest.model_validate(pinned).industry == "ind_2999"
+    for overrides in [
+        {"industry": "银行"},
+        {"industry": None},
+        {"classification_revision": None},
+        {"classification_revision": True},
+    ]:
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            data_request.DataRequest.model_validate({**pinned, **overrides})
     assert data_request.FactRequest.model_validate(facts).disclosure == "first"
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({**facts, "doc_type": "annual_report"}, schema)

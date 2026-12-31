@@ -29,7 +29,7 @@ from app.domain.user_library import (
     SubscriptionScope,
     Use,
 )
-from app.domain.vocabulary import class_of, snapshot
+from app.domain.vocabulary import class_of
 from app.infrastructure.external.first_page import read_first_page
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
 from app.infrastructure.security.relation_auth import (
@@ -132,6 +132,9 @@ def _description(given: DescriptionIn) -> Description:
         edition=given.edition,
         topics=tuple(given.topics),
         industry=given.industry,
+        classification_revision=given.classification_revision,
+        service_industries=tuple(given.service_industries),
+        specialties=tuple(given.specialties),
         language=given.language,
         attributes=dict(given.attributes),
     )
@@ -159,6 +162,9 @@ def _entry(entry: ShelfEntry, subject: str) -> ShelfEntryRead:
                 edition=d.edition,
                 topics=list(d.topics),
                 industry=d.industry,
+                classification_revision=d.classification_revision,
+                service_industries=list(d.service_industries),
+                specialties=list(d.specialties),
                 language=d.language,
                 attributes=dict(d.attributes),
                 status=d.status,
@@ -183,8 +189,11 @@ def _entry(entry: ShelfEntry, subject: str) -> ShelfEntryRead:
 
 
 @router.get("/vocabulary", response_model=VocabularyRead)
-async def vocabulary(owner: Owner = Depends(require_user_owner)):
-    return VocabularyRead(**snapshot())  # type: ignore[arg-type]
+async def vocabulary(
+    owner: Owner = Depends(require_user_owner),
+    service: UserLibraryService = Depends(get_user_library_service),
+):
+    return VocabularyRead.model_validate(await _call(service.vocabulary))
 
 
 @router.get(
@@ -256,6 +265,9 @@ async def upload_material(
     edition: str = Query(default="full", max_length=16),
     topics: list[str] = Query(default_factory=list, max_length=12),
     industry: str | None = Query(default=None, max_length=16),
+    classification_revision: int | None = Query(default=None, gt=0),
+    service_industries: list[str] = Query(default_factory=list),
+    specialties: list[str] = Query(default_factory=list),
     language: str | None = Query(default=None, max_length=8),
     confirm: bool = False,
     license: str = Query(default="self", max_length=16),
@@ -280,6 +292,9 @@ async def upload_material(
         edition=edition,
         topics=tuple(topics),
         industry=industry,
+        classification_revision=classification_revision,
+        service_industries=tuple(service_industries),
+        specialties=tuple(specialties),
         language=language,
     )
     material, _ = await _call(

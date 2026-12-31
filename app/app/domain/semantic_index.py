@@ -141,7 +141,7 @@ def build_index(
     mapped = set(feed.fields.values())
     if (
         feed.classes != classes
-        or str(feed.version) != docs.revision
+        or feed.version != docs.raw["version"]
         or not mapped <= {c.code for c in accounts.concepts}
     ):
         raise ValueError("KnowFeed source mapping drift")

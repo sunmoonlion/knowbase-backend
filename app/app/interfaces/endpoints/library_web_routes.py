@@ -10,7 +10,6 @@ knowbase web端是用户管自己数据的唯一入口（数据拓扑第三节�
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Annotated
 from uuid import UUID
@@ -42,7 +41,6 @@ from app.domain.vocabulary import (
     MAX_OPEN_TEXT,
     RESEARCH_CLASS,
     class_of,
-    snapshot,
 )
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
@@ -130,6 +128,7 @@ def _recognition(found: Recognition) -> RecognitionRead:
             edition=d.edition,
             topics=list(d.topics),
             industry=d.industry,
+            classification_revision=d.classification_revision,
             language=d.language,
             attributes=dict(d.attributes),
         ),
@@ -159,8 +158,8 @@ def _attributes(raw: str | None) -> dict[str, object]:
 
 
 @router.get("/vocabulary", response_model=VocabularyRead)
-async def vocabulary(_: WebUser) -> VocabularyRead:
-    definition = VocabularyRead.model_validate(snapshot())
+async def vocabulary(_: WebUser, service: Library) -> VocabularyRead:
+    definition = VocabularyRead.model_validate(await _call(service.vocabulary))
     definition.research.update(
         applies_to=RESEARCH_CLASS, max_analysts=MAX_ANALYSTS, max_text=MAX_OPEN_TEXT
     )
@@ -188,7 +187,7 @@ async def recognize(
     """选文件后先识别描述：请求体是文件本身，只读不存（0044 第 2.3 节）。"""
     content = await _body(request)
     # 读 PDF 首页是算力活，放到线程里，不卡住别的请求
-    found = await _call(lambda: asyncio.to_thread(service.recognize, name, content))
+    found = await _call(lambda: service.recognize(name, content))
     return _recognition(found)
 
 
@@ -226,6 +225,9 @@ async def upload(
         edition=query.edition,
         topics=tuple(query.topics),
         industry=query.industry,
+        classification_revision=query.classification_revision,
+        service_industries=tuple(query.service_industries),
+        specialties=tuple(query.specialties),
         language=query.language,
         attributes=_attributes(query.attributes),
     )
