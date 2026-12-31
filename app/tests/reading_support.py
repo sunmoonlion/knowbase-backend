@@ -47,10 +47,13 @@ async def historical_revision(db, version, kind, value):
     from datetime import UTC, datetime
     from uuid import UUID
 
+    from sqlalchemy import update
+
     from app.domain.user_facts import batch_digest
     from app.domain.user_library import Rendition
     from app.domain.user_readings import Page, TextReading, pages_digest, text_digest
     from app.infrastructure.models.user_data import (
+        ApprovedReading,
         UserDataFactRaw,
         UserDataPage,
         UserDataRendition,
@@ -96,6 +99,34 @@ async def historical_revision(db, version, kind, value):
         )
         await session.flush()
         session.add(body)
+        await session.execute(
+            update(ApprovedReading)
+            .where(
+                ApprovedReading.version_id == UUID(version.id),
+                ApprovedReading.kind == kind,
+                ApprovedReading.current,
+            )
+            .values(current=False)
+        )
+        session.add(
+            ApprovedReading(
+                rendition_id=key,
+                version_id=UUID(version.id),
+                kind=kind,
+                operation=uuid4(),
+                current=True,
+                approved_at=at,
+            )
+        )
     return Rendition(
-        str(key), version.id, kind, 2, "knowfeed", "historical", "ready", at, digest
+        str(key),
+        version.id,
+        kind,
+        2,
+        "knowfeed",
+        "historical",
+        "ready",
+        at,
+        digest,
+        current=True,
     )

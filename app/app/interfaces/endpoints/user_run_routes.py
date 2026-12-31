@@ -69,6 +69,7 @@ from app.interfaces.schemas.user_runs import (
     PinRead,
     PlatformEndIn,
     PlatformProcessRead,
+    ReadingEdition,
     RenditionRead,
     RunGrantIn,
     RunGrantRead,
@@ -179,6 +180,10 @@ def _rendition(r: Rendition) -> RenditionRead:
     )
 
 
+def edition(r: Rendition) -> ReadingEdition:
+    return ReadingEdition(**_rendition(r).model_dump(), current=r.current)
+
+
 def _knowlab(caller: ServiceCaller) -> str:
     if caller.caller != "knowlab":
         raise AppException(
@@ -247,7 +252,7 @@ async def revoke_by_user(
 
 @router.get(
     "/materials/{material_id}/versions/{version_no}/renditions",
-    response_model=list[RenditionRead],
+    response_model=list[ReadingEdition],
 )
 async def renditions(
     material_id: str,
@@ -258,7 +263,7 @@ async def renditions(
     found = await _call(
         lambda: service.renditions(owner.subject, material_id, version_no)
     )
-    return [_rendition(r) for r in found]
+    return [edition(r) for r in found]
 
 
 # —— knowlab：测试、平台过程 ——

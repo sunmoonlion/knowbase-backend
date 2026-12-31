@@ -22,6 +22,7 @@ from app.domain.standard_trial import (
 from app.domain.statement_mapping import ACCOUNTS, NAMES, RULE
 from app.domain.user_data import conflict, refused
 from app.domain.user_facts import RawFact
+from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.repositories.standard_fields import (
     Account,
     Evidence,
@@ -128,6 +129,16 @@ async def revision(db: AsyncSession, actor: Principal, draft: UUID) -> Revision:
     return data
 
 
+async def selected_table(db: AsyncSession, source: Evidence) -> bool:
+    return bool(
+        await db.scalar(
+            select(ApprovedReading.current)
+            .where(ApprovedReading.rendition_id == source.table.id)
+            .with_for_update(read=True)
+        )
+    )
+
+
 async def choices(db: AsyncSession, actor: Principal, row: UUID) -> Choices:
     granted = await can_draft(db, actor)
     evidence = await source(db, actor, row)
@@ -141,6 +152,7 @@ async def choices(db: AsyncSession, actor: Principal, row: UUID) -> Choices:
             Account.from_code(code) for code in targets(selected.statement_label or "")
         ],
         can_draft=granted
+        and await selected_table(db, evidence)
         and selected.unit_source in ("row", "statement_page")
         and selected.currency == "CNY"
         and evidence.item.current_version == evidence.version.version_no
@@ -233,9 +245,10 @@ async def receipt(
     return READ_RECEIPT.validate_python(saved.receipt)
 
 
-def verify(evidence: Evidence, base: str, digest: str) -> None:
+async def verify(db: AsyncSession, evidence: Evidence, base: str, digest: str) -> None:
     if (
-        base != RULE
+        not await selected_table(db, evidence)
+        or base != RULE
         or evidence.table.sha256 != digest
         or evidence.item.current_version != evidence.version.version_no
         or evidence.item.description_status != "checked"
@@ -259,7 +272,7 @@ def draft_digest(change: Edit | Draft, evidence: Evidence) -> str:
 
 async def save(db: AsyncSession, actor: Principal, command: Edit) -> Draft:
     evidence = await source(db, actor, command.row)
-    verify(evidence, command.base, command.table_digest)
+    await verify(db, evidence, command.base, command.table_digest)
     current = await latest(db, field=command.row)
     if (current.current.draft if current else None) != command.draft or (
         current.current.version if current else 0
@@ -302,7 +315,7 @@ async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> R
         change = (await revision(db, actor, command.draft)).current
         row = change.row
         evidence = await source(db, actor, row)
-        verify(evidence, change.base, change.table_digest)
+        await verify(db, evidence, change.base, change.table_digest)
         if (
             command.version != change.version
             or command.digest != change.digest

@@ -18,6 +18,7 @@ from app.domain.security import Principal
 from app.domain.statement_mapping import proposed_code
 from app.domain.user_facts import Consolidation, RawFact
 from app.domain.user_library import PUBLIC_OWNER
+from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.models.user_data import UserDataFact as Standard
 from app.infrastructure.models.user_data import UserDataFactRaw as Raw
 from app.infrastructure.models.user_data import UserDataItem as Item
@@ -151,6 +152,7 @@ def readable(actor: Principal) -> Select[tuple[Raw, Table, Item, Version]]:
         select(Raw, Table, Item, Version)
         .select_from(Raw)
         .join(Table, Table.id == Raw.rendition_id)
+        .join(ApprovedReading, ApprovedReading.rendition_id == Table.id)
         .join(Version, Version.id == Table.version_id)
         .join(Item, Item.id == Version.item_id)
         .where(
@@ -235,6 +237,8 @@ async def fields(db: AsyncSession, actor: Principal, q: Filters) -> FieldPage:
         query = query.where(Version.version_no == Item.current_version)
     if q.edition:
         query = query.where(Table.rendition_no == q.edition)
+    else:
+        query = query.where(ApprovedReading.current)
     if q.name:
         query = query.where(Item.name.icontains(q.name, autoescape=True))
     if q.label:
@@ -282,7 +286,8 @@ async def compare(db: AsyncSession, actor: Principal, key: UUID) -> Comparison:
             readable(actor)
             .where(
                 Item.subject_code == match.item.subject_code,
-                Table.id != match.table.id,
+                Version.id != match.version.id,
+                ApprovedReading.current,
                 Raw.period_end == row.period_end,
                 Raw.duration == row.duration,
                 Raw.consolidation == row.consolidation,

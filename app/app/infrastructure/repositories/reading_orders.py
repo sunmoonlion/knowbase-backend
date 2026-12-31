@@ -87,24 +87,41 @@ async def preview(
 ) -> list[ProcessingItem]:
     rows = await db.execute(
         text("""
-       SELECT DISTINCT ON (r.kind) r.kind,r.id,r.detail,r.rendition_no,r.status,
-              r.created_at,r.processor_version
-         FROM user_data_rendition r WHERE r.version_id=:v AND r.processor='knowfeed'
-        ORDER BY r.kind,r.rendition_no DESC
+       SELECT r.kind,r.id,r.detail,r.rendition_no,r.status,r.created_at,
+              r.processor_version
+         FROM approved_reading p JOIN user_data_rendition r ON r.id=p.rendition_id
+        WHERE p.version_id=:v AND p.current AND r.status='ready'
     """),
         {"v": UUID(version.id)},
     )
     receipts = {r.kind: r for r in rows}
     rows = await db.execute(
         text("""
-       SELECT DISTINCT ON (a.kind) a.*,u.withdrawn_at AS revoked
+       SELECT DISTINCT ON (a.kind) a.*,u.withdrawn_at AS revoked,
+              r.id,r.detail,r.rendition_no,r.status,r.processor_version,
+              r.created_at AS recorded
          FROM reading_attempt a JOIN user_data_use u ON u.id=a.basis
+         LEFT JOIN user_data_rendition r ON r.id=a.rendition_id
+           AND r.version_id=a.version_id AND r.kind=a.kind
+           AND r.processor_version=a.rule
         WHERE a.version_id=:v
         ORDER BY a.kind, a.sequence DESC
     """),
         {"v": UUID(version.id)},
     )
     attempts = {r.kind: r for r in rows}
+    unresolved = set(
+        await db.scalars(
+            text("""
+        SELECT DISTINCT r.kind FROM user_data_rendition r
+        WHERE r.version_id=:v AND NOT EXISTS(
+            SELECT FROM reading_attempt a WHERE a.rendition_id=r.id
+            AND a.version_id=r.version_id AND a.kind=r.kind
+            AND a.rule=r.processor_version)
+    """),
+            {"v": UUID(version.id)},
+        )
+    )
     source = (
         await db.execute(
             text("""
@@ -135,21 +152,24 @@ async def preview(
             item.rendition_no = r.rendition_no
             item.updated_at = r.created_at
             item.rule = r.processor_version
-            if r.status == "ready":
-                item.status = "ready"
-            elif (
-                r.status == "failed"
-                and source
-                and a
-                and a.rendition_id == r.id
-                and a.basis == source.id
-                and a.rule == rule
-            ):
-                item.status = "failed"
-                item.reason = str(r.detail.get("reason", ""))[:500]
-            else:
-                item.status = "unconfirmed"
-        elif source and not (source.scope or {}).get("by_reading"):
+            item.status = "ready"
+        elif (
+            a
+            and a.status == "failed"
+            and a.kind not in unresolved
+            and source
+            and a.basis == source.id
+            and a.rule == rule
+        ):
+            item.rendition_no = a.rendition_no
+            item.updated_at = a.recorded
+            item.status = "failed"
+            item.reason = str(a.detail.get("reason", ""))[:500]
+        elif (
+            a
+            or kind in unresolved
+            or (source and not (source.scope or {}).get("by_reading"))
+        ):
             item.status = "unconfirmed"
         if not personal and item.status == "available":
             continue
@@ -158,7 +178,7 @@ async def preview(
             item.quote = sha256(
                 (
                     f"{owner}:{version.id}:{kind}:{rule}:0:"
-                    f"{source.id if source else '-'}:{r.id if r else '-'}"
+                    f"{source.id if source else '-'}:{a.rendition_id if a else '-'}"
                 ).encode()
             ).hexdigest()
         result.append(item)

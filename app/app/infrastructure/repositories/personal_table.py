@@ -11,6 +11,7 @@ from app.domain.personal_table import TablePage, TableRow, TableWindow
 from app.domain.statement_quality import recorded_checks
 from app.domain.user_data import conflict, not_found
 from app.domain.user_facts import UNIT_FACTORS
+from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.models.user_data import UserDataFact as Standard
 from app.infrastructure.models.user_data import UserDataFactRaw as Raw
 from app.infrastructure.models.user_data import UserDataRendition as Rendition
@@ -64,7 +65,9 @@ async def query(db: AsyncSession, entry: ListedEntry, q: TableWindow) -> TablePa
     item = UUID(entry.material.id)
     version = entry.version
     pin = await db.scalar(
-        select(Rendition).where(
+        select(Rendition)
+        .join(ApprovedReading)
+        .where(
             Rendition.version_id == UUID(version.id),
             Rendition.kind == "table",
             Rendition.status == "ready",

@@ -479,24 +479,19 @@ class UserResolutionService:
         return ResultItem(need.key, key, "to_confirm", reason="facts_missing")
 
     async def _with_reading(self, c: Candidate, reading: str) -> Candidate | None:
-        """要正文、按页文字、表格的：取那一版最新的就绪读法；没有就是 None。"""
+        """要正文、按页文字、表格的：取那一版当前获准的读法；没有就是 None。"""
         version = await self.library.version(c.material_id, c.version_no)
         if version is None:
             return None
-        ready = [
-            r
-            for r in await self.runs.renditions(version.id)
-            if r.kind == reading and r.status == "ready"
-        ]
-        if not ready:
+        selected = await self.runs.current_reading(version.id, reading)
+        if not selected:
             return None
-        latest = max(ready, key=lambda r: r.rendition_no)
         return Candidate(
             **{
                 **c.__dict__,
-                "rendition_kind": latest.kind,
-                "rendition_no": latest.rendition_no,
-                "rendition_sha256": latest.sha256,
+                "rendition_kind": selected.kind,
+                "rendition_no": selected.rendition_no,
+                "rendition_sha256": selected.sha256,
             }
         )
 

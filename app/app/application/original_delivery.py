@@ -179,13 +179,7 @@ class Delivered:
     readings: list[Rendition]
 
     def private_receipt(self, target: Recipient) -> dict[str, object]:
-        ready: dict[str, Rendition] = {}
-        for reading in self.readings:
-            if reading.status == "ready" and (
-                reading.kind not in ready
-                or reading.rendition_no > ready[reading.kind].rendition_no
-            ):
-                ready[reading.kind] = reading
+        ready = {r.kind: r for r in self.readings if r.current and r.status == "ready"}
         return {
             "subject": target.owner,
             "item_ref": target.entitlement["item_ref"],

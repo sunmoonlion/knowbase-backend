@@ -161,6 +161,12 @@ class RenditionRead(BaseModel):
     ready_at: datetime | None
 
 
+class ReadingEdition(RenditionRead):
+    """Selection is live metadata. It is separate from the write receipt."""
+
+    current: bool
+
+
 class GrantedFormatRead(BaseModel):
     material_id: str
     version_no: int

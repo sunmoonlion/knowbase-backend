@@ -223,6 +223,7 @@ class UserDataRendition(Base):
     ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
+        UniqueConstraint("id", "version_id", "kind", name="reading_identity"),
         UniqueConstraint(
             "version_id", "kind", "rendition_no", name="uq_user_data_rendition_no"
         ),
@@ -235,6 +236,36 @@ class UserDataRendition(Base):
             name="ck_user_data_rendition_status",
         ),
         CheckConstraint("rendition_no >= 1", name="ck_user_data_rendition_no"),
+    )
+
+
+class ApprovedReading(Base):
+    """Approvals survive selection of a different edition of this reading."""
+
+    __tablename__ = "approved_reading"
+    rendition_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    version_id: Mapped[uuid.UUID]
+    kind: Mapped[str] = mapped_column(String(16))
+    operation: Mapped[uuid.UUID] = mapped_column(unique=True)
+    current: Mapped[bool]
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["rendition_id", "version_id", "kind"],
+            [
+                "user_data_rendition.id",
+                "user_data_rendition.version_id",
+                "user_data_rendition.kind",
+            ],
+            ondelete="CASCADE",
+        ),
+        Index(
+            "current_reading",
+            "version_id",
+            "kind",
+            unique=True,
+            postgresql_where=text("current"),
+        ),
     )
 
 

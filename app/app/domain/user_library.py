@@ -439,6 +439,7 @@ class Rendition:
     sha256: str | None = None
     detail: dict[str, object] = field(default_factory=dict)
     ready_at: datetime | None = None
+    current: bool = False
 
 
 @dataclass(frozen=True)

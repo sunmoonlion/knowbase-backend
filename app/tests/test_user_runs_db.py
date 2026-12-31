@@ -816,7 +816,7 @@ async def test_text_and_pages_live_in_postgres(world):
     assert json.loads(raw.content or b"") == [
         {"page": p.number, "text": p.text} for p in expected
     ]
-    # 没钉正文的读最新就绪的那一版，标题、发布日期一起回
+    # 没钉正文的读当前获准的那一版，标题、发布日期一起回
     got = await world.runs.read_reading(
         "knowbench", "r", run.id, material.id, 1, "text"
     )

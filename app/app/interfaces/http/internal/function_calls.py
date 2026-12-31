@@ -45,7 +45,7 @@ def build_function_router(settings: Settings, functions: DataFunctions):
     for name in REGISTERED_QUERIES:
         revision = function_revision(name)
         contract = revision["contract"]
-        queries[name] = (
+        queries[name, str(revision["version"])] = (
             revision,
             Draft202012Validator(contract["input_schema"]),
             Draft202012Validator(contract["output_schema"]),
@@ -56,9 +56,10 @@ def build_function_router(settings: Settings, functions: DataFunctions):
         else None
     )
 
-    @router.post("/{name}/1")
+    @router.post("/{name}/{version}")
     async def invoke(
         name: str,
+        version: str,
         body: Invocation,
         response: Response,
         authorization: Annotated[str | None, Header()] = None,
@@ -84,9 +85,9 @@ def build_function_router(settings: Settings, functions: DataFunctions):
             or not claims["sandbox"]
         ):
             raise HTTPException(401, "Invalid function ticket")
-        if name not in queries:
+        if (name, version) not in queries:
             raise HTTPException(404, "Unknown function revision")
-        revision, input_check, output_check = queries[name]
+        revision, input_check, output_check = queries[name, version]
         args = body.arguments
         try:
             payload = json.dumps(

@@ -31,6 +31,7 @@ from app.domain.user_resolution import (
 )
 from app.domain.vocabulary import VOCAB_VERSION, format_of_media, is_periodic, types_of
 from app.infrastructure.models.user_data import (
+    ApprovedReading,
     UserDataConfirmation,
     UserDataFact,
     UserDataHolding,
@@ -257,7 +258,7 @@ class SqlUserResolutionRepository:
         （SDD 0051 第 2.2 节）。
 
         看得见哪些资料和 `candidates` 一样（他名下的、公开原件层）；每份取他能用的
-        那一版、那一版最新的就绪表格读法；只返回口径对得上的标准化层的行，带资料的
+        那一版、那一版当前获准的表格读法；只返回口径对得上的标准化层的行，带资料的
         披露日。
         """
         shown = exists().where(
@@ -369,24 +370,23 @@ class SqlUserResolutionRepository:
             if not seen:
                 return []
             versions = [v.id for _, _, v in seen.values()]
-            renditions = (
-                await session.execute(
-                    select(UserDataRendition)
-                    .where(
-                        UserDataRendition.version_id.in_(versions),
-                        UserDataRendition.kind == "table",
-                        UserDataRendition.status == "ready",
-                    )
-                    .order_by(UserDataRendition.rendition_no)
+            renditions = await session.scalars(
+                select(UserDataRendition)
+                .join(ApprovedReading)
+                .where(
+                    ApprovedReading.version_id.in_(versions),
+                    ApprovedReading.kind == "table",
+                    ApprovedReading.current,
+                    UserDataRendition.status == "ready",
                 )
-            ).scalars()
-            latest = {r.version_id: r for r in renditions}  # 编号大的在后，覆盖前面的
-            if not latest:
+            )
+            chosen = {r.version_id: r for r in renditions}
+            if not chosen:
                 return []
             facts = (
                 await session.execute(
                     select(UserDataFact).where(
-                        UserDataFact.rendition_id.in_([r.id for r in latest.values()]),
+                        UserDataFact.rendition_id.in_([r.id for r in chosen.values()]),
                         UserDataFact.code.in_(key.codes),
                         UserDataFact.period_end == key.period_end,
                         UserDataFact.duration == key.duration,
@@ -399,7 +399,7 @@ class SqlUserResolutionRepository:
                 by_rendition.setdefault(fact.rendition_id, []).append(fact)
             out: list[tuple[Candidate, list[DatedFact]]] = []
             for candidate, item, version in seen.values():
-                rendition = latest.get(version.id)
+                rendition = chosen.get(version.id)
                 rows = by_rendition.get(rendition.id, []) if rendition else []
                 if rendition is None or not rows:
                     continue
@@ -421,6 +421,7 @@ class SqlUserResolutionRepository:
                             rendition_no=rendition.rendition_no,
                             page=fact.page,
                             layer="standard",
+                            reading_status="current",
                             ref=f"fact:{fact.id}",
                         ),
                         version.disclosed_on

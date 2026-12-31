@@ -97,7 +97,8 @@ class World:
         if "scope" in TOOLS[name]["inputSchema"]["properties"]:
             arguments.setdefault("scope", "run")
         call_id = str(uuid4())
-        digest = function_revision(name)["digest"]
+        revision = function_revision(name)
+        digest = revision["digest"]
         claims = dict(jwt.decode(token(sub=sub, aud="knowbase-function"), KEY).claims)
         if method_read is not None:
             claims["method_read"] = method_read
@@ -111,7 +112,7 @@ class World:
             ).hexdigest(),
         )
         response = await self.client.post(
-            f"/internal/v1/functions/{name}/1",
+            f"/internal/v1/functions/{name}/{revision['version']}",
             json={"call_id": call_id, "digest": digest, "arguments": arguments},
             headers={
                 "Authorization": "Bearer " + jwt.encode({"alg": "ES256"}, claims, KEY)
@@ -335,6 +336,7 @@ async def test_facts_carry_refs_that_read_back_within_the_same_scope(world):
     back = await world.facts(name="read_facts", run="task-2", refs=[ref, raw[0]["ref"]])
     assert [f["ref"] for f in back["facts"]] == [ref, raw[0]["ref"]]
     assert back["facts"][0]["value"] == "15000000.000000"
+    assert {r["source"]["reading_status"] for r in back["facts"]} == {"current"}
     assert back["not_found"] == []
     # 别人的同名 run、乱写的编号：读不到，照实回 not_found 或报错
     other = await world.facts(name="read_facts", sub="bob", run="task-2", refs=[ref])

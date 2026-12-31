@@ -72,8 +72,10 @@ async def reading_review(
                   AND newer.kind=r.kind AND newer.sequence>a.sequence)
                 AND NOT EXISTS (SELECT FROM user_data_rendition newer
                   WHERE newer.version_id=v.id
-                  AND newer.kind=r.kind AND (newer.rendition_no>r.rendition_no
-                    OR newer.status IN ('ready','pending')))
+                  AND newer.kind=r.kind AND (newer.status IN ('ready','pending')
+                    OR NOT EXISTS (SELECT FROM reading_attempt proof
+                      WHERE proof.rendition_id=newer.id AND proof.version_id=v.id
+                        AND proof.kind=r.kind AND proof.rule=newer.processor_version)))
                ) AS retryable
           FROM user_data_rendition r
           JOIN user_data_version v ON v.id=r.version_id

@@ -17,7 +17,7 @@ from test_user_library_db import library
 
 from app.domain.user_data import UserDataError
 from app.domain.user_library import SubscriptionScope
-from app.infrastructure.models.user_data import UserDataRendition
+from app.infrastructure.models.user_data import ApprovedReading, UserDataRendition
 
 
 async def test_expired_subscription_returns_domain_rejection(db):
@@ -140,7 +140,9 @@ async def test_collected_file_required(api):
     assert response.json()["code"] == "file_missing"
 
 
-async def test_collected_receipt_lists_only_latest_ready_readings_of_each_copy(api, db):
+async def test_collected_receipt_lists_only_current_approved_readings_of_each_copy(
+    api, db
+):
     client, state, services = api
     state["service"] = "knowfeed"
     bens = beneficiaries()
@@ -165,12 +167,14 @@ async def test_collected_receipt_lists_only_latest_ready_readings_of_each_copy(a
             ("text", 1, "ready"),
             ("text", 2, "ready"),
             ("text", 3, "failed"),
+            ("text", 4, "ready"),
             ("pages", 1, "pending"),
             ("table", 1, "failed"),
         ]:
+            key = uuid.uuid4()
             session.add(
                 UserDataRendition(
-                    id=uuid.uuid4(),
+                    id=key,
                     version_id=uuid.UUID(version.id),
                     kind=kind,
                     rendition_no=number,
@@ -181,6 +185,18 @@ async def test_collected_receipt_lists_only_latest_ready_readings_of_each_copy(a
                     created_at=services.library.now(),
                 )
             )
+            if kind == "text" and number in (1, 2):
+                await session.flush()
+                session.add(
+                    ApprovedReading(
+                        rendition_id=key,
+                        version_id=uuid.UUID(version.id),
+                        kind=kind,
+                        operation=uuid.uuid4(),
+                        current=number == 2,
+                        approved_at=services.library.now(),
+                    )
+                )
         await session.commit()
     retry = await send()
     assert retry.status_code == 201, retry.text

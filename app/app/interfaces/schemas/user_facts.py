@@ -112,6 +112,7 @@ class FactRowRead(BaseModel):
     rendition_no: int
     page: int | None
     layer: Literal["standard", "raw"]
+    reading_status: Literal["current", "corrected", "unconfirmed"]
     ref: str = ""
 
 

@@ -15,27 +15,28 @@ from app.bootstrap.publish_functions import publish_query
 PARENT = Path(__file__).resolve().parents[3]
 
 
-async def test_lost_response_retries_exact_request_and_checks_revision():
+async def test_lost_response_only_looks_up_original_function_revision():
     requests = []
 
     class Center:
-        async def request_json(self, method, path, *, operation_id, json_body):
+        async def request_json(self, method, path, *, operation_id, json_body=None):
             requests.append((method, path, operation_id, json_body))
             if len(requests) == 1:
                 raise ServiceUnavailableError()
             return {
                 "provider": "knowbase",
                 "name": "query_facts",
-                "version": 1,
+                "version": 2,
                 "digest": operation_id,
-                "contract": json_body,
+                "contract": requests[0][3],
             }
 
     fingerprint = await publish_query(Center(), "query_facts")
-    assert requests[0] == requests[1]
+    assert len(requests) == 2
+    assert requests[1] == ("GET", requests[0][1], fingerprint, None)
     assert requests[0][:3] == (
         "PUT",
-        "/api/internal/v1/method-skill-center/functions/query_facts/1",
+        "/api/internal/v1/method-skill-center/functions/query_facts/2",
         fingerprint,
     )
     # Publisher's request/response must conform to the schema locked from KnowBench.
@@ -59,7 +60,7 @@ async def test_lost_response_retries_exact_request_and_checks_revision():
             value = {
                 "provider": "knowbase",
                 "name": "query_facts",
-                "version": 1,
+                "version": 2,
                 "digest": fingerprint,
                 "contract": value,
             }

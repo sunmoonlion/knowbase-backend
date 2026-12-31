@@ -40,6 +40,7 @@ def row(code, end, value, material, **kw):
         rendition_no=1,
         page=kw.get("page"),
         layer="standard",
+        reading_status="current",
         ref=f"fact:{material}-{code}-{end}",
     )
 

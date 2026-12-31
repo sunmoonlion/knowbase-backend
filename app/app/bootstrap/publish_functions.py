@@ -14,21 +14,20 @@ from core.config import get_settings
 async def publish_query(client, name):
     expected = function_revision(name)
     contract = expected["contract"]
-    path = f"/api/internal/v1/method-skill-center/functions/{name}/1"
-    # The immutable PUT can be repeated when a response is lost.
-    for delay in (0.25, 0.5, None):
-        try:
-            actual = await client.request_json(
-                "PUT", path, operation_id=expected["digest"], json_body=contract
-            )
-        except ServiceUnavailableError:
-            if delay is None:
-                raise
-            await asyncio.sleep(delay)
-            continue
-        if actual != expected:
-            raise ValueError("KnowBench returned a different function revision")
-        return expected["digest"]
+    path = (
+        f"/api/internal/v1/method-skill-center/functions/{name}/{expected['version']}"
+    )
+    operation = expected["digest"]
+    try:
+        actual = await client.request_json(
+            "PUT", path, operation_id=operation, json_body=contract
+        )
+    except ServiceUnavailableError:
+        # The original may already be committed. Only reconcile its exact key.
+        actual = await client.request_json("GET", path, operation_id=operation)
+    if actual != expected:
+        raise ValueError("KnowBench returned a different function revision")
+    return operation
 
 
 async def main():

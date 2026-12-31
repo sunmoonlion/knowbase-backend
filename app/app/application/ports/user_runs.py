@@ -25,7 +25,7 @@ from app.domain.user_library import (
     Rendition,
 )
 from app.domain.user_readings import Page, TextReading
-from app.domain.user_runs import InputSet, Output, RunGrant, Session
+from app.domain.user_runs import InputPin, InputSet, Output, RunGrant, Session
 
 
 class UserRunRepository(Protocol):
@@ -92,13 +92,13 @@ class UserRunRepository(Protocol):
         grant_id: str,
     ) -> Rendition: ...
 
-    async def latest_table(self, version_id: str) -> Rendition | None: ...
+    async def current_reading(self, version_id: str, kind: str) -> Rendition | None: ...
 
     async def facts(
         self,
         query: FactQuery,
         *,
-        rendition_ids: list[str] | None = None,
+        pins: list[InputPin] | None = None,
         first_release: bool = False,
     ) -> list[FactRow]: ...
 

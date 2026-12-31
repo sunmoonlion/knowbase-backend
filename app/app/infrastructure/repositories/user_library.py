@@ -56,6 +56,7 @@ from app.domain.user_library import (
 )
 from app.domain.vocabulary import class_of
 from app.infrastructure.models.user_data import (
+    ApprovedReading,
     UserDataBindingFreeze,
     UserDataDeletion,
     UserDataDisplayDecision,
@@ -86,7 +87,7 @@ from app.infrastructure.repositories.knowledge_arrivals import (
 )
 
 
-def _rendition(row: UserDataRendition) -> Rendition:
+def _rendition(row: UserDataRendition, current: bool) -> Rendition:
     return Rendition(
         id=str(row.id),
         version_id=str(row.version_id),
@@ -99,16 +100,22 @@ def _rendition(row: UserDataRendition) -> Rendition:
         sha256=row.sha256,
         detail=dict(row.detail or {}),
         ready_at=row.ready_at,
+        current=current,
     )
 
 
 async def _renditions(session: AsyncSession, version_id: str) -> list[Rendition]:
     rows = await session.execute(
-        select(UserDataRendition)
-        .where(UserDataRendition.version_id == uuid.UUID(version_id))
+        select(UserDataRendition, ApprovedReading.current)
+        .outerjoin(ApprovedReading)
+        .where(
+            UserDataRendition.version_id == uuid.UUID(version_id),
+            (UserDataRendition.status != "ready")
+            | ApprovedReading.rendition_id.is_not(None),
+        )
         .order_by(UserDataRendition.kind, UserDataRendition.rendition_no)
     )
-    return [_rendition(row) for row in rows.scalars()]
+    return [_rendition(row, bool(selected)) for row, selected in rows]
 
 
 def _uuid(value: str) -> uuid.UUID | None:
@@ -890,6 +897,7 @@ class SqlUserLibraryRepository:
             if reading and (pin := reading.get("rendition")):
                 if not isinstance(pin, dict) or not await session.scalar(
                     select(UserDataRendition.id)
+                    .join(ApprovedReading)
                     .join(
                         UserDataVersion,
                         UserDataVersion.id == UserDataRendition.version_id,

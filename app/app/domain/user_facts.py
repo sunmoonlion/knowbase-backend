@@ -199,6 +199,7 @@ class FactRow:
     rendition_no: int
     page: int | None
     layer: Literal["standard", "raw"]
+    reading_status: Literal["current", "corrected", "unconfirmed"]
     # 这个数的编号：标准化层 `fact:<行>`、原样层 `raw:<行>`；
     # compute 与数值验收按它回查
     ref: str = ""

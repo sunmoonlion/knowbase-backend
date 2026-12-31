@@ -175,7 +175,8 @@ TOOLS: dict[str, dict[str, Any]] = {
             "Read facts by their refs (fact:<id> or raw:<id>, as returned by "
             "query_facts). scope=run: only the run's pinned materials (in a session: "
             "the ones already read); scope=market: public originals. Refs that are "
-            "not readable here come back in not_found."
+            "not readable here come back in not_found. Check source.reading_status. "
+            "A corrected or unconfirmed reading keeps its original value and citation."
         ),
         "inputSchema": {
             "type": "object",
@@ -667,7 +668,9 @@ class DataFunctions:
             "doc_type": d.doc_type if d else None,
             "period_start": d.period_start if d else None,
             "period_end": d.period_end if d else None,
-            "readings": sorted({r.kind for r in renditions if r.status == "ready"}),
+            "readings": sorted(
+                {r.kind for r in renditions if r.current and r.status == "ready"}
+            ),
             "owner": owner,
             "basis": item.basis,
             "grant_revision": grant.revision,
@@ -712,6 +715,7 @@ def _fact(r: FactRow) -> dict[str, Any]:
             "name": r.material_name,
             "version_no": r.version_no,
             "reading": f"table/{r.rendition_no}",
+            "reading_status": r.reading_status,
             "page": r.page,
         },
     }

@@ -40,6 +40,7 @@ from app.domain.vocabulary import (
 )
 from app.infrastructure.models.classification import IndustryImport
 from app.infrastructure.models.library_folders import FolderMember, LibraryFolder
+from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataMaterialLog as Review
@@ -172,7 +173,10 @@ def listed_versions(owner: str, version_no: int | None = None):
     # 与选中的内容版同一次查询。卡片只列可打开的种类，具体修订到详情再取。
     readings = (
         select(func.array_agg(distinct(Rendition.kind)))
+        .select_from(Rendition)
+        .join(ApprovedReading)
         .where(
+            ApprovedReading.current,
             Rendition.version_id == Version.id,
             Rendition.kind.in_(READING_KINDS),
             Rendition.status == "ready",

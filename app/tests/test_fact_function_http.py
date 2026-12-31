@@ -53,6 +53,7 @@ async def test_query_facts_ticket_and_live_grant(db):
             body,
             *,
             name="query_facts",
+            version=2,
             signed=None,
             sub="alice",
             audience="knowbase-function",
@@ -71,7 +72,7 @@ async def test_query_facts_ticket_and_live_grant(db):
                 arguments_digest=hashlib.sha256(args).hexdigest(),
             )
             return await http.post(
-                f"/api/internal/v1/functions/{name}/1",
+                f"/api/internal/v1/functions/{name}/{version}",
                 json=body,
                 headers={
                     "Authorization": "Bearer "
@@ -79,10 +80,17 @@ async def test_query_facts_ticket_and_live_grant(db):
                 },
             )
 
+        original = await world.runs.reads("alice", material.id, as_owner=False)
+        for name in ("query_facts", "read_facts", "query_metric"):
+            assert (await send(request, name=name, version=1)).status_code == 404
+        assert await world.runs.reads("alice", material.id, as_owner=False) == original
         assert (await send(request, name="query_metric")).status_code == 409
         assert (await send(request, name="other")).status_code == 404
         reply = await send(request)
         assert reply.status_code == 200, reply.text
+        assert (
+            reply.json()["output"]["facts"][0]["source"]["reading_status"] == "current"
+        )
         assert (
             reply.json()["output"]["facts"][0]["source"]["material_id"] == material.id
         )

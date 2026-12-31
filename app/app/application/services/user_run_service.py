@@ -840,7 +840,7 @@ class UserRunService:
     ) -> Reading:
         """读钉住那一版的某种读法（正文 `text`、按页文字 `pages`，可只取几页）。
 
-        钉了这种读法的读那一版，没钉的读最新就绪的一版（出处里写明读法版本）；
+        钉了这种读法的读那一版，没钉的读当前获准的一版（出处里写明读法版本）；
         授权、留痕同 `read`。
         """
         if kind not in ("text", "pages"):
@@ -1218,9 +1218,9 @@ class UserRunService:
         query: FactQuery,
     ) -> list[FactRow]:
         """查这次运行钉住的那几份的事实：钉了表格读法的查那一版，没钉的查那个内容版本
-        最新就绪的表格读法（出处里写明用的哪一版读法）；每份留一条读数。"""
+        当前获准的表格读法（出处里写明用的哪一版读法）；每份留一条读数。"""
         query = query.checked()
-        renditions: dict[str, tuple[RunGrant, GrantItem, ContentVersion]] = {}
+        covered: dict[InputPin, tuple[RunGrant, GrantItem, ContentVersion]] = {}
         for grant in await self._run_grants(executor_app, beneficiary, run_ref):
             if grant.scope != "content":
                 continue
@@ -1230,32 +1230,32 @@ class UserRunService:
                 version = await self.library.version(item.material_id, item.version_no)
                 if material is None or not material.readable or version is None:
                     continue
-                pinned = next(
-                    (
+                pins = (
+                    [
                         p
-                        for p in (input_set.pins if input_set else ())
+                        for p in input_set.pins
                         if p.material_id == item.material_id
                         and p.version_no == item.version_no
-                        and p.rendition_kind == "table"
-                    ),
-                    None,
+                    ]
+                    if input_set
+                    else []
                 )
-                table = (
-                    await self.runs.rendition(
-                        version.id, "table", pinned.rendition_no or 0
-                    )
-                    if pinned
-                    else await self.runs.latest_table(version.id)
-                )
-                if table is not None and table.status == "ready":
-                    renditions[table.id] = (grant, item, version)
-        if not renditions:
+                if not pins or any(p.sha256 != version.sha256 for p in pins):
+                    continue
+                pin = next((p for p in pins if p.rendition_kind == "table"), pins[0])
+                covered[pin] = (grant, item, version)
+        if not covered:
             return []
-        rows = await self.runs.facts(query, rendition_ids=list(renditions))
-        for grant, item, version in {
-            (g.id, i.material_id): (g, i, v) for g, i, v in renditions.values()
-        }.values():
-            if any(r.material_id == item.material_id for r in rows):
+        rows = await self.runs.facts(query, pins=list(covered))
+        for pin, (grant, item, version) in covered.items():
+            if any(
+                r.material_id == pin.material_id
+                and r.version_no == pin.version_no
+                and (
+                    pin.rendition_kind != "table" or r.rendition_no == pin.rendition_no
+                )
+                for r in rows
+            ):
                 await self._log(grant, item, version, reader, "rendition")
         return rows
 
@@ -1804,7 +1804,7 @@ class UserRunService:
     async def _reading_of(
         self, grant: RunGrant, item: GrantItem, kind: str
     ) -> tuple[ContentVersion, Rendition]:
-        """授权里这一项要读的那个读法版本：钉了这种读法的就是那一版，没钉的取最新就绪的。"""
+        """授权里这一项要读的那个读法版本：钉了这种读法的就是那一版，没钉的取当前获准的。"""
         if grant.process == "processing":
             raise denied("outside_consent", "processing reads only the original")
         if grant.scope != "content":
@@ -1824,14 +1824,10 @@ class UserRunService:
             if rendition is None or rendition.sha256 != pinned.rendition_sha256:
                 raise conflict("sha256_mismatch", "the pinned rendition does not match")
             return version, rendition
-        ready = [
-            r
-            for r in await self.runs.renditions(version.id)
-            if r.kind == kind and r.status == "ready"
-        ]
-        if not ready:
+        selected = await self.runs.current_reading(version.id, kind)
+        if not selected:
             raise not_found("rendition")
-        return version, max(ready, key=lambda r: r.rendition_no)
+        return version, selected
 
     async def _run_grants(
         self,

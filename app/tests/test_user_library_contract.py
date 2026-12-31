@@ -107,6 +107,7 @@ MODELS: tuple[type[BaseModel], ...] = (
     Delivery,
     Filing,
     runs.RenditionRead,
+    runs.ReadingEdition,
     runs.GrantedFormatRead,
     runs.OutputWritten,
     ProcessingOrder,

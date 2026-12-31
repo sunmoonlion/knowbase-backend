@@ -11,11 +11,24 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import cast
 
-from sqlalchemy import and_, delete, exists, func, or_, select, text, tuple_, update
+from sqlalchemy import (
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    or_,
+    select,
+    text,
+    true,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
@@ -54,6 +67,7 @@ from app.domain.user_runs import (
 )
 from app.infrastructure.models.classification import IndustryImport
 from app.infrastructure.models.user_data import (
+    ApprovedReading,
     UserDataDeletion,
     UserDataFact,
     UserDataFactRaw,
@@ -261,26 +275,36 @@ class SqlUserRunRepository:
         self, version_id: str, kind: str, rendition_no: int
     ) -> Rendition | None:
         async with self._sessions()() as session:
-            row = await session.scalar(
-                select(UserDataRendition).where(
-                    UserDataRendition.version_id == uuid.UUID(version_id),
-                    UserDataRendition.kind == kind,
-                    UserDataRendition.rendition_no == rendition_no,
+            match = (
+                await session.execute(
+                    select(UserDataRendition, ApprovedReading.current)
+                    .join(ApprovedReading)
+                    .where(
+                        UserDataRendition.version_id == uuid.UUID(version_id),
+                        UserDataRendition.kind == kind,
+                        UserDataRendition.rendition_no == rendition_no,
+                        UserDataRendition.status == "ready",
+                    )
                 )
-            )
-            return _rendition(row) if row is not None else None
+            ).one_or_none()
+            return _rendition(*match._tuple()) if match else None
 
     @staticmethod
     async def _record_result(
         session: AsyncSession, grant_id: str, rendition: Rendition
-    ) -> tuple[UserDataRendition, bool]:
+    ) -> tuple[UserDataRendition, bool, bool]:
         key = uuid.UUID(grant_id)
         vid = uuid.UUID(rendition.version_id)
         saved = await reading_orders.require_live(
             session, key, vid, rendition.created_at, rendition
         )
         if saved is not None:
-            return saved, False
+            selected = await session.scalar(
+                select(ApprovedReading.current).where(
+                    ApprovedReading.rendition_id == saved.id
+                )
+            )
+            return saved, False, bool(selected)
         version = await session.get(UserDataVersion, vid, with_for_update=True)
         if version is None:
             raise not_found("version")
@@ -305,11 +329,27 @@ class SqlUserRunRepository:
         )
         session.add(row)
         await session.flush()
-        await session.execute(
-            text("UPDATE reading_attempt SET rendition_id=:r WHERE grant_id=:g"),
-            dict(g=key, r=row.id),
-        )
-        return row, True
+        operation = (
+            await session.execute(
+                text(
+                    "UPDATE reading_attempt SET rendition_id=:r "
+                    "WHERE grant_id=:g RETURNING operation"
+                ),
+                dict(g=key, r=row.id),
+            )
+        ).scalar_one()
+        if row.status == "ready":
+            session.add(
+                ApprovedReading(
+                    rendition_id=row.id,
+                    version_id=vid,
+                    kind=row.kind,
+                    operation=operation,
+                    current=True,
+                    approved_at=row.ready_at,
+                )
+            )
+        return row, True, row.status == "ready"
 
     async def add_rendition(
         self,
@@ -322,9 +362,11 @@ class SqlUserRunRepository:
         """一个事务里记读法版本与它的内容（正文一行、按页文字每页一行）；读法号取这一版
         这一种的下一个（锁住内容版本那一行排队）。"""
         async with self._sessions()() as session:
-            row, created = await self._record_result(session, grant_id, rendition)
+            row, created, selected = await self._record_result(
+                session, grant_id, rendition
+            )
             if not created:
-                return _rendition(row)
+                return _rendition(row, selected)
             if text is not None:
                 session.add(
                     UserDataText(
@@ -339,7 +381,7 @@ class SqlUserRunRepository:
                 for p in pages
             )
             await session.flush()
-            entity = _rendition(row)
+            entity = _rendition(row, selected)
             await session.commit()
             return entity
 
@@ -423,9 +465,11 @@ class SqlUserRunRepository:
     ) -> Rendition:
         """一个事务里记表格读法版本与它的这批事实行（读法号取下一个）。"""
         async with self._sessions()() as session:
-            row, created = await self._record_result(session, grant_id, rendition)
+            row, created, selected = await self._record_result(
+                session, grant_id, rendition
+            )
             if not created:
-                return _rendition(row)
+                return _rendition(row, selected)
             item = uuid.UUID(material_id)
             session.add_all(
                 UserDataFactRaw(
@@ -473,64 +517,111 @@ class SqlUserRunRepository:
                 for f in mapped.facts
             )
             await session.flush()
-            entity = _rendition(row)
+            entity = _rendition(row, selected)
             await session.commit()
             return entity
 
-    async def latest_table(self, version_id: str) -> Rendition | None:
+    async def current_reading(self, version_id: str, kind: str) -> Rendition | None:
         async with self._sessions()() as session:
             row = await session.scalar(
                 select(UserDataRendition)
+                .join(ApprovedReading)
                 .where(
-                    UserDataRendition.version_id == uuid.UUID(version_id),
-                    UserDataRendition.kind == "table",
+                    ApprovedReading.version_id == uuid.UUID(version_id),
+                    ApprovedReading.kind == kind,
+                    ApprovedReading.current,
                     UserDataRendition.status == "ready",
                 )
-                .order_by(UserDataRendition.rendition_no.desc())
-                .limit(1)
             )
-            return _rendition(row) if row is not None else None
+            return _rendition(row, True) if row else None
 
     async def facts(
         self,
         query: FactQuery,
         *,
-        rendition_ids: list[str] | None = None,
+        pins: list[InputPin] | None = None,
         first_release: bool = False,
     ) -> list[FactRow]:
-        """按读法版本查（钉住的那几份）；`rendition_ids` 为空时查公开原件层全市场：
-        公开原件按要求取首版或当前版，再选该版最新就绪的表格读法。"""
+        """在同一快照核对表格、版本与更正。精确引用不改变授权限定的范围。"""
         table = UserDataFact if query.layer == "standard" else UserDataFactRaw
-        latest = (
-            select(func.max(UserDataRendition.rendition_no))
-            .where(
-                UserDataRendition.version_id == UserDataVersion.id,
-                UserDataRendition.kind == "table",
-                UserDataRendition.status == "ready",
+        other = aliased(ApprovedReading)
+        selected = exists(
+            select(other.rendition_id).where(
+                other.version_id == ApprovedReading.version_id,
+                other.kind == ApprovedReading.kind,
+                other.current,
             )
-            .correlate(UserDataVersion)
-            .scalar_subquery()
+        )
+        state = case(
+            (ApprovedReading.current, "current"),
+            (selected, "corrected"),
+            else_="unconfirmed",
         )
         stmt = (
-            select(table, UserDataItem, UserDataRendition, UserDataVersion.disclosed_on)
+            select(
+                table,
+                UserDataItem,
+                UserDataRendition,
+                UserDataVersion.disclosed_on,
+                state,
+            )
             .join(UserDataRendition, UserDataRendition.id == table.rendition_id)
+            .join(ApprovedReading, ApprovedReading.rendition_id == UserDataRendition.id)
             .join(UserDataVersion, UserDataVersion.id == UserDataRendition.version_id)
             .join(UserDataItem, UserDataItem.id == table.item_id)
+            .where(
+                UserDataRendition.status == "ready",
+                UserDataRendition.kind == "table",
+                UserDataVersion.item_id == table.item_id,
+                UserDataVersion.version_no == table.version_no,
+            )
         )
-        if rendition_ids is not None:
+        stmt = stmt.where(
+            UserDataItem.disabled_at.is_(None),
+            UserDataItem.purged_at.is_(None),
+            UserDataItem.deleted_at.is_(None),
+        )
+        if pins is not None:
+            # Check the original digest as well as the table number and digest.
+            # Even with no defaults, historical references still resolve by id.
+            exact = []
+            versions = []
+            for pin in pins:
+                key = uuid.UUID(pin.material_id), pin.version_no, pin.sha256
+                if pin.rendition_kind == "table":
+                    exact.append((*key, pin.rendition_no, pin.rendition_sha256))
+                else:
+                    versions.append(key)
+            identity = (
+                UserDataVersion.item_id,
+                UserDataVersion.version_no,
+                UserDataVersion.sha256,
+            )
             stmt = stmt.where(
-                table.rendition_id.in_([uuid.UUID(r) for r in rendition_ids])
+                or_(
+                    tuple_(
+                        *identity,
+                        UserDataRendition.rendition_no,
+                        UserDataRendition.sha256,
+                    ).in_(exact),
+                    and_(
+                        tuple_(*identity).in_(versions),
+                        true() if query.ids else ApprovedReading.current,
+                    ),
+                )
             )
         else:
             stmt = stmt.where(
                 UserDataItem.owner_subject == PUBLIC_OWNER,
-                UserDataItem.disabled_at.is_(None),
-                UserDataItem.purged_at.is_(None),
-                UserDataItem.deleted_at.is_(None),
-                UserDataVersion.version_no
-                == (1 if first_release else UserDataItem.current_version),
-                UserDataRendition.rendition_no == latest,
+                UserDataItem.content_origin == "disclosure",
             )
+            if not query.ids:
+                stmt = stmt.where(
+                    UserDataVersion.version_no
+                    == (1 if first_release else UserDataItem.current_version),
+                    ApprovedReading.current,
+                )
+
         if query.subjects:
             stmt = stmt.where(UserDataItem.subject_code.in_(query.subjects))
         if query.ids:
@@ -568,7 +659,7 @@ class SqlUserRunRepository:
         async with self._sessions()() as session:
             rows = await session.execute(stmt.limit(query.limit))
             out: list[FactRow] = []
-            for fact, item, rendition, disclosed in rows.all():
+            for fact, item, rendition, disclosed, status in rows.all():
                 standard = query.layer == "standard"
                 out.append(
                     FactRow(
@@ -588,6 +679,7 @@ class SqlUserRunRepository:
                         rendition_no=rendition.rendition_no,
                         page=fact.page,
                         layer=query.layer,
+                        reading_status=status,
                         ref=f"{'fact' if standard else 'raw'}:{fact.id}",
                     )
                 )

@@ -45,7 +45,7 @@ from app.interfaces.endpoints.user_library_routes import (
     _use,
     get_user_library_service,
 )
-from app.interfaces.endpoints.user_run_routes import _rendition, get_user_run_service
+from app.interfaces.endpoints.user_run_routes import edition, get_user_run_service
 from app.interfaces.http.middleware.auth import get_web_current_user
 from app.interfaces.schemas.user_library import (
     DescriptionIn,
@@ -58,7 +58,7 @@ from app.interfaces.schemas.user_library import (
     VersionRead,
     VocabularyRead,
 )
-from app.interfaces.schemas.user_runs import RenditionRead
+from app.interfaces.schemas.user_runs import ReadingEdition
 from app.interfaces.schemas.web_library import (
     AddVersionQuery,
     ConfirmedConversion,
@@ -393,7 +393,7 @@ async def download(
 
 @router.get(
     "/materials/{material_id}/versions/{version_no}/renditions",
-    response_model=list[RenditionRead],
+    response_model=list[ReadingEdition],
 )
 async def renditions(
     material_id: str,
@@ -405,7 +405,7 @@ async def renditions(
     found = await _call(
         lambda: runs.renditions(user.subject, material_id, version_no, holding_id)
     )
-    return [_rendition(r) for r in found]
+    return [edition(r) for r in found]
 
 
 _PROCESSING = "/materials/{material_id}/versions/{version_no}/processing"

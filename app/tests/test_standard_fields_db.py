@@ -137,7 +137,9 @@ async def correct(world, subject="600519.SH"):
     )
 
 
-async def test_two_disclosures_compare_matching_period_not_prior_year(editor, world):
+async def test_two_disclosures_compare_matching_period_not_prior_year(
+    editor, world, db
+):
     client, actor = editor
     actor.roles = ("knowbase.intake",)
     item, _, _ = await world.publish("600519.SH", 1500, 300, 1300)
@@ -155,3 +157,15 @@ async def test_two_disclosures_compare_matching_period_not_prior_year(editor, wo
     ).json()["rows"]
     assert old == first
     assert detail["operands"] == [latest["raw"]]
+    await sql(
+        db,
+        """UPDATE approved_reading SET current=false
+        WHERE version_id IN (SELECT id FROM user_data_version WHERE version_no=1)""",
+    )
+    # The original stays traceable. A default comparison cannot silently
+    # present an unresolved reading as an independently confirmed disclosure.
+    assert (await client.get(FIELDS + "/" + first["raw"]["id"])).json()[
+        "field"
+    ] == first
+    detail = (await client.get(FIELDS + "/" + latest["raw"]["id"])).json()
+    assert detail["other_sources"] == []

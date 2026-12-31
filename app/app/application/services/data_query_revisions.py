@@ -16,6 +16,7 @@ def object_schema(properties):
 
 
 REGISTERED_QUERIES = tuple(TOOLS)
+FACT_QUERIES = ("query_facts", "read_facts", "query_metric")
 
 
 def auxiliary_output_schema(name):
@@ -123,6 +124,7 @@ def fact_row_schema():
             "name": {"type": "string"},
             "version_no": {"type": "integer"},
             "reading": {"type": "string"},
+            "reading_status": {"enum": ["current", "corrected", "unconfirmed"]},
             "page": {"type": ["integer", "null"]},
         }
     )
@@ -237,7 +239,7 @@ def function_revision(name):
         output_schema = material_read_schema()
     elif name == "list_inputs":
         output_schema = input_list_schema()
-    elif name in ("query_facts", "query_metric", "read_facts"):
+    elif name in FACT_QUERIES:
         output_schema = fact_output_schema(name)
     else:
         output_schema = auxiliary_output_schema(name)
@@ -269,7 +271,7 @@ def function_revision(name):
     expected = {
         "provider": "knowbase",
         "name": name,
-        "version": 1,
+        "version": 2 if name in FACT_QUERIES else 1,
         "contract": contract,
     }
     encoded = json.dumps(

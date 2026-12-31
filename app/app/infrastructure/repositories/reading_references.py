@@ -20,6 +20,7 @@ from app.domain.reading_reference import (
 )
 from app.infrastructure.models.reading_reference import ReadingOfferRecord as Record
 from app.infrastructure.models.user_data import (
+    ApprovedReading,
     UserDataRead,
     UserDataRendition,
     UserDataVersion,
@@ -69,7 +70,8 @@ async def _resolve(db: AsyncSession, subject: str, record: Record) -> ReadingRef
     if pin:
         valid = await db.scalar(
             select(UserDataRendition.id)
-            .join(UserDataVersion)
+            .join(ApprovedReading)
+            .join(UserDataVersion, UserDataVersion.id == UserDataRendition.version_id)
             .where(
                 UserDataVersion.item_id == event.item_id,
                 UserDataVersion.version_no == event.version_no,
