@@ -186,10 +186,6 @@ class UserDataVersion(Base):
         DateTime(timezone=True), nullable=False
     )
     created_by: Mapped[str] = mapped_column(String(255), nullable=False)
-    ragflow_dataset_id: Mapped[str | None] = mapped_column(String(64))
-    ragflow_document_id: Mapped[str | None] = mapped_column(String(64))
-    ragflow_job_id: Mapped[str | None] = mapped_column(String(64))
-    ragflow_status: Mapped[str | None] = mapped_column(String(32))
 
     __table_args__ = (
         UniqueConstraint("item_id", "version_no", name="uq_user_data_version_no"),

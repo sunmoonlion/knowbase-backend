@@ -28,7 +28,7 @@ from app.infrastructure.storage.postgres import get_postgres
 
 SUPERVISOR = APP + ".supervisor"
 DUTY = "knowbase.intake" if APP == "knowbase" else "knowfeed.collect_ops"
-LABEL = "资料入库异常" if APP == "knowbase" else "采集作业异常"
+LABEL = "正文索引异常" if APP == "knowbase" else "采集作业异常"
 MAX_DATE = datetime(9999, 12, 31, tzinfo=UTC)
 
 

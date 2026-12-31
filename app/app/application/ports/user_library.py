@@ -19,6 +19,7 @@ from app.domain.display import (
     PreferenceDecision,
 )
 from app.domain.knowledge_identity import SourcePage
+from app.domain.library_reader import ReadingPage, ReadWindow, SearchReceipt
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.personal_table import TablePage, TableWindow
 from app.domain.reading_orders import ProcessingChoice, ProcessingItem
@@ -36,6 +37,7 @@ from app.domain.user_library import (
     ShelfEntry,
     Use,
 )
+from app.domain.user_readings import Page, TextReading
 
 
 class UserLibraryRepository(Protocol):
@@ -146,18 +148,28 @@ class UserLibraryRepository(Protocol):
 
     async def history(self, material_id: str) -> list[dict[str, object]]: ...
 
+    async def search_receipt(
+        self, subject: str, entry: ListedEntry, key: uuid.UUID
+    ) -> SearchReceipt: ...
+
+    async def read_page(
+        self,
+        subject: str,
+        entry: ListedEntry,
+        query: ReadWindow,
+        content: bytes | TextReading | list[Page],
+        at: datetime,
+        receipt: SearchReceipt | None,
+    ) -> ReadingPage: ...
+
     async def record_read(
         self,
-        *,
-        owner: str,
-        material_id: str,
-        version_no: int,
-        sha256: str,
-        reader: str,
-        operation: str,
-        acting_app: str | None,
         at: datetime,
-        holding_id: str,
+        reader: str,
+        actor: str | None,
+        entry: ShelfEntry,
+        operation: str,
+        *,
         display_id: str | None = None,
         read_id: uuid.UUID | None = None,
         reading: dict[str, object] | None = None,

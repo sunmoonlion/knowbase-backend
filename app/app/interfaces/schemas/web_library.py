@@ -12,8 +12,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.library_search import ReadingKind, ShelfWindow
+from app.domain.reading_index import IndexStatus, Purpose
 from app.interfaces.schemas.user_library import ShelfEntryRead
-from app.interfaces.schemas.user_runs import ConvertIn
+from app.interfaces.schemas.user_runs import ConvertIn, ReadingEdition
 
 
 class AddVersionQuery(BaseModel):
@@ -22,6 +23,10 @@ class AddVersionQuery(BaseModel):
 
     name: str | None = Field(default=None, max_length=200)
     process: bool = False
+
+
+class WebReadingEdition(ReadingEdition):
+    indexes: dict[Purpose, IndexStatus]
 
 
 class WebEntryRead(ShelfEntryRead):

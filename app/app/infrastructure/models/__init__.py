@@ -8,8 +8,6 @@ from app.infrastructure.models.classification import (
     IndustryImport,
 )
 from app.infrastructure.models.knowledge import (
-    KnowledgeDocument,
-    KnowledgeDocumentVersion,
     KnowledgeIngestionJob,
 )
 from app.infrastructure.models.knowledge_arrival import KnowledgeArrival
@@ -51,8 +49,6 @@ __all__ = [
     "InboxMessage",
     "MethodOrigin",
     "PersonalMethod",
-    "KnowledgeDocument",
-    "KnowledgeDocumentVersion",
     "KnowledgeIngestionJob",
     "OutboxMessage",
     "SemanticConcept",

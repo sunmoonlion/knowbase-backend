@@ -100,14 +100,17 @@ async def admin_me(
 
 @app.get("/api/auth/admin/data-desk/entry", response_model=None)
 async def desk_identity(request: Request):
-    if request.cookies.get(f"sunmoonai_{APP}_admin_sid") not in {
-        "no-job-session",
-        "e2e-session",
-    }:
+    sid = request.cookies.get(f"sunmoonai_{APP}_admin_sid")
+    if sid not in {"no-job-session", "e2e-session"}:
         return _error(401, "auth_required")
     user = _principal("admin")
     assert user.actor_id is not None
-    return {"actor": str(user.actor_id), "name": user.display_name, "csrf": _csrf}
+    return {
+        "actor": str(user.actor_id),
+        "areas": ["governance", "supply"] if sid == "e2e-session" else [],
+        "name": user.display_name,
+        "csrf": _csrf,
+    }
 
 
 @app.post("/api/auth/admin/data-desk/{domain}", response_model=None)

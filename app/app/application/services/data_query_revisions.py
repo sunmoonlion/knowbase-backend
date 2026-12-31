@@ -102,14 +102,25 @@ def auxiliary_output_schema(name):
         raise ValueError("Unknown data operation")
     hit = object_schema(
         {
-            "source": object_schema(source | {"reading": string, "page": integer}),
+            "source": object_schema(
+                source
+                | {
+                    "reading": string,
+                    "reading_sha256": string,
+                    "page": {"type": ["integer", "null"]},
+                    "line": {"type": ["integer", "null"]},
+                    "start": integer,
+                    "end": integer,
+                }
+            ),
             "snippet": string,
-            "score": integer,
+            "score": {"type": "number", "minimum": 0, "maximum": 1},
         }
     )
     return object_schema(
         {
-            "method": {"const": "keyword"},
+            "method": {"const": "hybrid"},
+            "coverage": {"enum": ["complete", "partial", "unavailable", "no_scope"]},
             "materials_searched": integer,
             "passages": array(hit),
         }
@@ -271,7 +282,7 @@ def function_revision(name):
     expected = {
         "provider": "knowbase",
         "name": name,
-        "version": 2 if name in FACT_QUERIES else 1,
+        "version": 2 if name in FACT_QUERIES or name == "search_evidence" else 1,
         "contract": contract,
     }
     encoded = json.dumps(

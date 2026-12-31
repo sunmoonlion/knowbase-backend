@@ -37,14 +37,6 @@ class Dormant:
     still_dormant: Callable[[], bool]
 
 
-# 前端页在另一个组件仓，从 backend 仓根往上两级
-_ADMIN_INGESTIONS_PAGE = (
-    ROOT.parents[1]
-    / "knowbase-admin-frontend/app/app/[locale]/(dashboard)"
-    / "knowledge/ingestions/page.tsx"
-)
-
-
 def _domain_dirs() -> list[Path]:
     return [ROOT / "app/domain" / d for d in ("models", "repositories", "services")]
 
@@ -62,21 +54,6 @@ DORMANT: tuple[Dormant, ...] = (
         still_dormant=lambda: all(
             [p.name for p in d.iterdir() if p.suffix == ".py"] == ["__init__.py"]
             for d in _domain_dirs()
-        ),
-    ),
-    Dormant(
-        name="Admin「入库任务」运维页",
-        kind="pending",
-        evidence=(
-            "页面只有 34 行的 API 路径文案，无 fetch、无表格、无操作——"
-            "后端 ingestion 接口齐全，运维仍得手敲 curl"
-        ),
-        anchor_exists=lambda: _ADMIN_INGESTIONS_PAGE.exists(),
-        still_dormant=lambda: (
-            not any(
-                marker in _ADMIN_INGESTIONS_PAGE.read_text(encoding="utf-8")
-                for marker in ("fetch(", "useQuery", "useEffect", "<table")
-            )
         ),
     ),
 )

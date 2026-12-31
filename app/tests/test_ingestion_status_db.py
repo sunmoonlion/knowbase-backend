@@ -1,4 +1,4 @@
-"""Local operator status edits must preserve the ingestion lifecycle."""
+"""Only a verified publication can finish the worker journal."""
 
 import pytest
 from test_knowledge_delivery_db import (
@@ -14,6 +14,7 @@ from test_knowledge_delivery_db import (
 )
 
 from app.application.errors.exceptions import ConcurrencyConflictError
+from app.infrastructure.models.knowledge import KnowledgeIngestionJob
 
 
 async def mark(session, job_id, status):
@@ -23,8 +24,6 @@ async def mark(session, job_id, status):
         status=status,
         metadata={},
         last_error=None,
-        knowledge_document_id=None,
-        ragflow_document_id=None,
     )
 
 
@@ -34,8 +33,13 @@ async def test_success_corresponds_to_an_indexed_version(db, ingestion_policy):
     async with db() as session:
         with pytest.raises(ConcurrencyConflictError, match="indexed version"):
             await mark(session, job_id, "succeeded")
-    status = await sql(db, "SELECT status FROM knowledge_ingestion_job")
-    versions = await sql(db, "SELECT count(*) FROM knowledge_document_version")
+    status = await sql(
+        db, "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'"
+    )
+    versions = await sql(
+        db,
+        "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+    )
     assert status == "accepted" and versions == 0
 
 
@@ -45,7 +49,12 @@ async def test_nonterminal_state_has_no_completion_timestamp(db, ingestion_polic
     async with db() as session:
         await mark(session, job_id, "failed")
         await mark(session, job_id, "running")
-    assert await sql(db, "SELECT completed_at IS NULL FROM knowledge_ingestion_job")
+    assert await sql(
+        db,
+        "SELECT completed_at IS NULL "
+        "FROM knowledge_ingestion_job "
+        "WHERE profile_key='evidence'",
+    )
 
 
 @pytest.mark.asyncio
@@ -53,8 +62,9 @@ async def test_concurrent_status_notes_both_remain_in_journal(db, ingestion_poli
     job_id = await submit(db)
     async with db() as left, db() as right:
         # Each operator has already loaded the same accepted job.
-        first = await service.get_ingestion_job(left, job_id)
-        second = await service.get_ingestion_job(right, job_id)
+        first = await left.get(KnowledgeIngestionJob, job_id)
+        second = await right.get(KnowledgeIngestionJob, job_id)
+        assert first and second
         assert first.status == second.status == "accepted"
         for session, note in [(left, "one"), (right, "two")]:
             await service.update_ingestion_status(
@@ -63,10 +73,9 @@ async def test_concurrent_status_notes_both_remain_in_journal(db, ingestion_poli
                 status="running",
                 metadata={"note": note},
                 last_error=None,
-                knowledge_document_id=None,
-                ragflow_document_id=None,
             )
     async with db() as session:
-        row = await service.get_ingestion_job(session, job_id)
+        row = await session.get(KnowledgeIngestionJob, job_id)
+        assert row
         notes = [entry.get("metadata", {}).get("note") for entry in row.status_history]
     assert {"one", "two"} <= set(notes)

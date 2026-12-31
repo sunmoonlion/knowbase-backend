@@ -2,19 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from app.application.ports.knowledge_provider import (
-    ArtifactContent as ArtifactContent,
-)
-from app.application.ports.knowledge_provider import (
+    ArtifactContent,
     ProviderError,
-    ProviderParseCancelledError,
-    ProviderParseError,
     ProviderProtocolError,
     ProviderTimeoutError,
 )
@@ -31,31 +26,6 @@ class RAGFlowTimeoutError(RAGFlowError, ProviderTimeoutError):
 
 class RAGFlowProtocolError(RAGFlowError, ProviderProtocolError):
     pass
-
-
-class RAGFlowParseError(RAGFlowError, ProviderParseError):
-    pass
-
-
-class RAGFlowParseCancelledError(RAGFlowParseError, ProviderParseCancelledError):
-    """解析被取消（RAGFlow run=CANCEL）。
-
-    继承 RAGFlowParseError，因此沿用其可重试的错误分类；单独立类是为了在
-    metadata 里与「解析失败」区分开——取消多为运维动作或 RAGFlow 侧重启，
-    排查方向不同。
-    """
-
-
-@dataclass(frozen=True)
-class RAGFlowIngestionResult:
-    dataset_id: str
-    dataset_name: str
-    document_id: str
-    document_name: str
-    parse_status: str
-    chunk_count: int | None
-    token_count: int | None
-    metadata: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -172,10 +142,6 @@ class RAGFlowClient:
             if not items:
                 raise RAGFlowProtocolError("dataset lookup was truncated")
         raise RAGFlowProtocolError("dataset lookup exceeded reconciliation limit")
-
-    async def create_dataset(self, name: str) -> dict[str, Any]:
-        # Kept as a fail-closed compatibility entry, never an HTTP write.
-        raise RAGFlowProtocolError("dataset provisioning is disabled in the data plane")
 
     async def find_documents(
         self, dataset_id: str, filename: str
@@ -308,19 +274,6 @@ class RAGFlowClient:
         return RAGFlowRetrievalResult(chunks=chunks, total=total)
 
 
-async def ingest_into_ragflow(
-    *,
-    settings: Settings,
-    target_dataset: str,
-    title: str | None,
-    canonical_url: str | None,
-    source_artifact_refs: list[dict[str, Any]],
-    metadata_json: dict[str, Any],
-    source_document_version_id: str,
-) -> RAGFlowIngestionResult:
-    raise RuntimeError("bare RAGFlow ingestion disabled; use durable provider receipts")
-
-
 async def check_ragflow_config(settings: Settings) -> RAGFlowConfigCheck:
     issues: list[str] = []
     details: dict[str, Any] = {
@@ -379,41 +332,6 @@ async def check_ragflow_config(settings: Settings) -> RAGFlowConfigCheck:
     )
 
 
-async def _wait_for_document_parse(
-    *,
-    client: RAGFlowClient,
-    dataset_id: str,
-    document_id: str,
-    timeout_seconds: int,
-    interval_seconds: float,
-) -> dict[str, Any]:
-    """Legacy helper only; durable ingestion uses persisted single-query steps."""
-    deadline = time.monotonic() + timeout_seconds
-    last_doc: dict[str, Any] = {}
-    while time.monotonic() <= deadline:
-        last_doc = await client.get_document(dataset_id, document_id)
-        run = _normalise_run(last_doc.get("run"))
-        if run == "DONE":
-            return last_doc
-        if run == "FAIL":
-            raise RAGFlowParseError(
-                str(last_doc.get("progress_msg") or "RAGFlow parse failed")
-            )
-        if run == "CANCEL":
-            raise RAGFlowParseCancelledError(
-                str(last_doc.get("progress_msg") or "RAGFlow parse was cancelled")
-            )
-        await _sleep(interval_seconds)
-    raise RAGFlowParseError(
-        "RAGFlow parse timed out for document "
-        f"{document_id}: {last_doc.get('progress_msg')}"
-    )
-
-
-# RAGFlow 的 run 在库里是数字（TaskStatus，见其 common/constants.py），
-# HTTP 列表端点经 map_doc_keys() 映射为文本再返回。两种都接受，避免
-# RAGFlow 版本漂移导致判定静默失效——只认文本时，若某版本直接吐数字，
-# 所有取值都落不进终态，只会一路轮询到超时。
 _RUN_ALIASES = {
     "0": "UNSTART",
     "1": "RUNNING",
@@ -427,12 +345,6 @@ _RUN_ALIASES = {
 def _normalise_run(value: object) -> str:
     run = str(value if value is not None else "").strip().upper()
     return _RUN_ALIASES.get(run, run)
-
-
-async def _sleep(seconds: float) -> None:
-    import asyncio
-
-    await asyncio.sleep(seconds)
 
 
 def _maybe_int(value: Any) -> int | None:

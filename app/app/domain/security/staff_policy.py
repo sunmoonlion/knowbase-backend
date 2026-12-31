@@ -27,23 +27,16 @@ ACTIONS = {
         "knowbase.supervisor",
         "knowbase.intake"
     ],
-    "update_ingestion_status": [],
-    "submit_ingestion": [
-        "knowbase.intake"
-    ],
-    "dispatch_ingestion": [
-        "knowbase.intake"
-    ],
-    "retry_ingestion": [
-        "knowbase.intake"
-    ],
     "check_ragflow_config": [
+        "knowbase.operations"
+    ],
+    "index_queue": [
         "knowbase.intake"
     ],
-    "list_ingestions": [
+    "index_decide": [
         "knowbase.intake"
     ],
-    "get_ingestion": [
+    "index_result": [
         "knowbase.intake"
     ],
     "quality_case": [
@@ -194,8 +187,11 @@ ACTIONS = {
     ]
 }
 PAGES = {
-    "knowledge-ingestions": [
+    "reading-indexes": [
         "knowbase.intake"
+    ],
+    "knowledge-diagnostics": [
+        "knowbase.operations"
     ],
     "user-data-usage": [
         "knowbase.audit"
@@ -216,4 +212,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "392ffb78f0b39790e98ef6d9c56cc6d3b5e0a5af7557aca74a90afb5e4ccffd0"
+VERSION = "4d497698635c2f823ade1f95d46eaa8947a4fe04654d67215e47c316dec737dc"

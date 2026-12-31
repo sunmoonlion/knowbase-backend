@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import uuid
 from datetime import timedelta
 
 from sqlalchemy import select, update
@@ -23,21 +22,14 @@ from app.application.ports.knowledge_provider import (
     ProviderIngestionResult,
     ProviderOutcomeUnknown,
     ProviderParseCancelledError,
+    ProviderParseDeadline,
     ProviderParseError,
     ProviderProtocolError,
 )
-from app.application.services.ingestion_authorization import (
-    require_job_binding,
-    resolve_binding,
-)
-from app.application.services.ingestion_execution import (
+from app.domain.reading_index import (
     VerifiedUpload,
-    assert_ingestion_current,
-    database_now,
-    execution_state,
-    save_execution,
 )
-from app.infrastructure.external.artifact_content import resolve_artifact_content
+from app.infrastructure.external import web_index as web_search
 from app.infrastructure.external.knowledge_provider import (
     create_provider,
     provider_definition,
@@ -45,6 +37,19 @@ from app.infrastructure.external.knowledge_provider import (
 from app.infrastructure.models.knowledge import (
     KnowledgeIngestionJob,
     KnowledgeProviderOperation,
+)
+from app.infrastructure.repositories.index_execution import (
+    assert_ingestion_current,
+    database_now,
+    save_execution,
+)
+from app.infrastructure.repositories.reading_indexes import (
+    approved_content,
+    execution_state,
+    require_job_binding,
+    require_source,
+    resolve_binding,
+    upload_identity,
 )
 from core.config import Settings
 
@@ -167,20 +172,17 @@ async def uploaded_document(
     key: str,
     intent: dict,
     artifact: ArtifactContent,
-    recovery_document_id: str | None = None,
 ) -> ProviderDocument:
     row = await operation(session, key, intent)
     dataset_id = intent["dataset_id"]
-    if recovery_document_id is not None:
-        matches = [await client.get_document(dataset_id, recovery_document_id)]
-    elif row.state == "confirmed":
+    if row.state == "confirmed":
         matches = [await client.get_document(dataset_id, row.receipt["document_id"])]
     else:
         matches = await client.find_documents(dataset_id, artifact.filename)
     if len(matches) > 1:
         raise ProviderOutcomeUnknown("multiple documents match the upload identity")
     if not matches:
-        if not await start(session, key):
+        if row.state != "intent" or not await start(session, key):
             raise ProviderOutcomeUnknown(
                 "upload outcome has no verified receipt; not uploading again"
             )
@@ -194,8 +196,6 @@ async def uploaded_document(
                 "upload outcome requires reconciliation"
             ) from None
     document = matches[0]
-    if recovery_document_id is not None and document.id != recovery_document_id:
-        raise ProviderProtocolError("recovery returned another document identity")
     if (
         document.name != artifact.filename
         or document.dataset_id != dataset_id
@@ -221,31 +221,15 @@ async def uploaded_document(
     return document
 
 
-def upload_identity(job: KnowledgeIngestionJob) -> uuid.UUID:
-    return uuid.uuid5(
-        uuid.NAMESPACE_URL,
-        f"knowledge-upload:{job.source_app}:{job.source_document_version_id}:"
-        f"{job.target_dataset or 'default'}",
-    )
-
-
 async def prepare_artifact(
-    job: KnowledgeIngestionJob, settings: Settings
+    session: AsyncSession, job: KnowledgeIngestionJob
 ) -> ArtifactContent:
-    artifact = await resolve_artifact_content(
-        settings=settings,
-        title=job.title,
-        canonical_url=job.canonical_url,
-        source_artifact_refs=list(job.source_artifact_refs or []),
-        metadata_json=dict(job.metadata_json or {}),
-        source_document_version_id=str(job.source_document_version_id),
-    )
-    checksum = hashlib.sha256(artifact.content).hexdigest()
-    extension = "md" if artifact.content_type.startswith("text/markdown") else "txt"
+    content = (await approved_content(session, job)).encode("utf-8")
+    checksum = hashlib.sha256(content).hexdigest()
     return ArtifactContent(
-        f"knowledge-{upload_identity(job).hex}-{checksum}.{extension}",
-        artifact.content,
-        artifact.content_type,
+        f"knowledge-{upload_identity(job).hex}-{checksum}.txt",
+        content,
+        "text/plain; charset=utf-8",
     )
 
 
@@ -257,48 +241,10 @@ def upload_intent(
         "dataset_id": dataset_id,
         "source_app": job.source_app,
         "source_version": str(job.source_document_version_id),
-        "artifact_refs": job.source_artifact_refs,
+        "reading_basis": job.reading_basis,
         "sha256": hashlib.sha256(artifact.content).hexdigest(),
         "filename": artifact.filename,
     }
-
-
-async def recover_upload_receipt(
-    session: AsyncSession,
-    *,
-    job: KnowledgeIngestionJob,
-    settings: Settings,
-    document_id: str,
-) -> ProviderDocument:
-    """Operator-selected receipt, verified using GETs only; no upload or parse."""
-    binding = require_job_binding(job, settings)
-    key = f"upload:{upload_identity(job)}"
-    row = await session.get(KnowledgeProviderOperation, key)
-    if row is None or row.state == "legacy_unknown":
-        raise ProviderOutcomeUnknown(
-            "no stable upload intent; manual legacy investigation required"
-        )
-    if row.intent.get("dataset_id") != binding.dataset_id:
-        raise ProviderProtocolError("recovery dataset differs from authorized binding")
-    artifact = await prepare_artifact(job, settings)
-    client = create_provider(settings)
-    try:
-        scope = await client.scope()
-        expected = upload_intent(job, scope, row.intent["dataset_id"], artifact)
-        if expected != row.intent:
-            raise ProviderProtocolError(
-                "recovery source version or provider scope changed"
-            )
-        return await uploaded_document(
-            session,
-            client,
-            key=key,
-            intent=expected,
-            artifact=artifact,
-            recovery_document_id=document_id,
-        )
-    finally:
-        await client.close()
 
 
 async def ingest_with_receipts(
@@ -308,6 +254,7 @@ async def ingest_with_receipts(
     if "delivery_lease" not in session.info:
         raise RuntimeError("provider ingestion requires the durable consumer lease")
     binding = require_job_binding(job, settings)
+    await require_source(session, job)
     state = execution_state(job)
     identity = upload_identity(job)
     key = f"upload:{identity}"
@@ -322,7 +269,7 @@ async def ingest_with_receipts(
             return None
         seconds = (state.deadline - await database_now(session)).total_seconds()
         if seconds <= 0:
-            raise ProviderParseError("provider parse timed out")
+            raise ProviderParseDeadline("provider parse timed out")
         return seconds
 
     def read_failed(exc: ProviderError) -> None:
@@ -342,7 +289,7 @@ async def ingest_with_receipts(
             return None
 
         if state.upload is None:
-            artifact = await prepare_artifact(job, settings)
+            artifact = await prepare_artifact(session, job)
             target = await dataset(
                 session, client, job.target_dataset or "", scope, settings
             )
@@ -376,7 +323,7 @@ async def ingest_with_receipts(
                 or row.intent.get("source_app") != job.source_app
                 or row.intent.get("source_version")
                 != str(job.source_document_version_id)
-                or row.intent.get("artifact_refs") != job.source_artifact_refs
+                or row.intent.get("reading_basis") != job.reading_basis
                 or row.intent.get("sha256") != upload.sha256
                 or row.intent.get("filename") != upload.filename
                 or row.intent.get("dataset_id") != upload.dataset_id
@@ -403,8 +350,6 @@ async def ingest_with_receipts(
                 }
             )
         save_execution(job, state)
-        if job.ragflow_document_id != upload.document_id:
-            job.ragflow_document_id = upload.document_id
         # Include the job as well as the retry generation; upload identity is shared
         # across duplicate requests, whereas each accepted job owns its retry cursor.
         parse_key = f"parse:{identity}:{job.id}:{state.generation}"
@@ -542,6 +487,45 @@ async def ingest_with_receipts(
             ),
         )
     except TimeoutError:
-        raise ProviderParseError("provider parse timed out") from None
+        raise ProviderParseDeadline("provider parse timed out") from None
     finally:
         await client.close()
+
+
+async def index_web_text(
+    session: AsyncSession, job: KnowledgeIngestionJob, settings: Settings
+) -> ProviderIngestionResult:
+    binding = require_job_binding(job, settings)
+    reading = job.source_document_version_id
+    key = f"web:{upload_identity(job)}"
+    content = await approved_content(session, job)
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    fields = {"body": content, "reading": str(reading), "digest": digest}
+    intent = {"index": binding.dataset_id, "reading": str(reading), "digest": digest}
+    row = await operation(session, key, intent)
+    async with web_search.web_index(settings, writer=True) as client:
+        observed = await web_search.document(client, reading)
+        if observed is None:
+            if row.state != "intent" or not await start(session, key):
+                raise ProviderOutcomeUnknown("check original web document")
+            await delivery_for(session).check_lease(session)
+            await assert_ingestion_current(session)
+            try:
+                await web_search.create(client, reading, fields)
+                observed = await web_search.document(client, reading)
+            except ProviderError as exc:
+                await unknown(session, key)
+                raise ProviderOutcomeUnknown("check original web document") from exc
+        if observed != fields:
+            raise ProviderOutcomeUnknown("web document does not match supplied text")
+    await confirm(session, key, intent)
+    return ProviderIngestionResult(
+        provider="elasticsearch",
+        dataset_id=binding.dataset_id,
+        dataset_name=binding.dataset_name,
+        document_id=str(reading),
+        document_name=str(reading),
+        parse_status="DONE",
+        chunk_count=None,
+        token_count=None,
+    )

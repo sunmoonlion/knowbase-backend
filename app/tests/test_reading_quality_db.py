@@ -56,7 +56,9 @@ async def test_assessment(world, db, monkeypatch, case):
         # Keep the independent quality checks against previously derived values.
         if case not in ("missing", "failed", "complete"):
             report = assessment(raw, standard)
-            first, second = report["quality"]
+            checks = report["quality"]
+            assert isinstance(checks, list)
+            first, second = checks
             assert first["passed"] is None and first["issues"] == [case]
             assert second["passed"] is True and report["quality_passed"] is None
         return raw
@@ -113,15 +115,30 @@ async def test_assigned_quality_is_pinned_and_checked_on_each_open(
     assert detail.checks[0].passed is False
     assert len(detail.evidence) == 3
     assert detail.evidence[0].label == "资产总计" and detail.evidence[0].page == 84
+    assert detail.evidence[0].raw is not None
     assert Decimal(detail.evidence[0].raw) == 1000
+    assert detail.evidence[0].value is not None
     assert Decimal(detail.evidence[0].value) == 10000000
     await sql(db, "UPDATE user_data_item SET disabled_at=now() WHERE id=:id", id=m.id)
     with pytest.raises(NotFoundError):
         await open_as(actor)
+    await sql(db, "UPDATE user_data_item SET disabled_at=NULL WHERE id=:id", id=m.id)
+    assert await open_as(actor) == detail
     await sql(
         db,
-        "UPDATE auth_user SET session_epoch=session_epoch+1 WHERE id=:id",
+        "UPDATE auth_user SET roles='[]' WHERE id=:id",
         id=actor.actor_id,
+    )
+    await sql(
+        db,
+        """UPDATE auth_user SET roles='["knowbase.intake"]' WHERE id=:id""",
+        id=actor.actor_id,
+    )
+    assert (
+        await sql(
+            db, "SELECT session_epoch FROM auth_user WHERE id=:id", id=actor.actor_id
+        )
+        != actor.session_epoch
     )
     with pytest.raises(NotFoundError):
         await open_as(actor)
@@ -201,9 +218,14 @@ def test_supply_membership_routes_the_desk_without_granting_a_knowbase_job():
             dict(role, name="knowbase.supervisor", isEnabled=False),
         ],
     )
-    args = dict(organization=org, subject=user["id"], name=user["name"])
-    assert active_roles(user, **args) == ("knowbase.intake",)
-    assert active_roles(user, **args, desk=True) == (
+
+    def roles(*, desk: bool):
+        return active_roles(
+            user, organization=org, subject=user["id"], name=user["name"], desk=desk
+        )
+
+    assert roles(desk=False) == ("knowbase.intake",)
+    assert roles(desk=True) == (
         "knowbase.intake",
         "knowfeed.collect_ops",
     )

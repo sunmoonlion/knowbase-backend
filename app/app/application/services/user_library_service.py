@@ -30,7 +30,7 @@ from app.domain.display import (
     PreferenceDecision,
 )
 from app.domain.knowledge_identity import SourcePage
-from app.domain.library_reader import ReadingPage, ReadingPin, ReadWindow, reading_page
+from app.domain.library_reader import ReadingPage, ReadingPin, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.original_evidence import Origin
 from app.domain.personal_table import TablePage, TableWindow
@@ -338,7 +338,7 @@ class UserLibraryService:
         entry, content = await self._original(
             subject, material_id, version_no, holding_id=holding_id
         )
-        await self._record_personal_read(subject, actor, entry, "owner-download")
+        await self.repo.record_read(self.now(), subject, actor, entry, "owner-download")
         return entry.version, content
 
     async def personal_table(
@@ -355,7 +355,8 @@ class UserLibraryService:
         if query.sha256 != entry.version.sha256:
             raise conflict("sha256_mismatch", "wrong original version")
         page = await self.repo.personal_table(entry, query)
-        await self._record_personal_read(
+        await self.repo.record_read(
+            self.now(),
             subject,
             "knowbase",
             entry,
@@ -370,13 +371,22 @@ class UserLibraryService:
         subject: str,
         material_id: str,
         version_no: int,
-        query: ReadWindow,
+        query: ReadWindow | uuid.UUID,
         prepared: Callable[[str, ReadingPin], Awaitable[TextReading | list[Page]]],
         holding_id: str | None = None,
     ) -> ReadingPage:
         entry = await self.get(
             subject, material_id, version_no=version_no, holding_id=holding_id
         )
+        receipt = None
+        if isinstance(query, uuid.UUID):
+            receipt = await self.repo.search_receipt(subject, entry, query)
+            query = ReadWindow(
+                sha256=entry.version.sha256,
+                rendition=receipt.rendition,
+                search_id=query,
+                limit=50,
+            )
         if query.sha256 != entry.version.sha256:
             raise conflict("sha256_mismatch", "wrong original version")
         content = (
@@ -384,16 +394,9 @@ class UserLibraryService:
             if query.rendition
             else await self.verified_blob(entry.version)
         )
-        result = await asyncio.to_thread(reading_page, entry.version, content, query)
-        await self._record_personal_read(
-            subject,
-            "knowbase",
-            entry,
-            "rendition" if query.rendition else "content",
-            read_id=result.read_id,
-            reading={**result.evidence(query), "holding": entry.holding.id},
+        return await self.repo.read_page(
+            subject, entry, query, content, self.now(), receipt
         )
-        return result
 
     async def _original(
         self,
@@ -418,32 +421,6 @@ class UserLibraryService:
                 503, "storage_mismatch", "stored content does not match"
             )
         return content
-
-    async def _record_personal_read(
-        self,
-        subject: str,
-        actor: str | None,
-        entry: ShelfEntry,
-        operation: str,
-        *,
-        read_id: uuid.UUID | None = None,
-        reading: dict[str, object] | None = None,
-        display_id: str | None = None,
-    ) -> None:
-        await self.repo.record_read(
-            owner=entry.material.owner,
-            holding_id=entry.holding.id,
-            material_id=entry.material.id,
-            version_no=entry.version.version_no,
-            sha256=entry.version.sha256,
-            reader=subject,
-            operation=operation,
-            read_id=read_id,
-            reading=reading,
-            display_id=display_id,
-            acting_app=actor,
-            at=self.now(),
-        )
 
     async def remove(self, subject: str, material_id: str) -> None:
         """所有者在栏里删：逻辑删，内容不删；买家的使用权、钉住的测试与专家版本照旧可读。"""
@@ -482,8 +459,8 @@ class UserLibraryService:
             if header_sheet is None or exc.code != "format_unreadable":
                 raise
             tables = ()
-        await self._record_personal_read(
-            subject, actor, entry, "format", display_id=display.id
+        await self.repo.record_read(
+            self.now(), subject, actor, entry, "format", display_id=display.id
         )
         return entry.version, tables
 

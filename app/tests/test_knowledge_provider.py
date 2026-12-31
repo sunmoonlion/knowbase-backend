@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import hashlib
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import httpx
 import pytest
 
 from app.application.ports.knowledge_provider import (
     ParseStatus,
-    ProviderDefinition,
+    ProviderError,
     ProviderProtocolError,
     ProviderTimeoutError,
 )
-from app.application.services import knowledge_retrieval_service as retrieval
 from app.infrastructure.external import knowledge_provider as composition
 from app.infrastructure.external.ragflow import RAGFlowClient, RAGFlowRetrievalResult
 from app.infrastructure.external.ragflow_provider import (
@@ -25,12 +26,16 @@ from app.infrastructure.external.ragflow_provider import (
     _document,
     normalize_retrieval,
 )
+from app.infrastructure.repositories import evidence_search as retrieval
 from core.config import Settings
 
 
 def settings():
-    return Settings(
-        RAGFLOW_API_BASE="https://provider.example.test/", RAGFLOW_API_KEY="test-only"
+    return Settings.model_validate(
+        dict(
+            RAGFLOW_API_BASE="https://provider.example.test/",
+            RAGFLOW_API_KEY="test-only",
+        )
     )
 
 
@@ -179,11 +184,12 @@ def test_composition_is_explicit_and_unknown_provider_fails_closed(monkeypatch):
 def test_business_modules_do_not_import_vendor_client_or_wire_helpers():
     root = Path(__file__).resolve().parents[1]
     for name in (
-        "provider_delivery",
-        "knowledge_retrieval_service",
-        "ingestion_authorization",
+        "infrastructure/messaging/provider_delivery",
+        "infrastructure/messaging/index_delivery",
+        "infrastructure/repositories/evidence_search",
+        "infrastructure/repositories/reading_indexes",
     ):
-        source = (root / f"app/application/services/{name}.py").read_text()
+        source = (root / f"app/{name}.py").read_text()
         tree = ast.parse(source)
         imports = [
             node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
@@ -198,78 +204,84 @@ def test_business_modules_do_not_import_vendor_client_or_wire_helpers():
             "ragflow_api_base",
         ):
             assert symbol not in source
-    source = (
-        root / "app/application/services/knowledge_ingestion_service.py"
-    ).read_text()
-    tree = ast.parse(source)
-    vendor_imports = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        and node.module == "app.infrastructure.external.ragflow"
-    ]
-    # Explicitly retained vendor-specific diagnostic endpoint, not the data plane.
-    assert [[alias.name for alias in node.names] for node in vendor_imports] == [
-        ["check_ragflow_config"]
-    ]
-    assert "RAGFlowClient" not in source and "settings.ragflow_" not in source
     port = (root / "app/application/ports/knowledge_provider.py").read_text()
     assert "from app.infrastructure" not in port
 
 
-async def test_v1_rejects_another_provider_before_lookup_or_network(monkeypatch):
-    from test_knowledge_retrieval import _principal, _request
+async def test_ragflow_retrieval_uses_only_resolved_provider_bindings() -> None:
+    import json
+    from typing import Any
 
-    from app.application.errors.exceptions import ServiceUnavailableError
+    captured: dict[str, Any] = {}
 
-    config = Settings(RETRIEVAL_DATASET_ALLOWLIST="market-news")
-    monkeypatch.setattr(retrieval, "get_settings", lambda: config)
-    monkeypatch.setattr(
-        retrieval,
-        "provider_definition",
-        lambda _: ProviderDefinition("test-index", True, "hash", 120, 1),
-    )
-    session = AsyncMock()
-    principal = _principal(config.retrieval_auth_required_scope)
-    with pytest.raises(ServiceUnavailableError, match="does not support"):
-        await retrieval.retrieve_knowledge(
-            session, _request(), service_principal=principal
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "chunks": [
+                        {
+                            "id": "chunk-1",
+                            "dataset_id": "dataset-1",
+                            "document_id": "document-1",
+                            "content": "answer",
+                        }
+                    ],
+                    "total": 1,
+                },
+            },
         )
-    session.execute.assert_not_awaited()
 
-
-@pytest.mark.parametrize("failure", ["timeout", "protocol", "unavailable", "cancel"])
-async def test_retrieval_closes_port_and_preserves_error_boundary(monkeypatch, failure):
-    import asyncio
-
-    from test_knowledge_retrieval import _principal, _request, _version
-
-    from app.application.errors.exceptions import (
-        BadGatewayError,
-        GatewayTimeoutError,
-        ServiceUnavailableError,
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = RAGFlowClient(
+        Settings.model_validate(
+            dict(RAGFLOW_API_BASE="http://ragflow:9380", RAGFLOW_API_KEY="secret")
+        ),
+        client=http_client,
     )
-    from app.application.ports.knowledge_provider import ProviderError
+    result = await client.retrieve(
+        question="question",
+        dataset_ids=["dataset-1"],
+        document_ids=["document-1"],
+        top_k=5,
+    )
+    await http_client.aclose()
+
+    assert result.total == 1
+    assert captured["dataset_ids"] == ["dataset-1"]
+    assert captured["document_ids"] == ["document-1"]
+    assert captured["question"] == "question"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProviderTimeoutError,
+        ProviderProtocolError,
+        ProviderError,
+        asyncio.CancelledError,
+    ],
+)
+async def test_retrieval_closes_port_and_preserves_error_boundary(monkeypatch, error):
+    import json
+
+    from app.domain.evidence_search import Lookup, Target
 
     config = settings().model_copy(
-        update={"retrieval_dataset_allowlist": "market-news"}
+        update={
+            "ingestion_dataset_bindings": json.dumps(
+                dict(default=dict(dataset_id="verified", dataset_name="approved"))
+            )
+        }
     )
     monkeypatch.setattr(retrieval, "get_settings", lambda: config)
-    monkeypatch.setattr(
-        retrieval, "_eligible_versions", AsyncMock(return_value=[_version()])
-    )
-    errors = {
-        "timeout": (ProviderTimeoutError(), GatewayTimeoutError),
-        "protocol": (ProviderProtocolError(), BadGatewayError),
-        "unavailable": (ProviderError(), ServiceUnavailableError),
-        "cancel": (asyncio.CancelledError(), asyncio.CancelledError),
-    }
-    raised, expected = errors[failure]
     client = AsyncMock()
-    client.retrieve.side_effect = raised
+    client.retrieve.side_effect = error()
     monkeypatch.setattr(retrieval, "create_provider", lambda *args, **kwargs: client)
-    with pytest.raises(expected):
-        await retrieval.retrieve_knowledge(
-            AsyncMock(), _request(), service_principal=_principal()
+    with pytest.raises(error):
+        await retrieval._retrieve(
+            Lookup(uuid4(), "question", 1, 1, []), {"doc": Mock(spec=Target)}
         )
     client.close.assert_awaited_once()

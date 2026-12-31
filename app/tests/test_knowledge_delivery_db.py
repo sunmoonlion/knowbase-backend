@@ -9,6 +9,7 @@ import json
 import uuid
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from alembic.migration import MigrationContext
@@ -16,14 +17,14 @@ from alembic.operations import Operations
 from sqlalchemy import event
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
-from test_knowledge_ingestion import _contract_payload
+from test_user_runs_db import ALICE, World
 
-from app.application.dto.knowledge import KnowledgeIngestionCreate
-from app.application.ports.knowledge_provider import ProviderDataset, ProviderError
-from app.application.services import knowledge_ingestion_service as service
-from app.application.services import provider_delivery as provider
-from app.infrastructure.external.ragflow import ArtifactContent, RAGFlowError
+from app.application.errors.exceptions import ForbiddenError
+from app.application.ports.knowledge_provider import ProviderDataset
+from app.infrastructure.external.ragflow import RAGFlowClient, RAGFlowError
 from app.infrastructure.external.ragflow_provider import RAGFlowProvider
+from app.infrastructure.messaging import index_delivery as service
+from app.infrastructure.messaging import provider_delivery as provider
 from app.infrastructure.messaging.delivery_handlers import get_delivery_handlers
 from app.infrastructure.messaging.durable_delivery import DeliveryLeaseLost
 from app.infrastructure.messaging.durable_tasks import DurableTasks
@@ -31,6 +32,7 @@ from app.infrastructure.models.knowledge import (
     KnowledgeIngestionJob,
     KnowledgeProviderOperation,
 )
+from app.infrastructure.repositories import reading_indexes as indexes
 from core.config import Settings
 
 CONTENT = b"# durable knowledge"
@@ -38,17 +40,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def authorized_settings(**kwargs):
-    return Settings(
-        INGESTION_DATASET_BINDINGS=json.dumps(
-            {
-                "market-news": {
-                    "dataset_id": "dataset-1",
-                    "dataset_name": "market-news",
-                },
-                "different": {"dataset_id": "dataset-2", "dataset_name": "different"},
-            }
-        ),
-        **kwargs,
+    kwargs.setdefault("RAGFLOW_API_BASE", "https://provider.example.test")
+    kwargs.setdefault("RAGFLOW_API_KEY", "test-only")
+    return Settings.model_validate(
+        dict(
+            INGESTION_DATASET_BINDINGS=json.dumps(
+                {
+                    "default": {
+                        "dataset_id": "dataset-1",
+                        "dataset_name": "market-news",
+                    },
+                    "different": {
+                        "dataset_id": "dataset-2",
+                        "dataset_name": "different",
+                    },
+                }
+            ),
+            **kwargs,
+        )
     )
 
 
@@ -57,20 +66,27 @@ def ingestion_policy(monkeypatch):
     monkeypatch.setattr(service, "get_settings", authorized_settings)
 
 
-def payload():
-    raw = _contract_payload()
-    raw["artifact"]["sha256"] = hashlib.sha256(CONTENT).hexdigest()
-    raw["artifact"]["size_bytes"] = len(CONTENT)
-    return KnowledgeIngestionCreate.model_validate(raw)
+async def submit(db):
+    world = World(db)
+    material, _ = await world.upload(ALICE, "article.txt", CONTENT, process=True)
+    [order] = await world.runs.pending_processing("knowfeed")
+    grant = await world.runs.issue_processing("knowfeed", order)
+    with patch.object(indexes, "get_settings", service.get_settings):
+        await world.runs.write_rendition(
+            "knowfeed", grant.id, "text", order.rule, CONTENT
+        )
+    value = await sql(
+        db,
+        "SELECT id "
+        "FROM knowledge_ingestion_job "
+        "WHERE profile_key='evidence' AND source_document_id=:material",
+        material=uuid.UUID(material.id),
+    )
+    assert isinstance(value, uuid.UUID)
+    return value
 
 
-async def submit(db, request=None):
-    async with db() as session:
-        job = await service.submit_ingestion(session, request or payload())
-        return job.id
-
-
-class Provider:
+class Provider(RAGFlowClient):
     def __init__(self, fault=None):
         self.fault = fault
         self.datasets = [{"id": "dataset-1", "name": "market-news"}]
@@ -151,80 +167,56 @@ def configure(monkeypatch, fake):
         lambda settings: RAGFlowProvider(settings, client=fake),
     )
 
-    async def artifact(**kwargs):
-        return ArtifactContent("clean.md", CONTENT, "text/markdown")
-
-    monkeypatch.setattr(provider, "resolve_artifact_content", artifact)
-
 
 async def message(db):
-    return await sql(
+    value = await sql(
         db, "SELECT id FROM outbox_message WHERE topic='knowledge.ingest.v1'"
     )
+    assert isinstance(value, uuid.UUID)
+    return value
 
 
 async def test_concurrent_acceptance_and_changed_intent(db):
-    request = payload()
-    ids = await asyncio.gather(*(submit(db, request) for _ in range(5)))
-    assert len(set(ids)) == 1
-    assert await sql(db, "SELECT count(*) FROM knowledge_ingestion_job") == 1
-    assert await sql(db, "SELECT count(*) FROM outbox_message") == 1
-    changed = request.model_copy(update={"dataset_key": "different"})
-    with pytest.raises(ValueError, match="another ingestion intent"):
-        await submit(db, changed)
-
-
-async def test_operator_recovery_verifies_receipt_without_remote_writes(
-    db, monkeypatch
-):
-    fake = Provider("upload")
-    configure(monkeypatch, fake)
     job_id = await submit(db)
-    runtime = DurableTasks(db, handlers=get_delivery_handlers())
-    mid = await message(db)
-    with pytest.raises(provider.ProviderOutcomeUnknown):
-        await runtime.consume(mid)
-    fake.hide_upload = True
     async with db() as session:
-        job = await service.get_ingestion_job(session, job_id)
-        document = await provider.recover_upload_receipt(
-            session, job=job, settings=service.get_settings(), document_id="document-1"
-        )
-    assert document.id == "document-1"
-    assert fake.uploads == 1 and fake.parses == 0
-    assert await sql(db, "SELECT count(*) FROM inbox_message") == 0
-    assert (
-        await sql(db, "SELECT status FROM knowledge_ingestion_job")
-        == "reconciliation_required"
-    )
-    assert await runtime.consume(mid)
-    assert fake.uploads == 1
+        job = await session.get(KnowledgeIngestionJob, job_id)
+        reading = job.source_document_version_id
+        assert job.reading_basis is not None
+        job.reading_basis = {**job.reading_basis, "rule": "forged"}
+        with pytest.raises(ForbiddenError):
+            await indexes.require_source(session, job)
+
+    async def duplicate():
+        async with db() as session, session.begin():
+            await indexes.record_indexes(session, reading, service.get_settings())
+
+    await asyncio.gather(*(duplicate() for _ in range(5)))
+    assert await sql(db, "SELECT count(*) FROM knowledge_ingestion_job") == 2
+    assert await sql(db, "SELECT count(*) FROM outbox_message") == 1
 
 
 @pytest.mark.parametrize(
     "field,value", [("name", "another-version.md"), ("dataset_id", "another-dataset")]
 )
-async def test_operator_cannot_claim_an_unrelated_document(
-    db, monkeypatch, field, value
-):
+async def test_lookup_cannot_claim_an_unrelated_document(db, monkeypatch, field, value):
     fake = Provider("upload")
     configure(monkeypatch, fake)
-    job_id = await submit(db)
+    await submit(db)
+    runner = DurableTasks(db, handlers=get_delivery_handlers())
+    mid = await message(db)
     with pytest.raises(provider.ProviderOutcomeUnknown):
-        await DurableTasks(db, handlers=get_delivery_handlers()).consume(
-            await message(db)
-        )
+        await runner.consume(mid)
     fake.documents[0][field] = value
-    async with db() as session:
-        job = await service.get_ingestion_job(session, job_id)
-        with pytest.raises(ProviderError, match="source version and dataset"):
-            await provider.recover_upload_receipt(
-                session,
-                job=job,
-                settings=service.get_settings(),
-                document_id="document-1",
-            )
+    with pytest.raises(provider.ProviderOutcomeUnknown):
+        await runner.consume(mid)
     assert fake.uploads == 1 and fake.parses == 0
+    assert (
+        await sql(
+            db,
+            "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+        )
+        == 0
+    )
 
 
 async def test_migration_backfills_only_inflight_and_preserves_unknowns(db):
@@ -232,6 +224,7 @@ async def test_migration_backfills_only_inflight_and_preserves_unknowns(db):
     spec = importlib.util.spec_from_file_location(
         "knowledge_delivery_migration", filename
     )
+    assert spec and spec.loader
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
 
@@ -249,6 +242,7 @@ async def test_migration_backfills_only_inflight_and_preserves_unknowns(db):
         for status in ("accepted", "running", "succeeded"):
             job = KnowledgeIngestionJob(
                 source_app="knowfeed-app",
+                profile_key="markdown",
                 source_document_id=uuid.uuid4(),
                 source_document_version_id=uuid.uuid4(),
                 target_dataset="market-news",
@@ -263,7 +257,7 @@ async def test_migration_backfills_only_inflight_and_preserves_unknowns(db):
     assert await sql(db, "SELECT count(*) FROM knowledge_provider_operation") == 1
     assert (
         await sql(db, "SELECT operation_key FROM knowledge_provider_operation")
-        == f"upload:{service.upload_identity(jobs[1])}"
+        == f"upload:{indexes.upload_identity(jobs[1])}"
     )
     assert (
         await sql(db, "SELECT state FROM knowledge_provider_operation")
@@ -309,8 +303,20 @@ async def test_response_loss_recovers_without_repeating_remote_write(
     assert await runtime.consume(mid)
     assert not await runtime.consume(mid)
     assert (fake.creates, fake.uploads, fake.parses) == (0, 1, 1)
-    assert await sql(db, "SELECT status FROM knowledge_ingestion_job") == "succeeded"
-    assert await sql(db, "SELECT count(*) FROM knowledge_document_version") == 1
+    assert (
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "succeeded"
+    )
+    assert (
+        await sql(
+            db,
+            "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+        )
+        == 1
+    )
     assert (
         await sql(
             db,
@@ -343,26 +349,24 @@ async def test_new_retry_generation_cannot_bypass_unknown_parse(db, monkeypatch)
     runtime = DurableTasks(db, handlers=get_delivery_handlers())
     with pytest.raises(provider.ProviderOutcomeUnknown):
         await runtime.consume(await message(db))
-    # A stale provider read and an explicit force retry are not proof that the
-    # previous POST never executed. The old generation remains authoritative.
     fake.documents[0]["run"] = "UNSTART"
-    with pytest.raises(ValueError, match="not terminal: reconciliation_required"):
+    with pytest.raises(ValueError, match="cannot be retried"):
         async with db() as session:
-            await service.retry_ingestion_job(session, ingestion_id=job_id, force=True)
-    # Even if an operator reclassifies the domain status, the independent
-    # side-effect ledger must still prevent a duplicate parse submission.
-    await sql(db, "UPDATE knowledge_ingestion_job SET status='failed'")
-    async with db() as session:
-        await service.retry_ingestion_job(
-            session, ingestion_id=job_id, force=True, reason="test unknown outcome"
-        )
-    next_message = await sql(
+            await service.retry_ingestion_job(
+                session, ingestion_id=job_id, reason="stale"
+            )
+    # Even a forged failure cannot turn an unknown operation into a new one.
+    await sql(
         db,
-        "SELECT id FROM outbox_message WHERE deduplication_key LIKE :pattern",
-        pattern="%:1",
+        "UPDATE knowledge_ingestion_job SET status='failed' "
+        "WHERE profile_key='evidence'",
     )
-    with pytest.raises(provider.ProviderOutcomeUnknown, match="prior parse"):
-        await runtime.consume(next_message)
+    with pytest.raises(provider.ProviderOutcomeUnknown):
+        async with db() as session:
+            await service.retry_ingestion_job(
+                session, ingestion_id=job_id, reason="forged"
+            )
+    assert await sql(db, "SELECT count(*) FROM outbox_message") == 1
     assert fake.parses == fake.uploads == 1
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 0
 
@@ -374,7 +378,13 @@ async def test_remote_content_mismatch_does_not_confirm_upload(db, monkeypatch):
     await submit(db)
     runtime = DurableTasks(db, handlers=get_delivery_handlers())
     assert await runtime.consume(await message(db))
-    assert await sql(db, "SELECT count(*) FROM knowledge_document_version") == 0
+    assert (
+        await sql(
+            db,
+            "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+        )
+        == 0
+    )
     assert (
         await sql(
             db,
@@ -439,7 +449,10 @@ async def test_missing_dataset_is_not_created_by_ingestion(db, monkeypatch):
     assert await runtime.consume(await message(db))
     assert fake.creates == fake.uploads == fake.parses == 0
     assert (
-        await sql(db, "SELECT status FROM knowledge_ingestion_job")
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
         == "external_api_error"
     )
 
@@ -449,10 +462,11 @@ async def test_legacy_unknown_upload_is_blocked_before_provider_calls(db, monkey
     configure(monkeypatch, fake)
     job_id = await submit(db)
     async with db() as session:
-        job = await service.get_ingestion_job(session, job_id)
+        job = await session.get(KnowledgeIngestionJob, job_id)
+        assert job is not None
         session.add(
             KnowledgeProviderOperation(
-                operation_key=f"upload:{service.upload_identity(job)}",
+                operation_key=f"upload:{indexes.upload_identity(job)}",
                 intent={"migration": "20260911_0006"},
                 state="legacy_unknown",
                 receipt={},
@@ -497,7 +511,13 @@ async def test_expired_worker_cannot_write_receipt_after_replacement_completes(
     with pytest.raises(DeliveryLeaseLost):
         await old
     assert (fake.creates, fake.uploads, fake.parses) == (0, 1, 1)
-    assert await sql(db, "SELECT status FROM knowledge_ingestion_job") == "succeeded"
+    assert (
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "succeeded"
+    )
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 1
 
 
@@ -509,7 +529,7 @@ async def test_concurrent_dataset_requests_only_confirm_existing_target(db):
             return await provider.dataset(
                 session,
                 RAGFlowProvider(authorized_settings(), client=fake),
-                "market-news",
+                "default",
                 "scope",
                 authorized_settings(),
             )
@@ -529,7 +549,11 @@ async def test_retry_and_command_failure_restore_original_terminal_state(
     db, monkeypatch
 ):
     job_id = await submit(db)
-    await sql(db, "UPDATE knowledge_ingestion_job SET status='failed'")
+    await sql(
+        db,
+        "UPDATE knowledge_ingestion_job SET status='failed' "
+        "WHERE profile_key='evidence'",
+    )
 
     async def fail(*args, **kwargs):
         raise RuntimeError("queue unavailable")
@@ -540,41 +564,51 @@ async def test_retry_and_command_failure_restore_original_terminal_state(
     )
     with pytest.raises(RuntimeError):
         async with db() as session:
-            await service.retry_ingestion_job(session, ingestion_id=job_id)
-    assert await sql(db, "SELECT status FROM knowledge_ingestion_job") == "failed"
+            await service.retry_ingestion_job(
+                session, ingestion_id=job_id, reason="failure"
+            )
     assert (
         await sql(
-            db, "SELECT metadata_json->>'retry_count' FROM knowledge_ingestion_job"
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "failed"
+    )
+    assert (
+        await sql(
+            db,
+            "SELECT status_history->-1->'metadata'->>'retry' "
+            "FROM knowledge_ingestion_job "
+            "WHERE profile_key='evidence'",
         )
         is None
     )
     assert await sql(db, "SELECT count(*) FROM outbox_message") == 1
 
 
-class Index:
-    def __init__(self, dataset_id):
-        self.dataset_id = dataset_id
-
-    async def find_datasets(self, name):
-        from app.application.ports.knowledge_provider import ProviderDataset
-
-        return [ProviderDataset(self.dataset_id, name)]
-
-
 async def test_new_binding_has_its_own_verified_receipt(db):
     import json
 
-    from app.application.services.provider_delivery import dataset
+    from app.infrastructure.messaging.provider_delivery import dataset
 
-    key = "market-news"
+    def index(identifier, name):
+        fake = Provider()
+        fake.datasets = [{"id": identifier, "name": name}]
+        return RAGFlowProvider(authorized_settings(), client=fake)
+
+    key = "default"
     settings = authorized_settings()
     async with db() as session:
-        old = await dataset(session, Index("dataset-1"), key, "tenant", settings)
+        old = await dataset(
+            session, index("dataset-1", "market-news"), key, "tenant", settings
+        )
     assert old.id == "dataset-1"
     bindings = {key: {"dataset_id": "new-id", "dataset_name": key}}
     rebound = settings.model_copy(
         update={"ingestion_dataset_bindings": json.dumps(bindings)}
     )
     async with db() as session:
-        actual = await dataset(session, Index("new-id"), key, "tenant", rebound)
+        actual = await dataset(
+            session, index("new-id", "default"), key, "tenant", rebound
+        )
         assert actual.id == "new-id"

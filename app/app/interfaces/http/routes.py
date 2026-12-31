@@ -2,9 +2,6 @@ from fastapi import APIRouter, Depends
 
 from app.interfaces.endpoints.classification_sync import router as classification_router
 from app.interfaces.endpoints.knowledge_routes import (
-    internal_router as knowledge_internal_router,
-)
-from app.interfaces.endpoints.knowledge_routes import (
     router as knowledge_admin_router,
 )
 from app.interfaces.endpoints.library_favorites import router as favorites_router
@@ -40,7 +37,6 @@ from app.interfaces.http.internal.owner_grants import router as grants_router
 from app.interfaces.http.internal.visit_topics import router as visit_topics_router
 from app.interfaces.http.middleware.auth import require_knowbase_admin
 from app.interfaces.http.web.auth import router as web_auth_router
-from app.interfaces.http.web.citations import router as citations_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.platform_preferences import router as preferences_router
 from app.interfaces.http.web.subscription_orders import (
@@ -56,13 +52,11 @@ router.include_router(desk_router)
 router.include_router(web_auth_router)
 router.include_router(admin_diagnostics_router)
 router.include_router(delivery_metrics_router)
-router.include_router(citations_router)
 router.include_router(web_cross_app_router)
 router.include_router(
     knowledge_admin_router,
     dependencies=[Depends(require_knowbase_admin)],
 )
-router.include_router(knowledge_internal_router)
 # 用户资料：数据第四版 user-data/v2（SDD 0043）
 router.include_router(user_library_router)
 router.include_router(classification_router)

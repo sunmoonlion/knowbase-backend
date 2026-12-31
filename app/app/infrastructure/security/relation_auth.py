@@ -18,7 +18,7 @@ Casdoor 给 client_credentials 令牌的 aud）、`_SUBJECT_ALLOWLIST`
 
 签名、签发方、有效期用模板的 OIDC 客户端核（与浏览器登录同一个 Casdoor、同一套
 密钥）。部署下发的 `_CASDOOR_APPLICATION`、`_DISCOVERY_URL`、`_BACKCHANNEL_ENDPOINT`
-这里不用。knowfeed 摄入、knowbench 检索仍走老的 INTERNAL_AUTH_*、RETRIEVAL_AUTH_*。
+这里不用。
 """
 
 from __future__ import annotations

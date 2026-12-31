@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import Protocol
 
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
+from app.domain.evidence_search import Lookup, SearchResult
 from app.domain.method_reads import (
     MethodReadConsent,
     MethodReadReceipt,
@@ -85,9 +87,9 @@ class UserRunRepository(Protocol):
 
     async def page_count(self, rendition_id: str) -> int: ...
 
-    async def search_pages(
-        self, rendition_ids: list[str], terms: list[str], limit: int
-    ) -> list[tuple[str, Page]]: ...
+    async def search_evidence(
+        self, request: Lookup, now: Callable[[], datetime]
+    ) -> SearchResult: ...
 
     async def add_fact_batch(
         self,

@@ -6,8 +6,9 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.reading_index import unavailable_index
 from app.domain.table_format import Row, sheets_of
 from app.domain.user_data import UserDataError, conflict, refused
 from app.domain.user_library import ContentVersion
@@ -25,14 +26,55 @@ class ReadWindow(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
     rendition: ReadingPin | None = None
-    sheet: int = Field(0, ge=0, lt=50)
-    seek: int | None = Field(None, ge=1)
-    term: str = Field("", max_length=128)
-    field: int | None = Field(None, ge=0, lt=200)
-    sort: int | None = Field(None, ge=0, lt=200)
+    sheet: int = Field(default=0, ge=0, lt=50)
+    seek: int | None = Field(default=None, ge=1)
+    search_id: UUID | None = Field(default=None, strict=False)
+    term: str = Field(default="", max_length=128)
+    field: int | None = Field(default=None, ge=0, lt=200)
+    sort: int | None = Field(default=None, ge=0, lt=200)
     descending: bool = False
-    offset: int = Field(0, ge=0, le=100000)
-    limit: int = Field(20, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=100000)
+    limit: int = Field(default=20, ge=1, le=50)
+
+    @model_validator(mode="after")
+    def position_without_filters(self) -> "ReadWindow":
+        if self.seek is not None and (
+            self.offset
+            or self.sort is not None
+            or self.descending
+            or self.term
+            or self.field is not None
+            or self.search_id
+        ):
+            raise ValueError("open a position without filters")
+        return self
+
+
+class SearchReceipt(BaseModel):
+    rendition: ReadingPin | None
+    index: UUID
+    offset: int
+    total: int
+    scanned: int
+    returned: list[int]
+
+
+def covered_text(content: bytes | TextReading | list[Page], body: str) -> bool:
+    if isinstance(content, TextReading):
+        return content.body == body
+    if isinstance(content, bytes):
+        try:
+            return content.decode("utf-8-sig").strip() == body.strip()
+        except UnicodeError:
+            return False
+    # Only locate pages whose complete text occurs in the approved body, in order.
+    cursor = 0
+    for page in content:
+        start = body.find(page.text, cursor)
+        if start < 0:
+            return False
+        cursor = start + len(page.text)
+    return True
 
 
 class ReadingRow(BaseModel):
@@ -96,7 +138,10 @@ def _too_large() -> UserDataError:
 
 
 def reading_page(
-    version: ContentVersion, content: bytes | TextReading | list[Page], q: ReadWindow
+    version: ContentVersion,
+    content: bytes | TextReading | list[Page],
+    q: ReadWindow,
+    match: bool | SearchReceipt | None = None,
 ) -> ReadingPage:
     table = False
     paged = False
@@ -123,6 +168,8 @@ def reading_page(
         if isinstance(content, TextReading):
             content = content.body.encode("utf-8")
         media = "text/plain"
+    if not table and q.term and not q.search_id:
+        raise refused("search_id_required", "supply a text search identifier")
     if isinstance(content, bytes) and len(content) > 8 * 1024 * 1024:
         raise _too_large()
     names = [""]
@@ -177,7 +224,20 @@ def reading_page(
     if any(i is not None and i >= width for i in (q.sort, q.field)):
         raise refused("unknown_column", "unknown column")
     scanned = len(rows)
-    if q.term:
+    if isinstance(match, SearchReceipt):
+        positions = {n: v for n, v in rows}
+        if (
+            table
+            or scanned != match.scanned
+            or any(n not in positions for n in match.returned)
+        ):
+            raise conflict("locator_changed", "original positions unavailable")
+        rows = [(n, positions[n]) for n in match.returned]
+    elif q.term:
+        if not table and match is None:
+            raise unavailable_index()
+        if match is False:
+            rows = []
         needle = q.term.casefold()
         rows = [
             (n, v)
@@ -193,14 +253,6 @@ def reading_page(
         rows.reverse()
     offset = q.offset
     if q.seek is not None:
-        if (
-            q.offset
-            or q.sort is not None
-            or q.descending
-            or q.term
-            or q.field is not None
-        ):
-            raise refused("locator_invalid", "open a position without filters")
         found = next(
             (i for i, (number, _) in enumerate(rows) if number == q.seek), None
         )
@@ -213,7 +265,8 @@ def reading_page(
     if sum(len(v or "") for r in result for v in r.values) > 512000:
         raise _too_large()
     return ReadingPage(
-        offset=offset,
+        read_id=q.search_id or uuid4(),
+        offset=match.offset if isinstance(match, SearchReceipt) else offset,
         version_no=version.version_no,
         sha256=version.sha256,
         kind="pages" if paged else "table" if table else "lines",
@@ -223,5 +276,5 @@ def reading_page(
         columns=columns,
         rows=result,
         scanned=scanned,
-        total=len(rows),
+        total=match.total if isinstance(match, SearchReceipt) else len(rows),
     )

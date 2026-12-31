@@ -122,6 +122,16 @@ class World:
             return {"error": response.json()["detail"]}
         return response.json()["output"]
 
+    async def searchable(self, db, material, monkeypatch):
+        from index_support import publish_indexes
+
+        grant = await self.claim(material, "text")
+        content = "\n".join(row["text"] for row in PAGES)
+        await self.runs.write_rendition(
+            "knowfeed", grant.id, "text", "pdf-text-1", content.encode()
+        )
+        return await publish_indexes(db, monkeypatch)
+
     async def claim(self, material, kind):
         return await self.runs.issue_processing(
             "knowfeed", incoming(material.id, 1, report_origin(), kind)
@@ -202,7 +212,9 @@ async def test_retired_data_mcp_has_no_route():
         ).status_code == 422
 
 
-async def test_a_run_reads_pinned_inputs_facts_and_evidence_with_sources(world):
+async def test_a_run_reads_pinned_inputs_facts_and_evidence_with_sources(
+    world, db, monkeypatch
+):
     material, version = await world.publish()
     await world.runs.grant_by_user(
         "alice",
@@ -233,6 +245,7 @@ async def test_a_run_reads_pinned_inputs_facts_and_evidence_with_sources(world):
     assert facts["facts"][0]["source"]["page"] == 88
     margin = await world.facts(name="query_metric", metric="gross_margin", run="task-1")
     assert Decimal(margin["values"][0]["value"]) == Decimal("0.8")
+    await world.searchable(db, material, monkeypatch)
     found = await world.facts(name="search_evidence", run="task-1", query="渠道库存")
     assert found["passages"][0]["source"]["page"] == 88
     # 别人的令牌拿同一个 run：读不到
@@ -248,7 +261,7 @@ async def test_a_run_reads_pinned_inputs_facts_and_evidence_with_sources(world):
     assert "not an input" in stranger["error"]
 
 
-async def test_market_lookup_and_sessions(world):
+async def test_market_lookup_and_sessions(world, db, monkeypatch):
     material, _ = await world.publish()
     ranked = await world.facts(scope="market", codes=["IS.REVENUE"], order="value_desc")
     assert [f["subject"] for f in ranked["facts"]] == ["600519.SH"]
@@ -265,6 +278,7 @@ async def test_market_lookup_and_sessions(world):
         name="read_input", session=session.id, material_id=material.id, what="pages"
     )
     assert read["total_pages"] == 2
+    await world.searchable(db, material, monkeypatch)
     evidence = await world.facts(
         name="search_evidence", session=session.id, query="营业收入"
     )
@@ -480,7 +494,9 @@ async def test_market_scope_goes_through_the_one_gate(db):
     assert "error" in refused
 
 
-async def test_search_evidence_narrows_by_description_dimensions(world):
+async def test_search_evidence_narrows_by_description_dimensions(
+    world, db, monkeypatch
+):
     """先圈后找：圈的那一步按描述的维度（所有者 10-27「保证到时可以按维度过滤
     检索」）。"""
     material, version = await world.publish()
@@ -495,6 +511,7 @@ async def test_search_evidence_narrows_by_description_dimensions(world):
             )
         ],
     )
+    await world.searchable(db, material, monkeypatch)
     everything = await world.facts(
         name="search_evidence", run="task-3", query="渠道库存"
     )

@@ -24,6 +24,10 @@ class ProviderProtocolError(ProviderError):
     pass
 
 
+class ProviderParseDeadline(ProviderError):
+    """Elapsed observation window. The remote parse may still be running."""
+
+
 class ProviderParseError(ProviderError):
     pass
 
@@ -34,10 +38,6 @@ class ProviderParseCancelledError(ProviderParseError):
 
 class ProviderOutcomeUnknown(ProviderError):
     """No verified receipt: absence never authorizes another remote write."""
-
-
-class ArtifactError(ProviderError):
-    pass
 
 
 class ParseStatus(StrEnum):

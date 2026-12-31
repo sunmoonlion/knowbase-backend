@@ -94,23 +94,6 @@ forbidden_modules = [
     "app.tasks",
     "app.cli",
 ]
-# 旧账的放行清单：只减不增，还掉一条删一条。
-ignore_imports = [
-    # 本仓的（2026-09-13 之前）：入库、检索、投递。账本 A8，等集群迁移完成。
-    "app.application.services.ingestion_authorization -> app.infrastructure.external.knowledge_provider",
-    "app.application.services.ingestion_authorization -> app.infrastructure.models.knowledge",
-    "app.application.services.ingestion_execution -> app.infrastructure.messaging.durable_delivery",
-    "app.application.services.ingestion_execution -> app.infrastructure.models.knowledge",
-    "app.application.services.knowledge_ingestion_service -> app.infrastructure.external.artifact_content",
-    "app.application.services.knowledge_ingestion_service -> app.infrastructure.external.knowledge_provider",
-    "app.application.services.knowledge_ingestion_service -> app.infrastructure.external.ragflow",
-    "app.application.services.knowledge_ingestion_service -> app.infrastructure.models.knowledge",
-    "app.application.services.knowledge_retrieval_service -> app.infrastructure.external.knowledge_provider",
-    "app.application.services.knowledge_retrieval_service -> app.infrastructure.models.knowledge",
-    "app.application.services.provider_delivery -> app.infrastructure.external.artifact_content",
-    "app.application.services.provider_delivery -> app.infrastructure.external.knowledge_provider",
-    "app.application.services.provider_delivery -> app.infrastructure.models.knowledge",
-]
 
 [[tool.importlinter.contracts]]
 id = "interface-surfaces-independent"
@@ -151,11 +134,3 @@ forbidden_modules = [
     "sqlite3",
 ]
 allow_indirect_imports = true
-# 旧账的放行清单：只减不增，还掉一条删一条。
-ignore_imports = [
-    # 本仓的（2026-09-13 之前）：入库、检索、投递。账本 A8，等集群迁移完成。
-    "app.application.services.ingestion_execution -> sqlalchemy",
-    "app.application.services.knowledge_ingestion_service -> sqlalchemy",
-    "app.application.services.knowledge_retrieval_service -> sqlalchemy",
-    "app.application.services.provider_delivery -> sqlalchemy",
-]

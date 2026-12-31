@@ -6,7 +6,7 @@ from app.infrastructure.messaging.durable_tasks import Handler
 
 
 async def ingest(session, payload):
-    from app.application.services.knowledge_ingestion_service import (
+    from app.infrastructure.messaging.index_delivery import (
         process_ingestion_job,
     )
 

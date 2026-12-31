@@ -6,6 +6,7 @@ media_type）缓存当前版本；内容版本、使用权、改动记录在各�
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -30,6 +31,12 @@ from app.domain.display import (
     PreferenceDecision,
 )
 from app.domain.knowledge_identity import SourcePage
+from app.domain.library_reader import (
+    ReadingPage,
+    ReadWindow,
+    SearchReceipt,
+    reading_page,
+)
 from app.domain.library_search import (
     READING_KINDS,
     ListedEntry,
@@ -37,6 +44,7 @@ from app.domain.library_search import (
     ShelfWindow,
 )
 from app.domain.personal_table import TablePage, TableWindow
+from app.domain.reading_index import unavailable_index
 from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.user_data import conflict, not_found, refused
 from app.domain.user_library import (
@@ -54,6 +62,7 @@ from app.domain.user_library import (
     ShelfEntry,
     Use,
 )
+from app.domain.user_readings import Page, TextReading
 from app.domain.vocabulary import class_of
 from app.infrastructure.models.user_data import (
     ApprovedReading,
@@ -77,6 +86,7 @@ from app.infrastructure.repositories import (
     library_search,
     personal_table,
     platform_consent,
+    reading_indexes,
     reading_orders,
 )
 from app.infrastructure.repositories.classification import catalog
@@ -181,10 +191,6 @@ def _version(row: UserDataVersion) -> ContentVersion:
         created_by=row.created_by,
         disclosed_on=row.disclosed_on,
         source_url=row.source_url,
-        ragflow_dataset_id=getattr(row, "ragflow_dataset_id", None),
-        ragflow_document_id=getattr(row, "ragflow_document_id", None),
-        ragflow_job_id=getattr(row, "ragflow_job_id", None),
-        ragflow_status=getattr(row, "ragflow_status", None),
     )
 
 
@@ -865,80 +871,176 @@ class SqlUserLibraryRepository:
                 for r in rows.scalars()
             ]
 
+    async def search_receipt(
+        self, subject: str, entry: ListedEntry, key: uuid.UUID
+    ) -> SearchReceipt:
+        async with self._sessions()() as session:
+            event = await session.get(UserDataRead, key)
+            if (
+                not event
+                or event.reader != subject
+                or event.app != "knowbase"
+                or str(event.item_id) != entry.material.id
+                or event.version_no != entry.version.version_no
+                or event.sha256 != entry.version.sha256
+                or not event.reading
+                or event.reading.get("holding") != entry.holding.id
+                or not event.reading.get("index")
+            ):
+                raise not_found("search")
+            return SearchReceipt.model_validate(event.reading)
+
+    async def read_page(
+        self,
+        subject: str,
+        entry: ListedEntry,
+        query: ReadWindow,
+        content: bytes | TextReading | list[Page],
+        at: datetime,
+        receipt: SearchReceipt | None,
+    ) -> ReadingPage:
+        async with self._sessions()() as session:
+            index = None
+            match: bool | SearchReceipt | None = receipt
+            if receipt:
+                index = receipt.index
+            elif query.search_id:
+                index, match = await reading_indexes.web_match(
+                    session, entry, subject, query, content
+                )
+            result = await asyncio.to_thread(
+                reading_page, entry.version, content, query, match
+            )
+            evidence = {**result.evidence(query), "holding": entry.holding.id}
+            if index:
+                evidence.update(
+                    index=str(index), total=result.total, offset=result.offset
+                )
+            await self._save_read(
+                session,
+                at,
+                subject,
+                "knowbase",
+                entry,
+                "rendition" if query.rendition else "content",
+                None,
+                result.read_id,
+                evidence,
+                receipt is not None,
+            )
+            return result
+
     async def record_read(
         self,
-        *,
-        owner: str,
-        material_id: str,
-        version_no: int,
-        sha256: str,
-        reader: str,
-        operation: str,
-        acting_app: str | None,
         at: datetime,
-        holding_id: str,
+        reader: str,
+        actor: str | None,
+        entry: ShelfEntry,
+        operation: str,
+        *,
         display_id: str | None = None,
         read_id: uuid.UUID | None = None,
         reading: dict[str, object] | None = None,
     ) -> None:
-        """读数留痕：只记编号不记内容；app 记代办这次读的应用。"""
         async with self._sessions()() as session:
-            key = uuid.UUID(material_id)
-            # Fetching and parsing may outlive permission. Serialize final release
-            # with changes to the item and the exact version's holdings.
-            held = await library_search.lock_materials(
-                session, reader, [(key, version_no)]
+            await self._save_read(
+                session,
+                at,
+                reader,
+                actor,
+                entry,
+                operation,
+                display_id,
+                read_id,
+                reading,
+                False,
             )
-            if not any(
-                str(row.id) == holding_id and row.sha256 == sha256 for row in held
+
+    async def _save_read(
+        self,
+        session: AsyncSession,
+        at: datetime,
+        reader: str,
+        actor: str | None,
+        entry: ShelfEntry,
+        operation: str,
+        display_id: str | None,
+        read_id: uuid.UUID | None,
+        reading: dict[str, object] | None,
+        replay: bool,
+    ) -> None:
+        key = uuid.UUID(entry.material.id)
+        holding_id = entry.holding.id
+        version_no = entry.version.version_no
+        sha256 = entry.version.sha256
+        # Fetching and parsing may outlive permission. Serialize final release
+        # with changes to the item and the exact version's holdings.
+        held = await library_search.lock_materials(session, reader, [(key, version_no)])
+        if not any(str(row.id) == holding_id and row.sha256 == sha256 for row in held):
+            raise not_found()
+        if reading and (pin := reading.get("rendition")):
+            if not isinstance(pin, dict) or not await session.scalar(
+                select(UserDataRendition.id)
+                .join(ApprovedReading)
+                .join(
+                    UserDataVersion,
+                    UserDataVersion.id == UserDataRendition.version_id,
+                )
+                .where(
+                    UserDataVersion.item_id == key,
+                    UserDataVersion.version_no == version_no,
+                    UserDataRendition.kind == pin["kind"],
+                    UserDataRendition.rendition_no == pin["rendition_no"],
+                    UserDataRendition.status == "ready",
+                    UserDataRendition.sha256 == pin["sha256"],
+                )
+                .with_for_update(read=True)
+            ):
+                raise not_found("rendition")
+        if display_id:
+            shown = await session.get(
+                UserDataUse, uuid.UUID(display_id), with_for_update=True
+            )
+            if (
+                not shown
+                or shown.withdrawn_at
+                or shown.subject != reader
+                or shown.item_id != key
+                or (shown.use != "market" and shown.version_no != version_no)
             ):
                 raise not_found()
-            if reading and (pin := reading.get("rendition")):
-                if not isinstance(pin, dict) or not await session.scalar(
-                    select(UserDataRendition.id)
-                    .join(ApprovedReading)
-                    .join(
-                        UserDataVersion,
-                        UserDataVersion.id == UserDataRendition.version_id,
-                    )
-                    .where(
-                        UserDataVersion.item_id == key,
-                        UserDataVersion.version_no == version_no,
-                        UserDataRendition.kind == pin["kind"],
-                        UserDataRendition.rendition_no == pin["rendition_no"],
-                        UserDataRendition.status == "ready",
-                        UserDataRendition.sha256 == pin["sha256"],
-                    )
-                    .with_for_update(read=True)
-                ):
-                    raise not_found("rendition")
-            if display_id:
-                shown = await session.get(
-                    UserDataUse, uuid.UUID(display_id), with_for_update=True
-                )
-                if (
-                    not shown
-                    or shown.withdrawn_at
-                    or shown.subject != reader
-                    or shown.item_id != key
-                    or (shown.use != "market" and shown.version_no != version_no)
-                ):
-                    raise not_found()
-            session.add(
-                UserDataRead(
-                    id=read_id or uuid.uuid4(),
-                    at=at,
-                    owner_subject=owner,
-                    app=acting_app,
-                    item_id=uuid.UUID(material_id),
-                    version_no=version_no,
-                    sha256=sha256,
-                    reader=reader,
-                    operation=operation,
-                    reading=reading,
-                )
+        if reading and (index := reading.get("index")):
+            current = await reading_indexes.approved_source(
+                session, uuid.UUID(str(index)), lock=True
             )
-            await session.commit()
+            if (
+                not current
+                or current.material != key
+                or current.version_no != version_no
+            ):
+                raise unavailable_index()
+            if replay:
+                return
+            source, _ = await reading_indexes.ready_text(
+                session, current.version, "web", lock=True
+            )
+            if source != current:
+                raise unavailable_index()
+        session.add(
+            UserDataRead(
+                id=read_id or uuid.uuid4(),
+                at=at,
+                owner_subject=entry.material.owner,
+                app=actor,
+                item_id=key,
+                version_no=version_no,
+                sha256=sha256,
+                reader=reader,
+                operation=operation,
+                reading=reading,
+            )
+        )
+        await session.commit()
 
     async def remove(self, material_id: str, subject: str, at: datetime) -> None:
         """所有者在栏里删：逻辑删，所有者的使用权结束；买家的使用权与内容都不动。"""

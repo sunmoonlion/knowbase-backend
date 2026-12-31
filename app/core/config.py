@@ -182,23 +182,6 @@ class Settings(BaseSettings):
         default=False, validation_alias="CELERY_TASK_TOPOLOGY_PREDECLARED"
     )
 
-    # Knowfeed -> Knowbase ingestion resource boundary.
-    internal_auth_casdoor_application: str = "sunmoonai-knowfeed-knowbase-ingest"
-    internal_auth_discovery_url: str | None = None
-    internal_auth_backchannel_endpoint: str | None = None
-    internal_auth_audience: str | None = None
-    internal_auth_subject_allowlist: str = ""
-    internal_auth_required_scope: str = "knowbase:ingest"
-
-    # Knowbench -> Knowbase retrieval resource boundary.
-    retrieval_auth_casdoor_application: str = "sunmoonai-knowbench-knowbase-retrieve"
-    retrieval_auth_discovery_url: str | None = None
-    retrieval_auth_backchannel_endpoint: str | None = None
-    retrieval_auth_audience: str | None = None
-    retrieval_auth_subject_allowlist: str = ""
-    retrieval_auth_required_scope: str = "knowbase:retrieve"
-
-    # Knowledge providers and upstream artifact policy.
     # 服务函数验工作台签发的 ES256 调用票据，aud=knowbase-function。
     knowbase_mcp_jwt_public_key: str | None = None
     knowbase_mcp_jwt_issuer: str | None = None
@@ -220,14 +203,8 @@ class Settings(BaseSettings):
         allow_inf_nan=False,
         validation_alias="RAGFLOW_PARSE_POLL_INTERVAL_SECONDS",
     )
-    retrieval_dataset_allowlist: str = Field(
-        default="default", validation_alias="RETRIEVAL_DATASET_ALLOWLIST"
-    )
     ingestion_dataset_bindings: str = Field(
         default="{}", validation_alias="INGESTION_DATASET_BINDINGS"
-    )
-    retrieval_default_tenant_id: str = Field(
-        default="sunmoonai", validation_alias="RETRIEVAL_DEFAULT_TENANT_ID"
     )
     retrieval_provider_timeout_seconds: float = Field(
         default=15.0,
@@ -235,35 +212,26 @@ class Settings(BaseSettings):
         le=120,
         validation_alias="RETRIEVAL_PROVIDER_TIMEOUT_SECONDS",
     )
-    s3_endpoint: str | None = Field(default=None, validation_alias="S3_ENDPOINT")
-    s3_region: str = Field(default="us-east-1", validation_alias="S3_REGION")
-    s3_access_key_id: str | None = Field(
-        default=None, validation_alias="S3_ACCESS_KEY_ID"
+    web_index_url: str | None = Field(
+        default=None, pattern=r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
     )
-    s3_secret_access_key: str | None = Field(
-        default=None, validation_alias="S3_SECRET_ACCESS_KEY"
+    web_index_name: str | None = Field(
+        default=None, pattern=r"^[a-z][a-z0-9_-]{0,119}$"
     )
-    s3_force_path_style: bool = Field(
-        default=True, validation_alias="S3_FORCE_PATH_STYLE"
-    )
-    artifact_s3_allowed_buckets: str = Field(
-        default="development-knowfeed-originals",
-        validation_alias="ARTIFACT_S3_ALLOWED_BUCKETS",
-    )
-    artifact_s3_allowed_prefixes: str = Field(
-        default="knowfeed/original/",
-        validation_alias="ARTIFACT_S3_ALLOWED_PREFIXES",
-    )
-    artifact_max_size_bytes: int = Field(
-        default=52_428_800,
-        ge=1,
-        le=52_428_800,
-        validation_alias="ARTIFACT_MAX_SIZE_BYTES",
-    )
-    artifact_allowed_content_types: str = Field(
-        default="text/markdown,text/plain",
-        validation_alias="ARTIFACT_ALLOWED_CONTENT_TYPES",
-    )
+    web_index_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    web_index_read_key: str | None = Field(default=None, repr=False)
+    web_index_write_key: str | None = Field(default=None, repr=False)
+
+    @model_validator(mode="after")
+    def web_target(self) -> Settings:
+        binding = (self.web_index_url, self.web_index_name, self.web_index_id)
+        if any(
+            (*binding, self.web_index_read_key, self.web_index_write_key)
+        ) and not all(binding):
+            raise ValueError(
+                "web index requires the endpoint, name and immutable index ID"
+            )
+        return self
 
     @field_validator("cross_app_sources_json")
     @classmethod
@@ -735,38 +703,8 @@ class Settings(BaseSettings):
             raise ValueError("CASDOOR discovery is required for service identity")
 
     @property
-    def internal_auth_subjects(self) -> frozenset[str]:
-        return frozenset(self._split_csv(self.internal_auth_subject_allowlist))
-
-    @property
-    def retrieval_auth_subjects(self) -> frozenset[str]:
-        return frozenset(self._split_csv(self.retrieval_auth_subject_allowlist))
-
-    @property
     def ragflow_enabled(self) -> bool:
         return bool(self.ragflow_api_base and self.ragflow_api_key)
-
-    @property
-    def retrieval_datasets(self) -> frozenset[str]:
-        return frozenset(self._split_csv(self.retrieval_dataset_allowlist))
-
-    @property
-    def artifact_bucket_allowlist(self) -> frozenset[str]:
-        return frozenset(self._split_csv(self.artifact_s3_allowed_buckets))
-
-    @property
-    def artifact_prefix_allowlist(self) -> tuple[str, ...]:
-        return tuple(
-            value.lstrip("/")
-            for value in self._split_csv(self.artifact_s3_allowed_prefixes)
-        )
-
-    @property
-    def artifact_content_type_allowlist(self) -> frozenset[str]:
-        return frozenset(
-            value.lower()
-            for value in self._split_csv(self.artifact_allowed_content_types)
-        )
 
     @property
     def celery_enabled(self) -> bool:

@@ -738,7 +738,7 @@ async def test_processing_reads_one_version_and_writes_renditions(world):
     )
 
 
-async def test_text_and_pages_live_in_postgres(world):
+async def test_text_and_pages_live_in_postgres(world, monkeypatch):
     """正文一行、按页文字每页一行，都在库里（0043 第五节，数据拓扑第 16.2 节）。"""
     material, v1 = await world.upload(
         ALICE, "report.pdf", b"%PDF-1.7\nexample", process=True
@@ -778,12 +778,12 @@ async def test_text_and_pages_live_in_postgres(world):
         (await claim(world.runs, material.id)).id,
         "text",
         "pdf-text-1",
-        "正文".encode(),
+        "正文\n第三页：渠道库存".encode(),
         title="2025 年年度报告",
         published_on=date(2026, 3, 28),
     )
     assert text.sha256 == text_digest(
-        TextReading("正文", "2025 年年度报告", date(2026, 3, 28))
+        TextReading("正文\n第三页：渠道库存", "2025 年年度报告", date(2026, 3, 28))
     )
     again = await historical_revision(world.db, v1, "pages", "new")
     assert again.rendition_no == 2
@@ -820,13 +820,22 @@ async def test_text_and_pages_live_in_postgres(world):
     got = await world.runs.read_reading(
         "knowbench", "r", run.id, material.id, 1, "text"
     )
-    assert got.text == TextReading("正文", "2025 年年度报告", date(2026, 3, 28))
-
-    hits, searched = await world.runs.search_pages(
-        "knowbench", "r", [(run, run.items[0])], ["渠道", "没有的词"]
+    assert got.text == TextReading(
+        "正文\n第三页：渠道库存", "2025 年年度报告", date(2026, 3, 28)
     )
-    assert searched == 1
-    assert [(h.rendition.rendition_no, p.number) for h, p in hits] == [(1, 3)]
+
+    from uuid import uuid4
+
+    from index_support import publish_indexes
+
+    await publish_indexes(world.db, monkeypatch)
+    result = await world.runs.search_evidence(
+        "knowbench", ALICE, uuid4(), [(run, run.items[0])], "渠道 没有的词", 5
+    )
+    assert result.materials_searched == 1
+    assert [(h.source.reading, h.source.page) for h in result.passages] == [
+        ("pages/1", 3)
+    ]
 
     # 依法清除：库里的读法内容一起删
     await world.runs.purge_material(

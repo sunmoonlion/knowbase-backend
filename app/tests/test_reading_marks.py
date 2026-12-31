@@ -3,6 +3,8 @@
 import asyncio
 from uuid import uuid4
 
+from test_index_reader_db import deliver_text, published
+from test_index_reader_db import engine as engine
 from test_library_web_http import WEB
 from test_library_web_http import api as api
 from test_library_web_http import db as db
@@ -14,16 +16,20 @@ def change(**fields):
     return {"operation": str(uuid4()), "expected": 0, **fields}
 
 
-async def test_only_returned_text_and_original_holding_can_be_marked(api):
+async def test_only_returned_text_and_original_holding_can_be_marked(api, db, engine):
     c, state, services = api
     lib = services.library
+    content = "first\n涨📈价\nlast".encode()
     item, ver = await lib.upload(
         "alice",
         "memo.txt",
-        "first\n涨📈价\nlast".encode(),
+        content,
+        process=True,
         license_="sale",
         attest=True,
     )
+    await deliver_text(services, content)
+    await published(db)
     old = await lib.purchase("alice", item.id, "bob", "first")
     await lib.purchase("alice", item.id, "bob", "second")
     path = f"{WEB}/materials/{item.id}/versions/1"
@@ -31,7 +37,7 @@ async def test_only_returned_text_and_original_holding_can_be_marked(api):
     read = await c.post(
         path + "/reader",
         params={"holding_id": old.id},
-        json={"sha256": ver.sha256, "term": "价"},
+        json={"sha256": ver.sha256, "term": "价", "search_id": str(uuid4())},
     )
     assert read.status_code == 200
     proof = read.json()["read_id"]

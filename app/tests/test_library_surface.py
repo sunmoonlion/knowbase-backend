@@ -1,4 +1,4 @@
-"""The library serves real citations and no sample work."""
+"""The real library and browser fixture both exclude retired routes."""
 
 import httpx
 import pytest
@@ -17,6 +17,7 @@ async def test_no_sample_work(server):
         ("POST", f"runs/{key}/actions"),
         ("GET", f"reference/sources/{key}"),
         ("GET", f"retrieved-sources/{key}"),
+        ("GET", f"citations/{key}/source"),
     )
     transport = httpx.ASGITransport(app=server)
     async with httpx.AsyncClient(
@@ -30,5 +31,3 @@ async def test_no_sample_work(server):
         assert (
             await client.get("http://testserver/api/auth/web/me")
         ).status_code == 401
-        if server is app:
-            assert (await client.get(f"citations/{key}/source")).status_code == 401

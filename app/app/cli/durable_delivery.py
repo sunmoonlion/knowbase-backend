@@ -18,9 +18,11 @@ async def run(args):
     postgres = get_postgres()
     await postgres.init()
     try:
-        delivery = DurableTasks(
-            postgres.session_factory, handlers=get_delivery_handlers()
-        )
+        handlers = get_delivery_handlers()
+        if args.command == "replay":
+            # Index exceptions are decided on the assigned intake case.
+            handlers.pop("knowledge.ingest.v1")
+        delivery = DurableTasks(postgres.session_factory, handlers=handlers)
         if args.command == "reconcile":
             return {"requeued": await delivery.reconcile()}
         if args.command == "replay":

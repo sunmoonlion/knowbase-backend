@@ -33,6 +33,7 @@ from sqlalchemy.orm import aliased
 
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.chart_of_accounts import CHART, standard_unit
+from app.domain.evidence_search import Lookup, SearchResult
 from app.domain.method_reads import (
     MethodRead,
     MethodReadConsent,
@@ -98,6 +99,7 @@ from app.infrastructure.models.user_data import (
 )
 from app.infrastructure.repositories import (
     authorizations,
+    evidence_search,
     handoff_readings,
     platform_consent,
     reading_content,
@@ -106,6 +108,7 @@ from app.infrastructure.repositories import (
     returned_facts,
     statement_tables,
 )
+from app.infrastructure.repositories.reading_indexes import record_indexes
 from app.infrastructure.repositories.user_library import (
     _rendition,
     _renditions,
@@ -380,6 +383,8 @@ class SqlUserRunRepository:
                 for p in pages
             )
             await session.flush()
+            if text is not None and selected:
+                await record_indexes(session, row.id)
             entity = _rendition(row, selected)
             await session.commit()
             return entity
@@ -408,35 +413,11 @@ class SqlUserRunRepository:
                 or 0
             )
 
-    async def search_pages(
-        self, rendition_ids: list[str], terms: list[str], limit: int
-    ) -> list[tuple[str, Page]]:
-        """含任一关键词的页（区分大小写，同 `str.count`）；每个读法独立限额。"""
-        if not rendition_ids or not terms:
-            return []
-        per_doc_limit = (
-            max(50, limit // len(rendition_ids)) if len(rendition_ids) <= 20 else 50
-        )
-        results: list[tuple[str, Page]] = []
+    async def search_evidence(
+        self, request: Lookup, now: Callable[[], datetime]
+    ) -> SearchResult:
         async with self._sessions()() as session:
-            for rid in rendition_ids:
-                uid = uuid.UUID(rid)
-                rows = await session.execute(
-                    select(
-                        UserDataPage.rendition_id, UserDataPage.page, UserDataPage.text
-                    )
-                    .where(
-                        UserDataPage.rendition_id == uid,
-                        or_(*(func.strpos(UserDataPage.text, t) > 0 for t in terms)),
-                    )
-                    .order_by(UserDataPage.page)
-                    .limit(per_doc_limit)
-                )
-                for r, n, t in rows.all():
-                    results.append((str(r), Page(n, t)))
-                    if len(results) >= limit:
-                        return results
-        return results
+            return await evidence_search.lookup(session, request, now)
 
     # —— 事实（抽好的表） ——
 

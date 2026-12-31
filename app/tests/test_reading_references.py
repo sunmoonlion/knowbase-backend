@@ -5,6 +5,8 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import update
+from test_index_reader_db import deliver_text, published
+from test_index_reader_db import engine as engine
 from test_library_web_http import INTERNAL, WEB
 from test_library_web_http import api as api
 from test_library_web_http import db as db
@@ -18,20 +20,24 @@ from app.infrastructure.security.user_token import require_user_owner
 PATH = WEB + "/reading-references"
 
 
-async def test_references_check_returned_range_and_individual_source(api, db):
+async def test_references_check_returned_range_and_individual_source(api, db, engine):
     c, state, services = api
     library = services.library
+    content = "private\n甲📈乙".encode()
     item, v = await library.upload(
-        "alice", "note.txt", "private\n甲📈乙".encode(), license_="sale", attest=True
+        "alice", "note.txt", content, process=True, license_="sale", attest=True
     )
+    await deliver_text(services, content)
+    await published(db)
     holding = await library.purchase("alice", item.id, "bob", "first")
     await library.purchase("alice", item.id, "bob", "second")
     state["user"] = "bob"
     read = await c.post(
         f"{WEB}/materials/{item.id}/versions/1/reader",
         params={"holding_id": holding.id},
-        json={"sha256": v.sha256, "term": "乙"},
+        json={"sha256": v.sha256, "term": "乙", "search_id": str(uuid4())},
     )
+    assert read.status_code == 200
     req = dict(
         read_id=read.json()["read_id"],
         operation=str(uuid4()),

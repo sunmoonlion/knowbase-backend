@@ -15,7 +15,6 @@ from test_durable_delivery_db import sql
 from test_knowledge_delivery_db import CONTENT, authorized_settings, message, submit
 
 from app.application.ports.knowledge_provider import (
-    ArtifactContent,
     ParseStatus,
     ProviderDataset,
     ProviderDocument,
@@ -24,11 +23,11 @@ from app.application.ports.knowledge_provider import (
     ProviderProtocolError,
     ProviderRetrievalResult,
 )
-from app.application.services import knowledge_ingestion_service as service
-from app.application.services import provider_delivery as delivery
-from app.application.services.ingestion_execution import guard_generation
+from app.infrastructure.messaging import index_delivery as service
+from app.infrastructure.messaging import provider_delivery as delivery
 from app.infrastructure.messaging.durable_tasks import DurableTasks
 from app.infrastructure.models.knowledge import KnowledgeIngestionJob
+from app.infrastructure.repositories.index_execution import guard_generation
 
 
 class MemoryIndex:
@@ -53,6 +52,7 @@ class MemoryIndex:
         return [self.document] if self.document else []
 
     async def get_document(self, dataset_id, document_id):
+        assert self.document
         assert (self.document.dataset_id, self.document.id) == (dataset_id, document_id)
         return self.document
 
@@ -72,6 +72,7 @@ class MemoryIndex:
 
     async def parse_document(self, dataset_id, document_id):
         self.parses += 1
+        assert self.document
         self.document = replace(self.document, parse_status=ParseStatus.SUCCEEDED)
 
     def ingestion_metadata(self, dataset, document):
@@ -84,11 +85,6 @@ class MemoryIndex:
 def configure(monkeypatch, index):
     monkeypatch.setattr(service, "get_settings", authorized_settings)
     monkeypatch.setattr(delivery, "create_provider", lambda _: index)
-
-    async def artifact(**unused):
-        return ArtifactContent("clean.md", CONTENT, "text/markdown")
-
-    monkeypatch.setattr(delivery, "resolve_artifact_content", artifact)
 
 
 def runtime(db, results):
@@ -125,7 +121,13 @@ async def test_non_ragflow_port_completes_journal_and_duplicate_inbox(db, monkey
         == 3
     )
     # The legacy external projection is intentionally NOT invoked by this test handler.
-    assert await sql(db, "SELECT count(*) FROM knowledge_document_version") == 0
+    assert (
+        await sql(
+            db,
+            "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+        )
+        == 0
+    )
 
 
 async def test_neutral_provider_unknown_write_recovers_without_upload_retry(
@@ -133,20 +135,11 @@ async def test_neutral_provider_unknown_write_recovers_without_upload_retry(
 ):
     index, results = MemoryIndex(lose_upload=True), []
     configure(monkeypatch, index)
-    job_id = await submit(db)
+    await submit(db)
     consumer, mid = runtime(db, results), await message(db)
     with pytest.raises(ProviderOutcomeUnknown):
         await consumer.consume(mid)
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 0
-    async with db() as session:
-        job = await session.get(KnowledgeIngestionJob, job_id)
-        document = await delivery.recover_upload_receipt(
-            session,
-            job=job,
-            settings=authorized_settings(),
-            document_id=index.document.id,
-        )
-        assert document == index.document
     assert index.uploads == 1 and index.parses == 0
     assert await consumer.consume(mid)
     assert index.uploads == 1 and index.parses == 1
@@ -156,18 +149,11 @@ async def test_neutral_provider_unknown_write_recovers_without_upload_retry(
 async def test_scope_change_rejects_old_receipt_without_new_write(db, monkeypatch):
     index, results = MemoryIndex(lose_upload=True), []
     configure(monkeypatch, index)
-    job_id = await submit(db)
+    await submit(db)
     with pytest.raises(ProviderOutcomeUnknown):
         await runtime(db, results).consume(await message(db))
     index.scope_value = "other-provider-or-tenant"
-    async with db() as session:
-        job = await session.get(KnowledgeIngestionJob, job_id)
-        with pytest.raises(ProviderProtocolError, match="scope changed"):
-            await delivery.recover_upload_receipt(
-                session,
-                job=job,
-                settings=authorized_settings(),
-                document_id=index.document.id,
-            )
+    with pytest.raises(ProviderProtocolError, match="tenant changed"):
+        await runtime(db, results).consume(await message(db))
     assert index.uploads == 1 and index.parses == 0
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 0

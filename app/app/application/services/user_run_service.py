@@ -31,6 +31,7 @@ from app.application.ports.user_runs import UserRunRepository
 from app.application.services.personal_filing import PersonalFilings
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.chart_of_accounts import METRICS
+from app.domain.evidence_search import Lookup, SearchResult, Target
 from app.domain.library_reader import ReadingPin
 from app.domain.method_reads import (
     MethodParentRequest,
@@ -119,11 +120,9 @@ OUTPUT_READERS = ("knowbench", "knowlab")
 # 专家与测试的运行方（knowbot-test-run 契约）：模型经它读数据
 RUNTIME_APP = "knowbench"
 PROCESSORS = ("knowfeed",)
-# knowfeed 写回的读法；扫描版与检索索引由 knowbase 经 RAGFlow 做（块 9）。
+# KnowFeed 仅交回原始读法。两种检索索引都从 KnowBase 核准的正文派生。
 # 表格的内容走事实批（write_facts），这里只收它没成的
 PROCESSOR_KINDS = ("text", "pages", "table")
-# 找证据时一次最多取多少页来打分（块 9 换成 RAGFlow 的混合检索）
-MAX_SEARCH_PAGES = 1000
 _FROZEN = re.compile(r"^expert:[A-Za-z0-9._-]{1,64}@[0-9][0-9.]{0,31}$")
 _PROVENANCE_KEYS = (
     "expert_id",
@@ -871,47 +870,63 @@ class UserRunService:
                 item, version, rendition, pages=tuple(pages), total_pages=total
             )
 
-    async def search_pages(
+    async def search_evidence(
         self,
-        executor_app: str,
-        reader: str,
+        executor: str,
+        beneficiary: str,
+        call_id: uuid.UUID,
         targets: list[tuple[RunGrant, GrantItem]],
-        terms: list[str],
-    ) -> tuple[list[tuple[Reading, Page]], int]:
-        """在这几项钉住的按页文字里找含任一关键词的页（数据 MCP 的 `search_evidence`）。
-
-        授权与读法的选法同 `read_reading`；还没有按页文字的跳过。命中的每份记一条读数
-        （同查事实：只记真交出去的那几份）。返回命中的页、找了几份。
-        """
-        now = self.now()
-        found: dict[str, tuple[RunGrant, Reading]] = {}
+        question: str,
+        limit: int,
+    ) -> SearchResult:
+        """Only a live grant may nominate an exact original for the evidence index."""
+        allowed: dict[str, Target] = {}
+        requested = set()
         for grant, item in targets:
             if (
-                grant.executor_app != executor_app
+                grant.executor_app != executor
+                or grant.beneficiary != beneficiary
                 or grant.method_only
-                or not grant.active(now)
+                or grant.scope != "content"
+                or grant.process == "processing"
+                or grant.platform_use
+                or not grant.active(self.now())
+                or grant.item(item.material_id, item.version_no) != item
             ):
                 continue
-            try:
-                version, rendition = await self._reading_of(grant, item, "pages")
-            except UserDataError:
+            pins = await self._pins(grant, item)
+            if not any(p.rendition_kind in {None, "pages", "text"} for p in pins):
                 continue
-            found[rendition.id] = (grant, Reading(item, version, rendition))
-        if not found or not terms:
-            return [], len(found)
-        hits: list[tuple[Reading, Page]] = []
-        logged: set[str] = set()
-        for rendition_id, page in await self.runs.search_pages(
-            list(found), terms, MAX_SEARCH_PAGES
-        ):
-            grant, reading = found[rendition_id]
-            if rendition_id not in logged:
-                logged.add(rendition_id)
-                await self._log(
-                    grant, reading.item, reading.version, reader, "rendition"
+            requested.add((item.material_id, item.version_no))
+            try:
+                checked = await self._check_item(
+                    grant.process,
+                    beneficiary,
+                    GrantRequestItem(pins[0], item.basis, item.basis_ref),
                 )
-            hits.append((reading, page))
-        return hits, len(found)
+                if checked != item:
+                    continue
+                version, body = await self._reading_of(grant, item, "text")
+                page_pin = next((p for p in pins if p.rendition_kind == "pages"), None)
+                if page_pin:
+                    _, pages = await self._reading_of(grant, item, "pages")
+                else:
+                    pages = await self.runs.current_reading(version.id, "pages")
+            except UserDataError as exc:
+                if exc.status not in (403, 404, 409):
+                    raise
+                continue
+            allowed.setdefault(version.id, Target(grant, version, body, pages))
+        if not allowed:
+            return SearchResult(
+                coverage="unavailable" if requested else "no_scope",
+                materials_searched=0,
+                passages=[],
+            )
+        return await self.runs.search_evidence(
+            Lookup(call_id, question, limit, len(requested), list(allowed.values())),
+            self.now,
+        )
 
     async def run_grants(
         self, executor_app: str, beneficiary: str, run_ref: str

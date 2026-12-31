@@ -22,7 +22,7 @@ def test_legacy_split_backend_shortcuts_are_absent() -> None:
 def test_interface_partition_and_dependency_direction_are_explicit() -> None:
     assert (ROOT / "app/interfaces/http/admin/auth.py").is_file()
     assert (ROOT / "app/interfaces/http/web/auth.py").is_file()
-    assert (ROOT / "app/interfaces/http/web/citations.py").is_file()
+    assert (ROOT / "app/interfaces/endpoints/library_web_routes.py").is_file()
     assert not (ROOT / "app/interfaces/http/web/interactions.py").exists()
     assert (ROOT / "app/bootstrap/api.py").is_file()
     assert (ROOT / "app/bootstrap/worker.py").is_file()
@@ -105,6 +105,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261231_0059_reading_correction.py",
         "20261231_0060_quality_acceptance.py",
         "20261231_0061_reading_return.py",
+        "20261231_0062_reading_index.py",
     ]
     previous = None
     for path in revisions:

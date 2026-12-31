@@ -414,10 +414,6 @@ class ContentVersion:
     created_by: str
     disclosed_on: date | None = None
     source_url: str | None = None
-    ragflow_dataset_id: str | None = None
-    ragflow_document_id: str | None = None
-    ragflow_job_id: str | None = None
-    ragflow_status: str | None = None
 
 
 @dataclass(frozen=True)

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 from app.application.services.call_rate import RateLimiter
 from app.application.services.user_library_service import UserLibraryService
@@ -32,7 +32,6 @@ log = logging.getLogger(__name__)
 
 MAX_TEXT_CHARS = 60_000
 MAX_PAGES = 30
-SNIPPET_CHARS = 300
 
 _RUN = {"type": "string", "description": "委托或测试编号（说明里给的）。"}
 _SESSION = {"type": "string", "description": "会话编号（会话里用这个，不给 run）。"}
@@ -202,12 +201,10 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "search_evidence": {
         "description": (
-            "Find passages in this run's pinned materials (or, in a session, the ones "
-            "already read). Narrow the materials first by their description: doc_type "
-            "(a type such as annual_report, or a class such as disclosure or "
-            "research), subjects, report period, disclosure dates, edition, topics, "
-            "industry, language, document attributes. Returns page snippets with "
-            "sources."
+            "Find original passages in the versions this run or session may search. "
+            "Description filters only narrow this scope. Check coverage and cite the "
+            "version, reading and page or line. A snippet does not establish that "
+            "the full document was read. An incomplete search cannot establish absence."
         ),
         "inputSchema": {
             "type": "object",
@@ -215,8 +212,8 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "run": _RUN,
                 "session": _SESSION,
                 "scope": {"enum": ["run"]},
-                "query": {"type": "string"},
-                "top_k": {"type": "integer"},
+                "query": {"type": "string", "minLength": 1, "maxLength": 2048},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": 20},
                 **_DIMENSIONS,
             },
             "required": ["query"],
@@ -509,15 +506,14 @@ class DataFunctions:
             ],
         }
 
-    async def _search_evidence(self, token: DataToken, args: dict[str, Any]) -> Any:
-        """在钉住的版本（会话里是读过的）的按页文字里按关键词找，回页级片段与出处。
-        按页文字在 knowbase 的 PostgreSQL 里，由库先挑出含关键词的页再打分。
-        块 9（RAGFlow 一版本一文档）上线后换成关键词加向量的混合检索。"""
+    async def _search_evidence(
+        self, token: DataToken, args: dict[str, Any]
+    ) -> dict[str, object]:
         runs = self.runs()
-        terms = [t for t in re.split(r"\s+", _text(args, "query")) if t]
-        if not terms:
+        question = _text(args, "query").strip()
+        if not question:
             raise DataFunctionError("query is empty")
-        top_k = min(max(_int(args, "top_k") or 5, 1), 20)
+        top_k = _int(args, "top_k") or 5
         narrow = _dimension_filter(args)
         catalog = (
             await runs.library.classification()
@@ -550,36 +546,15 @@ class DataFunctions:
                     ):
                         continue
                 targets.append((grant, item))
-        found, searched = await runs.search_pages(
-            token.executor, token.reader, targets, terms
+        result = await runs.search_evidence(
+            token.executor,
+            token.user,
+            UUID(token.function_call_id),
+            targets,
+            question,
+            top_k,
         )
-        hits: list[tuple[int, dict[str, Any]]] = []
-        for reading, page in found:
-            body = page.text
-            score = sum(body.count(t) for t in terms)
-            if not score:
-                continue
-            at = min(body.find(t) for t in terms if t in body)
-            start = max(at - SNIPPET_CHARS // 3, 0)
-            source = _source(
-                reading.item.material_id, reading.version, reading.rendition
-            )
-            hits.append(
-                (
-                    score,
-                    {
-                        "source": {**source, "page": page.number},
-                        "snippet": body[start : start + SNIPPET_CHARS],
-                        "score": score,
-                    },
-                )
-            )
-        hits.sort(key=lambda h: -h[0])
-        return {
-            "method": "keyword",
-            "materials_searched": searched,
-            "passages": [h for _, h in hits[:top_k]],
-        }
+        return result.model_dump(mode="json")
 
     async def _lookup(self, token: DataToken, args: dict[str, Any]) -> Any:
         key = DescriptionKey(

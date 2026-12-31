@@ -1,7 +1,7 @@
 """The single composition point for Knowledge provider configuration.
 
 Only RAGFlow is enabled in this release. A new implementation also requires
-explicit binding/journal migration and a retrieval-v1 contract decision.
+explicit migration of provider bindings, operation receipts and evidence references.
 """
 
 import hashlib

@@ -1,191 +1,69 @@
 from __future__ import annotations
 
-import uuid
-from datetime import datetime
+from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.services import (
-    knowledge_ingestion_service,
-    knowledge_retrieval_service,
-)
-from app.domain.security import Principal
-from app.infrastructure.security.service_auth import (
-    require_knowbase_ingest_service,
-    require_knowbase_retrieve_service,
-)
-from app.infrastructure.storage.postgres import get_db_session
-from app.interfaces.http.internal.host_guard import internal_host_only
-from app.interfaces.schemas.knowledge import (
-    KnowledgeIngestionCreate,
-    KnowledgeIngestionRead,
-    KnowledgeIngestionRetryRequest,
-    KnowledgeIngestionStatusUpdate,
+from app.application.dto.knowledge import (
+    IndexPage,
+    IndexReceipt,
+    IndexRequest,
     RAGFlowConfigCheckRead,
 )
-from app.interfaces.schemas.retrieval import (
-    KnowledgeRetrievalRequest,
-    KnowledgeRetrievalResponse,
-)
+from app.domain.security import Principal
+from app.infrastructure.external.ragflow import check_ragflow_config as probe_ragflow
+from app.infrastructure.repositories import index_cases
+from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.storage.postgres import get_db_session
+from app.interfaces.http.middleware.auth import require_knowbase_admin
+from core.config import get_settings
 
 router = APIRouter(prefix="/knowledge", tags=["知识入库"])
-internal_router = APIRouter(
-    prefix="/internal/v1/knowledge",
-    tags=["内部-知识入库"],
-    dependencies=[Depends(internal_host_only)],  # 公网地址来的当没有（审读第 1 条）
-)
-
-
-@router.post(
-    "/ingestions",
-    response_model=KnowledgeIngestionRead,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-async def submit_ingestion(
-    payload: KnowledgeIngestionCreate,
-    session: AsyncSession = Depends(get_db_session),
-):
-    try:
-        return await knowledge_ingestion_service.submit_ingestion(session, payload)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@internal_router.post(
-    "/ingestions",
-    response_model=KnowledgeIngestionRead,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-async def submit_internal_ingestion(
-    payload: KnowledgeIngestionCreate,
-    service_principal: Principal = Depends(require_knowbase_ingest_service),
-    session: AsyncSession = Depends(get_db_session),
-):
-    # The service principal is verified by the dependency and recorded in the
-    # accepted status journal; it is never accepted from the JSON payload.
-    try:
-        return await knowledge_ingestion_service.submit_ingestion(
-            session, payload, service_principal=service_principal
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@internal_router.post(
-    "/retrievals",
-    response_model=KnowledgeRetrievalResponse,
-    status_code=status.HTTP_200_OK,
-)
-async def retrieve_internal_knowledge(
-    payload: KnowledgeRetrievalRequest,
-    service_principal: Principal = Depends(require_knowbase_retrieve_service),
-    session: AsyncSession = Depends(get_db_session),
-):
-    return await knowledge_retrieval_service.retrieve_knowledge(
-        session,
-        payload,
-        service_principal=service_principal,
-    )
-
-
-@router.get("/ingestions", response_model=list[KnowledgeIngestionRead])
-async def list_ingestions(
-    source_app: str | None = Query(default=None),
-    source_document_id: uuid.UUID | None = Query(default=None),
-    source_document_version_id: uuid.UUID | None = Query(default=None),
-    target_dataset: str | None = Query(default=None),
-    ingestion_status: str | None = Query(default=None, alias="status"),
-    ragflow_document_id: str | None = Query(default=None),
-    idempotency_key: str | None = Query(default=None),
-    created_from: datetime | None = Query(default=None),
-    created_to: datetime | None = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-    session: AsyncSession = Depends(get_db_session),
-):
-    return await knowledge_ingestion_service.list_ingestion_jobs(
-        session,
-        source_app=source_app,
-        source_document_id=source_document_id,
-        source_document_version_id=source_document_version_id,
-        target_dataset=target_dataset,
-        status=ingestion_status,
-        ragflow_document_id=ragflow_document_id,
-        idempotency_key=idempotency_key,
-        created_from=created_from,
-        created_to=created_to,
-        limit=limit,
-        offset=offset,
-    )
 
 
 @router.get("/ragflow/config-check", response_model=RAGFlowConfigCheckRead)
 async def check_ragflow_config():
-    return await knowledge_ingestion_service.get_ragflow_config_check()
+    result = await probe_ragflow(get_settings())
+    return {
+        "enabled": result.enabled,
+        "reachable": result.reachable,
+        "has_default_embedding": result.has_default_embedding,
+        "ready": result.enabled and result.reachable and result.has_default_embedding,
+        "issues": result.issues,
+        "details": result.details,
+    }
 
 
-@router.get("/ingestions/{ingestion_id}", response_model=KnowledgeIngestionRead)
-async def get_ingestion(
-    ingestion_id: uuid.UUID, session: AsyncSession = Depends(get_db_session)
-):
-    job = await knowledge_ingestion_service.get_ingestion_job(session, ingestion_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="ingestion job not found")
-    return job
+Viewer = Annotated[Principal, Depends(require_knowbase_admin)]
+DB = Annotated[AsyncSession, Depends(get_db_session)]
 
 
-@router.post("/ingestions/{ingestion_id}/status", response_model=KnowledgeIngestionRead)
-async def update_ingestion_status(
-    ingestion_id: uuid.UUID,
-    payload: KnowledgeIngestionStatusUpdate,
-    session: AsyncSession = Depends(get_db_session),
-):
-    try:
-        return await knowledge_ingestion_service.update_ingestion_status(
-            session,
-            ingestion_id=ingestion_id,
-            status=payload.status,
-            last_error=payload.last_error,
-            metadata=payload.metadata,
-            knowledge_document_id=payload.knowledge_document_id,
-            ragflow_document_id=payload.ragflow_document_id,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+@router.get("/reading-indexes")
+async def index_queue(
+    user: Viewer,
+    db: DB,
+    job: UUID | None = None,
+    case: UUID | None = None,
+    reading: UUID | None = None,
+    after: UUID | None = None,
+) -> IndexPage:
+    """入库岗查看按正文版本分开的网页与取证索引，或从领办工单定位。"""
+    return await index_cases.index_page(
+        Assigned(db, user), job=job, case=case, reading=reading, after=after
+    )
 
 
-@router.post(
-    "/ingestions/{ingestion_id}/dispatch", response_model=KnowledgeIngestionRead
-)
-async def dispatch_ingestion(
-    ingestion_id: uuid.UUID, session: AsyncSession = Depends(get_db_session)
-):
-    try:
-        return await knowledge_ingestion_service.request_ingestion_job(
-            session, ingestion_id=ingestion_id
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+@router.post("/index-cases/{case}")
+async def index_decide(
+    case: UUID, request: IndexRequest, user: Viewer, db: DB
+) -> IndexReceipt:
+    """在本人已领异常中按原号核验或只重做已明确失败的索引。"""
+    return await index_cases.act(Assigned(db, user), case, request)
 
 
-@router.post("/ingestions/{ingestion_id}/retry", response_model=KnowledgeIngestionRead)
-async def retry_ingestion(
-    ingestion_id: uuid.UUID,
-    payload: KnowledgeIngestionRetryRequest,
-    session: AsyncSession = Depends(get_db_session),
-):
-    try:
-        job = await knowledge_ingestion_service.retry_ingestion_job(
-            session,
-            ingestion_id=ingestion_id,
-            force=payload.force,
-            reason=payload.reason,
-        )
-    except ValueError as exc:
-        message = str(exc)
-        if "not found" in message:
-            raise HTTPException(status_code=404, detail=message) from exc
-        raise HTTPException(status_code=409, detail=message) from exc
-
-    return job
+@router.get("/index-receipts/{operation}")
+async def index_result(operation: UUID, user: Viewer, db: DB) -> IndexReceipt:
+    """换端或回执丢失后仅按原操作号核对决定。"""
+    return await index_cases.index_receipt(Assigned(db, user), operation)

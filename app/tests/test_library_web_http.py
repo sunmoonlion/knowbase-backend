@@ -1276,10 +1276,8 @@ async def test_reader_text_is_inert_and_sheet_values_keep_source_positions(api):
             json={"sha256": version.sha256, **q},
         )
 
-    text = await view(
-        "text.html", b"first\n\n<script>danger()</script>\n", term="DANGER"
-    )
-    assert text.json()["rows"] == [
+    text = await view("text.html", b"first\n\n<script>danger()</script>\n")
+    assert text.json()["rows"][2:] == [
         {"number": 3, "values": ["<script>danger()</script>"]}
     ]
     sheet = await view("test.xlsx", workbook())
@@ -1317,14 +1315,14 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api, db):
     )
     listed = (await client.get(f"{WEB}/materials")).json()["items"]
     assert [e["ready_readings"] for e in listed] == [["text", "pages"]]
-    view = await read(original, term="price")
+    view = await read(original, seek=3, limit=1)
     assert view.status_code == 200
     assert view.json()["rows"] == [{"number": 3, "values": ["food price"]}]
     assert view.json()["rendition"] == original
     assert (await read({**original, "sha256": other.sha256})).status_code == 409
     assert (await read({**pages, "rendition_no": 4})).status_code == 404
-    subset = (await read(pages, term="price", limit=1, offset=1)).json()
-    assert subset["scanned"] == 3 and subset["total"] == 2 and subset["kind"] == "pages"
+    subset = (await read(pages, limit=1, offset=2)).json()
+    assert subset["scanned"] == 3 and subset["total"] == 3 and subset["kind"] == "pages"
     assert subset["rows"] == [{"number": 8, "values": ["price per kg"]}]
     assert (await read(pages, sheet=1)).status_code == 422
     events = (await client.get(f"{WEB}/my-reads")).json()["items"]

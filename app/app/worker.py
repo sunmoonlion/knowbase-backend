@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from importlib import import_module
 
 from celery import Celery, signals
 from kombu import Exchange, Queue
@@ -108,12 +109,14 @@ if os.environ.get("CELERY_BROKER_URL"):
     configure_celery()
 
 import app.tasks.durable_delivery  # noqa: E402, F401 — shared durable transport
-import app.tasks.knowledge_ingestion  # noqa: E402, F401 — register tasks
 import app.tasks.library_transfers  # noqa: E402, F401
 import app.tasks.ping  # noqa: E402, F401 — register tasks
 
+import_module("app.tasks.reading_indexes")
+
 celery_app.conf.beat_schedule = {
     **(celery_app.conf.beat_schedule or {}),
+    "reading-indexes": {"task": "app.tasks.reading_indexes.collect", "schedule": 60.0},
     "durable-delivery": {"task": "app.tasks.durable_delivery.pump", "schedule": 5.0},
     "library-transfers": {
         "task": "app.tasks.library_transfers.cleanup",

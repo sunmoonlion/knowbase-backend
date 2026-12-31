@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import uuid
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -13,16 +14,20 @@ import pytest
 from sqlalchemy import event
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
-from test_knowledge_delivery_db import Provider, configure, message, payload, submit
+from test_index_cases_db import browser
+from test_knowledge_delivery_db import Provider, configure, message, submit
+from test_origin_review_db import assigned
 
 from app.application.errors.exceptions import ForbiddenError
-from app.application.services import ingestion_execution as execution
-from app.application.services import knowledge_ingestion_service as service
-from app.application.services import provider_delivery as provider
+from app.domain import reading_index as execution
 from app.infrastructure.external.ragflow import RAGFlowError, _normalise_run
+from app.infrastructure.messaging import index_delivery as service
+from app.infrastructure.messaging import provider_delivery as provider
 from app.infrastructure.messaging.delivery_handlers import get_delivery_handlers
 from app.infrastructure.messaging.durable_delivery import DeliveryLeaseLost
 from app.infrastructure.messaging.durable_tasks import DurableTasks, enqueue_task
+from app.infrastructure.models.knowledge import KnowledgeIngestionJob
+from app.infrastructure.repositories.reading_indexes import collect_missing
 from app.tasks.durable_delivery import pump
 from core.config import Settings
 
@@ -34,7 +39,8 @@ class SlowProvider(Provider):
         super().__init__()
         self.reads = 0
         self.read_fault = False
-        self.entered = self.proceed = None
+        self.entered: asyncio.Event | None = None
+        self.proceed: asyncio.Event | None = None
 
     async def parse_document(self, dataset_id, document_id):
         self.parses += 1
@@ -44,6 +50,7 @@ class SlowProvider(Provider):
     async def get_document(self, dataset_id, document_id):
         self.reads += 1
         if self.entered is not None:
+            assert self.proceed is not None
             self.entered.set()
             await self.proceed.wait()
         if self.read_fault:
@@ -72,7 +79,9 @@ def runtime(db):
 async def state(db):
     value = await sql(
         db,
-        "SELECT metadata_json->'ingestion_execution_v1' FROM knowledge_ingestion_job",
+        "SELECT metadata_json->'ingestion_execution_v1' "
+        "FROM knowledge_ingestion_job "
+        "WHERE profile_key='evidence'",
     )
     return execution.IngestionExecution.model_validate(value)
 
@@ -88,22 +97,26 @@ async def patch_state(db, **updates):
 
 
 async def poll_message(db, step, generation=0):
-    return await sql(
+    value = await sql(
         db,
         "SELECT id FROM outbox_message WHERE "
         "payload->>'step'=:step AND payload->>'generation'=:generation",
         step=str(step),
         generation=str(generation),
     )
+    assert isinstance(value, uuid.UUID)
+    return value
 
 
 async def command_key(db):
-    return await sql(
+    value = await sql(
         db,
         "SELECT aggregate_key FROM outbox_message "
         "WHERE deduplication_key LIKE 'knowbase:ingest:%' "
         "ORDER BY created_at,id LIMIT 1",
     )
+    assert isinstance(value, str)
+    return value
 
 
 async def make_due(db, mid):
@@ -178,9 +191,6 @@ async def test_poll_releases_worker_queries_once_and_reuses_verified_upload(
 
     monkeypatch.setattr(provider, "prepare_artifact", forbidden)
     monkeypatch.setattr(fake, "upload_document", forbidden)
-    from app.infrastructure.external import ragflow
-
-    monkeypatch.setattr(ragflow, "_sleep", forbidden)
     for step in (1, 2):
         mid = await poll_message(db, step)
         await make_due(db, mid)
@@ -191,6 +201,7 @@ async def test_poll_releases_worker_queries_once_and_reuses_verified_upload(
         after = await state(db)
         assert after.deadline == before.deadline
         assert after.step == step + 1
+        assert after.ready_at and after.deadline
         assert after.ready_at <= after.deadline
     fake.documents[0]["run"] = "DONE"
     mid = await poll_message(db, 3)
@@ -198,8 +209,20 @@ async def test_poll_releases_worker_queries_once_and_reuses_verified_upload(
     reads = fake.reads
     assert await runtime(db).consume(mid)
     assert fake.reads == reads + 1
-    assert await sql(db, "SELECT status FROM knowledge_ingestion_job") == "succeeded"
-    assert await sql(db, "SELECT count(*) FROM knowledge_document_version") == 1
+    assert (
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "succeeded"
+    )
+    assert (
+        await sql(
+            db,
+            "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+        )
+        == 1
+    )
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 4
     assert fake.uploads == fake.parses == 1
 
@@ -213,12 +236,13 @@ async def test_poll_backoff_is_bounded_and_never_moves_deadline(db, monkeypatch)
         before = await sql(db, "SELECT clock_timestamp()")
         assert await runtime(db).consume(mid)
         current = await state(db)
+        assert current.ready_at and before
         delay = (current.ready_at - before).total_seconds()
         assert min(60, 2**step) <= delay < min(60, 2**step) + 1
         assert current.deadline == first.deadline
 
 
-async def test_deadline_expiry_retries_with_same_upload_and_obsoletes_old_message(
+async def test_deadline_expiry_preserves_upload_and_original_parse_for_verification(
     db, monkeypatch
 ):
     fake, job_id = await begun(db, monkeypatch)
@@ -229,13 +253,21 @@ async def test_deadline_expiry_retries_with_same_upload_and_obsoletes_old_messag
     assert await runtime(db).consume(mid)
     assert fake.reads == reads
     assert (
-        await sql(db, "SELECT status FROM knowledge_ingestion_job")
-        == "ragflow_parse_failed"
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "reconciliation_required"
     )
-    async with db() as s:
-        await service.retry_ingestion_job(s, ingestion_id=job_id)
+    async with db() as s, s.begin():
+        job = await s.get(KnowledgeIngestionJob, job_id)
+        assert job
+        await service.verify_index(
+            s, job, operation=uuid.uuid4(), reason="read original receipt"
+        )
     current = await state(db)
-    assert current.generation == 1 and current.deadline is None
+    assert current.generation == 0 and current.step == 2 and current.deadline
+    assert current.verification
 
     async def forbidden(*args, **kwargs):
         pytest.fail("retry of verified upload must not read the source again")
@@ -254,9 +286,15 @@ async def test_deadline_expiry_retries_with_same_upload_and_obsoletes_old_messag
     assert await state(db) == current
     assert fake.reads == reads
     fake.documents[0]["run"] = "DONE"
-    assert await runtime(db).consume(await poll_message(db, 0, generation=1))
+    assert await runtime(db).consume(await poll_message(db, 2, generation=0))
     assert fake.uploads == fake.parses == 1
-    assert await sql(db, "SELECT status FROM knowledge_ingestion_job") == "succeeded"
+    assert (
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "succeeded"
+    )
 
 
 @pytest.mark.parametrize(
@@ -271,17 +309,24 @@ async def test_parse_terminal_failure_is_not_indexed_and_can_be_explicitly_retri
     mid = await poll_message(db, 1)
     await make_due(db, mid)
     assert await runtime(db).consume(mid)
-    assert await sql(db, "SELECT count(*) FROM knowledge_document_version") == 0
+    assert (
+        await sql(
+            db,
+            "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+        )
+        == 0
+    )
     assert (
         await sql(
             db,
             "SELECT status_history->-1->'metadata'->>'error_type' "
-            "FROM knowledge_ingestion_job",
+            "FROM knowledge_ingestion_job WHERE profile_key='evidence'",
         )
         == error_type
     )
     async with db() as s:
-        await service.retry_ingestion_job(s, ingestion_id=job_id)
+        await service.retry_ingestion_job(s, ingestion_id=job_id, reason="failure")
+        await s.commit()
     assert await runtime(db).consume(await poll_message(db, 0, generation=1))
     assert fake.uploads == 1 and fake.parses == 2
     assert (await state(db)).generation == 1
@@ -331,7 +376,13 @@ async def test_progress_next_message_and_final_result_roll_back_with_inbox(
     assert await state(db) == before
     assert await sql(db, "SELECT count(*) FROM outbox_message") == 2
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 1
-    assert await sql(db, "SELECT count(*) FROM knowledge_document_version") == 0
+    assert (
+        await sql(
+            db,
+            "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+        )
+        == 0
+    )
     assert await runtime(db).consume(mid)
     assert fake.uploads == fake.parses == 1
 
@@ -359,9 +410,16 @@ async def test_suspended_poll_can_be_recovered_but_old_worker_cannot_commit(
                 # This must finish while the HTTP query is paused: no row lock
                 # may be held across the read. Then autoflush must see generation 1.
                 async def retry():
-                    await sql(db, "UPDATE knowledge_ingestion_job SET status='failed'")
+                    await sql(
+                        db,
+                        "UPDATE knowledge_ingestion_job SET status='failed' "
+                        "WHERE profile_key='evidence'",
+                    )
                     async with db() as s:
-                        await service.retry_ingestion_job(s, ingestion_id=job_id)
+                        await service.retry_ingestion_job(
+                            s, ingestion_id=job_id, reason="failure"
+                        )
+                        await s.commit()
 
                 await asyncio.wait_for(retry(), timeout=2)
             fake.proceed.set()
@@ -372,7 +430,13 @@ async def test_suspended_poll_can_be_recovered_but_old_worker_cannot_commit(
         if failure != "retry":
             assert current == before
         assert await sql(db, "SELECT count(*) FROM inbox_message") == 1
-        assert await sql(db, "SELECT count(*) FROM knowledge_document_version") == 0
+        assert (
+            await sql(
+                db,
+                "SELECT count(indexed_document) FROM knowledge_ingestion_job",
+            )
+            == 0
+        )
     finally:
         fake.proceed.set()
         if not worker.done():
@@ -423,32 +487,14 @@ async def test_poll_rechecks_provider_identity_and_authorization(
             await runtime(db).consume(mid)
     else:
         assert await runtime(db).consume(mid)
-    assert await sql(db, "SELECT count(*) FROM knowledge_document_version") == 0
-    assert fake.uploads == fake.parses == 1
-
-
-async def test_client_retry_metadata_is_not_an_execution_generation(db, monkeypatch):
-    configured(monkeypatch)
-    request = payload().model_dump(mode="json")
-    request["document"]["metadata"]["retry_count"] = 999
-    request["document"]["metadata"]["retry_history"] = 42
-    from app.application.dto.knowledge import KnowledgeIngestionCreate
-
-    job_id = await submit(db, KnowledgeIngestionCreate.model_validate(request))
-    assert (await state(db)).generation == 0
-    assert await poll_message(db, 0) is not None
-    await sql(db, "UPDATE knowledge_ingestion_job SET status='failed'")
-    async with db() as s:
-        await service.retry_ingestion_job(s, ingestion_id=job_id)
-    assert (await state(db)).generation == 1
     assert (
         await sql(
             db,
-            "SELECT payload->'document'->'metadata'->>'retry_count' "
-            "FROM knowledge_ingestion_job",
+            "SELECT count(indexed_document) FROM knowledge_ingestion_job",
         )
-        == "999"
+        == 0
     )
+    assert fake.uploads == fake.parses == 1
 
 
 async def test_legacy_marker_cannot_be_forged_by_status_metadata_or_dispatch(
@@ -465,8 +511,6 @@ async def test_legacy_marker_cannot_be_forged_by_status_metadata_or_dispatch(
                 status="accepted",
                 last_error=None,
                 metadata={execution.EXECUTION_KEY: execution.EXECUTION_MARKER},
-                knowledge_document_id=None,
-                ragflow_document_id=None,
             )
     with pytest.raises(ForbiddenError):
         await runtime(db).consume(await message(db))
@@ -497,7 +541,13 @@ async def test_legacy_or_ahead_messages_do_not_drive_current_job(
         )
     with pytest.raises(ValueError):
         await runtime(db).consume(mid)
-    assert await sql(db, "SELECT status FROM knowledge_ingestion_job") == "accepted"
+    assert (
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "accepted"
+    )
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 0
 
 
@@ -548,14 +598,19 @@ async def test_hung_provider_read_is_cancelled_at_deadline(db, monkeypatch):
     fake, _ = await begun(db, monkeypatch)
     mid = await poll_message(db, 1)
     await make_due(db, mid)
-    when = await sql(db, "SELECT clock_timestamp()") + timedelta(seconds=0.2)
+    now = await sql(db, "SELECT clock_timestamp()")
+    assert now
+    when = now + timedelta(seconds=0.2)
     await patch_state(db, deadline=when.isoformat())
     fake.entered, fake.proceed = asyncio.Event(), asyncio.Event()
     assert await asyncio.wait_for(runtime(db).consume(mid), timeout=2)
     assert fake.entered.is_set()
     assert (
-        await sql(db, "SELECT status FROM knowledge_ingestion_job")
-        == "ragflow_parse_failed"
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "reconciliation_required"
     )
     assert (
         await sql(
@@ -566,7 +621,7 @@ async def test_hung_provider_read_is_cancelled_at_deadline(db, monkeypatch):
     )
 
 
-async def test_lost_poll_broker_hint_dead_letters_and_replays_without_resubmission(
+async def test_lost_poll_broker_hint_recovered_by_owner_without_resubmission(
     db, monkeypatch
 ):
     fake, _ = await begun(db, monkeypatch)
@@ -590,8 +645,21 @@ async def test_lost_poll_broker_hint_dead_letters_and_replays_without_resubmissi
     )
     await delivery.reconcile()
     assert not await delivery.consume(mid)
-    await delivery.replay(mid)
-    assert await delivery.consume(mid)
+    async with db() as session, session.begin():
+        await collect_missing(session, service.get_settings())
+    assert await sql(db, "SELECT count(*) FROM data_case WHERE closed_at IS NULL") == 1
+    case, actor = await assigned(db, monkeypatch, "reconciliation_required")
+    async with browser(db, actor) as client:
+        [view] = (
+            await client.get("reading-indexes", params={"case": str(case)})
+        ).json()["items"]
+        assert view["action"] == "verify" and view["failure"] == "delivery_unobserved"
+        req = {key: view[key] for key in ("action", "job", "snapshot", "revision")}
+        req.update(operation=str(uuid.uuid4()), reason="check original delivery")
+        result = await client.post(f"index-cases/{case}", json=req)
+        assert result.status_code == 200, result.text
+    assert not await delivery.consume(mid)
+    assert await delivery.consume(await poll_message(db, 2))
     assert (await state(db)).deadline == before.deadline
     assert fake.uploads == fake.parses == 1
 
@@ -614,6 +682,7 @@ async def test_actual_worker_process_death_replays_persisted_poll(db, monkeypatc
     mid = await poll_message(db, 1)
     await make_due(db, mid)
     schema = await sql(db, "SELECT current_schema()")
+    assert isinstance(schema, str)
     # Only the disposable database URL goes to the child; no business credentials.
     url = db.kw["bind"].url.render_as_string(hide_password=False)
     script = """
@@ -622,8 +691,8 @@ sys.path.insert(0, 'tests')
 from sqlalchemy.ext.asyncio import create_async_engine
 from app.infrastructure.storage.postgres import make_session_factory
 from test_knowledge_delivery_db import authorized_settings
-from app.application.services import knowledge_ingestion_service as service
-from app.application.services import provider_delivery as provider
+from app.infrastructure.messaging import index_delivery as service
+from app.infrastructure.messaging import provider_delivery as provider
 from app.infrastructure.messaging.durable_tasks import DurableTasks
 from app.infrastructure.messaging.delivery_handlers import get_delivery_handlers
 settings = authorized_settings(RAGFLOW_API_BASE='https://provider.example.test',
@@ -657,11 +726,12 @@ asyncio.run(main())
         stderr=asyncio.subprocess.PIPE,
     )
     try:
+        assert process.stdout
         line = await asyncio.wait_for(process.stdout.readline(), timeout=10)
         assert line == b"POLL_ENTERED\n"
         process.kill()
         await asyncio.wait_for(process.wait(), timeout=5)
-        assert process.returncode < 0
+        assert process.returncode is not None and process.returncode < 0
     finally:
         if process.returncode is None:
             process.kill()
@@ -674,22 +744,38 @@ asyncio.run(main())
     fake.documents[0]["run"] = "DONE"
     assert await runtime(db).consume(mid)
     assert fake.uploads == fake.parses == 1
-    assert await sql(db, "SELECT status FROM knowledge_ingestion_job") == "succeeded"
+    assert (
+        await sql(
+            db,
+            "SELECT status FROM knowledge_ingestion_job WHERE profile_key='evidence'",
+        )
+        == "succeeded"
+    )
 
 
 async def test_cached_terminal_job_cannot_repeat_or_reset_an_existing_retry(
     db, monkeypatch
 ):
     _, job_id = await begun(db, monkeypatch)
-    await sql(db, "UPDATE knowledge_ingestion_job SET status='failed'")
+    await sql(
+        db,
+        "UPDATE knowledge_ingestion_job SET status='failed' "
+        "WHERE profile_key='evidence'",
+    )
     async with db() as stale:
-        old = await service.get_ingestion_job(stale, job_id)
-        assert old.status == "failed"
+        old = await stale.get(KnowledgeIngestionJob, job_id)
+        assert old and old.status == "failed"
         async with db() as fresh:
-            await service.retry_ingestion_job(fresh, ingestion_id=job_id)
+            await service.retry_ingestion_job(
+                fresh, ingestion_id=job_id, reason="failure"
+            )
+            await fresh.commit()
         before = await state(db)
-        with pytest.raises(ValueError, match="not terminal: accepted"):
-            await service.retry_ingestion_job(stale, ingestion_id=job_id)
+        with pytest.raises(ValueError, match="cannot be retried: accepted"):
+            await service.retry_ingestion_job(
+                stale, ingestion_id=job_id, reason="failure"
+            )
+            await stale.commit()
     assert await state(db) == before
     assert before.generation == 1
     assert await sql(db, "SELECT count(*) FROM outbox_message") == 3
@@ -746,10 +832,26 @@ async def test_missing_credentials_cannot_downgrade_poll_to_artifact_verificatio
 
     with monkeypatch.context() as scoped:
         scoped.setattr(service, "get_settings", lambda: settings)
-        scoped.setattr(service, "resolve_artifact_content", forbidden)
-        with pytest.raises(ForbiddenError, match="artifact-only"):
+        scoped.setattr(provider, "prepare_artifact", forbidden)
+        with pytest.raises(ForbiddenError, match="unavailable"):
             await runtime(db).consume(mid)
     assert await state(db) == before
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 1
     fake.documents[0]["run"] = "DONE"
     assert await runtime(db).consume(mid)
+
+
+async def test_late_parse_is_not_a_failed_action_to_repeat(db, monkeypatch):
+    fake, job_id = await begun(db, monkeypatch)
+    mid = await poll_message(db, 1)
+    await make_due(db, mid)
+    await patch_state(db, deadline="2000-01-01T00:00:00Z")
+    assert await runtime(db).consume(mid)
+    fake.documents[0]["run"] = "UNSTART"
+    async with db() as session, session.begin():
+        with pytest.raises(ValueError, match="cannot be retried"):
+            await service.retry_ingestion_job(
+                session, ingestion_id=job_id, reason="timeout"
+            )
+    assert await sql(db, "SELECT count(*) FROM outbox_message") == 2
+    assert fake.uploads == fake.parses == 1

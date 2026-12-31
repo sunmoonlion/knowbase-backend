@@ -71,9 +71,19 @@ async def test_unapproved_table_cannot_fill_a_personal_demand(db):
 
 
 async def migrate(db, direction):
-    script = next((ROOT / "alembic/versions").glob("*_0056_approved_reading.py"))
+    versions = ROOT / "alembic/versions"
+    # The projection depends on the approved pointer. Unwind it first.
+    scripts = [
+        next(versions.glob(pattern))
+        for pattern in (
+            "*_0056_approved_reading.py",
+            "*_0062_reading_index.py",
+        )
+    ]
+    if direction == "downgrade":
+        scripts.reverse()
     async with db() as s, s.begin():
-        await (await s.connection()).run_sync(_run, [script], direction)
+        await (await s.connection()).run_sync(_run, scripts, direction)
 
 
 async def test_switch_preserves_proven_history_without_sharing_another_pin(db, world):
@@ -81,16 +91,20 @@ async def test_switch_preserves_proven_history_without_sharing_another_pin(db, w
     q = FactQuery(codes=("IS.REVENUE",))
     before = await world.runs.query_market(ALICE, q)
     first = FactQuery(ids=(before[0].ref.split(":")[1],))
-    for ref, params in (
-        ("whole", {}),
+    for ref, pin in (
+        ("whole", InputPin(item.id, v.version_no, v.sha256)),
         (
             "pinned",
-            dict(
-                rendition_kind="table", rendition_no=1, rendition_sha256=original.sha256
+            InputPin(
+                item.id,
+                v.version_no,
+                v.sha256,
+                rendition_kind="table",
+                rendition_no=1,
+                rendition_sha256=original.sha256,
             ),
         ),
     ):
-        pin = InputPin(item.id, v.version_no, v.sha256, **params)
         await world.runs.grant_by_user(
             ALICE,
             "knowbench",

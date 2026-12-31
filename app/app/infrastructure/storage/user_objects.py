@@ -1,9 +1,6 @@
 """用户资料的对象存储（S3 兼容，SigV4 签名，SDD 0042）。
 
-凭据单独一套 `USER_DATA_S3_*`（`external/artifact_content.py` 用的 `S3_*` 是知识源
-只读身份）。那边只取不写，这里要放、取、删、复制，所以单写一份带请求体摘要与复制头
-的签名，不动那边的代码。对象存储的证书按 `AWS_CA_BUNDLE` 核：`SSL_CERT_FILE` 是给
-知识源那套连接的。
+原件只使用 USER_DATA_S3_*，对象存储的证书按 AWS_CA_BUNDLE 核。
 """
 
 from __future__ import annotations

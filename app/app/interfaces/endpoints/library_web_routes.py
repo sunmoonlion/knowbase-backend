@@ -37,6 +37,7 @@ from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.security import Principal
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES
 from app.infrastructure.repositories.correction_access import Correction, visible
+from app.infrastructure.repositories.reading_indexes import progress
 from app.infrastructure.security.public_access import public_gate
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints import library_uploads
@@ -62,7 +63,6 @@ from app.interfaces.schemas.user_library import (
     VersionRead,
     VocabularyRead,
 )
-from app.interfaces.schemas.user_runs import ReadingEdition
 from app.interfaces.schemas.web_library import (
     AddVersionQuery,
     ConfirmedConversion,
@@ -71,6 +71,7 @@ from app.interfaces.schemas.web_library import (
     ReadPage,
     UsageRead,
     WebEntryRead,
+    WebReadingEdition,
     WebShelfPage,
 )
 from core.config import get_settings
@@ -362,6 +363,33 @@ async def read_window(
     )
 
 
+@router.get(
+    "/materials/{material_id}/versions/{version_no}/reader/{search_id}",
+    response_model=ReadingPage,
+)
+async def search_receipt(
+    material_id: str,
+    version_no: int,
+    search_id: UUID,
+    runs: Runs,
+    holding_id: PinnedHolding,
+    user: WebUser,
+    service: Library,
+    response: Response,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _call(
+        lambda: service.read_window(
+            user.subject,
+            material_id,
+            version_no,
+            search_id,
+            runs.prepared_content,
+            holding_id,
+        )
+    )
+
+
 @router.post(
     "/materials/{material_id}/versions/{version_no}/facts", response_model=TablePage
 )
@@ -412,7 +440,7 @@ async def download(
 
 @router.get(
     "/materials/{material_id}/versions/{version_no}/renditions",
-    response_model=list[ReadingEdition],
+    response_model=list[WebReadingEdition],
 )
 async def renditions(
     material_id: str,
@@ -420,11 +448,20 @@ async def renditions(
     user: WebUser,
     runs: Runs,
     holding_id: PinnedHolding,
-):
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[WebReadingEdition]:
     found = await _call(
         lambda: runs.renditions(user.subject, material_id, version_no, holding_id)
     )
-    return [edition(r) for r in found]
+    return [
+        WebReadingEdition(
+            **edition(r).model_dump(),
+            indexes=await progress(db, UUID(r.version_id), UUID(r.id))
+            if r.current and r.kind == "text"
+            else {},
+        )
+        for r in found
+    ]
 
 
 _PROCESSING = "/materials/{material_id}/versions/{version_no}/processing"
