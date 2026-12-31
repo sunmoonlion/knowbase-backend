@@ -140,6 +140,7 @@ class UploadPreparation:
             id=self.new_id(),
             subject=subject,
             use=processing_use(version.id),
+            scope={"by_reading": True},
             created_at=self.now(),
             created_via="user",
             material_id=version.material_id,

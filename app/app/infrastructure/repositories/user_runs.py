@@ -27,6 +27,7 @@ from app.domain.method_reads import (
 )
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
+from app.domain.processing_order import ProcessingOrder, ProcessingProgress
 from app.domain.user_data import UserDataError, check_size, conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
 from app.domain.user_library import (
@@ -74,7 +75,11 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
-from app.infrastructure.repositories import authorizations, platform_consent
+from app.infrastructure.repositories import (
+    authorizations,
+    platform_consent,
+    reading_orders,
+)
 from app.infrastructure.repositories.user_library import (
     _rendition,
     _renditions,
@@ -233,35 +238,13 @@ class SqlUserRunRepository:
             subject, scope = rows[0]
             return str(subject), dict(scope or {})
 
-    async def pending_processing_uses(
-        self, processors: tuple[str, ...], limit: int
-    ) -> list[tuple[str, str, int]]:
-        """先剔除已有加工回执的版本，再按申请顺序领取。"""
+    async def pending_processing(self, limit: int) -> list[ProcessingOrder]:
         async with self._sessions()() as session:
-            rows = await session.execute(
-                select(UserDataUse.subject, UserDataUse.item_id, UserDataUse.version_no)
-                .join(UserDataItem, UserDataItem.id == UserDataUse.item_id)
-                .join(
-                    UserDataVersion,
-                    and_(
-                        UserDataVersion.item_id == UserDataUse.item_id,
-                        UserDataVersion.version_no == UserDataUse.version_no,
-                    ),
-                )
-                .where(
-                    ~exists().where(
-                        UserDataRendition.version_id == UserDataVersion.id,
-                        UserDataRendition.processor.in_(processors),
-                    ),
-                    UserDataUse.use.startswith("processing:", autoescape=True),
-                    UserDataUse.withdrawn_at.is_(None),
-                    UserDataItem.disabled_at.is_(None),
-                    UserDataItem.purged_at.is_(None),
-                )
-                .order_by(UserDataUse.created_at.desc(), UserDataUse.id)
-                .limit(limit)
-            )
-            return [(s, str(i), int(v)) for s, i, v in rows.all()]
+            return await reading_orders.pending(session, limit)
+
+    async def processing_progress(self, operation: uuid.UUID) -> ProcessingProgress:
+        async with self._sessions()() as session:
+            return await reading_orders.progress(session, operation)
 
     async def renditions(self, version_id: str) -> list[Rendition]:
         async with self._sessions()() as session:
@@ -280,42 +263,61 @@ class SqlUserRunRepository:
             )
             return _rendition(row) if row is not None else None
 
+    @staticmethod
+    async def _record_result(
+        session: AsyncSession, grant_id: str, rendition: Rendition
+    ) -> tuple[UserDataRendition, bool]:
+        key = uuid.UUID(grant_id)
+        vid = uuid.UUID(rendition.version_id)
+        saved = await reading_orders.require_live(
+            session, key, vid, rendition.created_at, rendition
+        )
+        if saved is not None:
+            return saved, False
+        version = await session.get(UserDataVersion, vid, with_for_update=True)
+        if version is None:
+            raise not_found("version")
+        latest = await session.scalar(
+            select(func.max(UserDataRendition.rendition_no)).where(
+                UserDataRendition.version_id == vid,
+                UserDataRendition.kind == rendition.kind,
+            )
+        )
+        row = UserDataRendition(
+            id=uuid.UUID(rendition.id),
+            version_id=vid,
+            kind=rendition.kind,
+            rendition_no=(latest or 0) + 1,
+            processor=rendition.processor,
+            processor_version=rendition.processor_version,
+            status=rendition.status,
+            sha256=rendition.sha256,
+            detail=dict(rendition.detail),
+            created_at=rendition.created_at,
+            ready_at=rendition.ready_at,
+        )
+        session.add(row)
+        await session.flush()
+        await session.execute(
+            text("UPDATE reading_attempt SET rendition_id=:r WHERE grant_id=:g"),
+            dict(g=key, r=row.id),
+        )
+        return row, True
+
     async def add_rendition(
         self,
         rendition: Rendition,
         *,
+        grant_id: str,
         text: TextReading | None = None,
         pages: tuple[Page, ...] = (),
     ) -> Rendition:
         """一个事务里记读法版本与它的内容（正文一行、按页文字每页一行）；读法号取这一版
         这一种的下一个（锁住内容版本那一行排队）。"""
         async with self._sessions()() as session:
-            version = await session.get(
-                UserDataVersion, uuid.UUID(rendition.version_id), with_for_update=True
-            )
-            if version is None:
-                raise not_found("version")
-            latest = await session.scalar(
-                select(func.max(UserDataRendition.rendition_no)).where(
-                    UserDataRendition.version_id == version.id,
-                    UserDataRendition.kind == rendition.kind,
-                )
-            )
-            row = UserDataRendition(
-                id=uuid.UUID(rendition.id),
-                version_id=version.id,
-                kind=rendition.kind,
-                rendition_no=(latest or 0) + 1,
-                processor=rendition.processor,
-                processor_version=rendition.processor_version,
-                status=rendition.status,
-                sha256=rendition.sha256,
-                detail=dict(rendition.detail),
-                created_at=rendition.created_at,
-                ready_at=rendition.ready_at,
-            )
-            session.add(row)
-            await session.flush()
+            row, created = await self._record_result(session, grant_id, rendition)
+            if not created:
+                return _rendition(row)
             if text is not None:
                 session.add(
                     UserDataText(
@@ -409,35 +411,14 @@ class SqlUserRunRepository:
         subject_code: str | None,
         raw: list[RawFact],
         standard: list[StandardFact],
+        *,
+        grant_id: str,
     ) -> Rendition:
         """一个事务里记表格读法版本与它的这批事实行（读法号取下一个）。"""
         async with self._sessions()() as session:
-            version = await session.get(
-                UserDataVersion, uuid.UUID(rendition.version_id), with_for_update=True
-            )
-            if version is None:
-                raise not_found("version")
-            latest = await session.scalar(
-                select(func.max(UserDataRendition.rendition_no)).where(
-                    UserDataRendition.version_id == version.id,
-                    UserDataRendition.kind == "table",
-                )
-            )
-            row = UserDataRendition(
-                id=uuid.UUID(rendition.id),
-                version_id=version.id,
-                kind="table",
-                rendition_no=(latest or 0) + 1,
-                processor=rendition.processor,
-                processor_version=rendition.processor_version,
-                status="ready",
-                sha256=rendition.sha256,
-                detail=dict(rendition.detail),
-                created_at=rendition.created_at,
-                ready_at=rendition.ready_at,
-            )
-            session.add(row)
-            await session.flush()
+            row, created = await self._record_result(session, grant_id, rendition)
+            if not created:
+                return _rendition(row)
             item = uuid.UUID(material_id)
             session.add_all(
                 UserDataFactRaw(
@@ -632,7 +613,9 @@ class SqlUserRunRepository:
 
     # —— 运行授权 ——
 
-    async def add_grant(self, grant: RunGrant, *, appendable: bool) -> RunGrant:
+    async def add_grant(
+        self, grant: RunGrant, *, appendable: bool, order: ProcessingOrder | None = None
+    ) -> RunGrant:
         """同一件事（执行应用 + ref）排队取下一个修订号；不许追加的已有就 409。"""
         async with self._sessions()() as session:
             await session.execute(
@@ -702,6 +685,8 @@ class SqlUserRunRepository:
             )
             session.add(row)
             await session.flush()
+            if grant.process == "processing":
+                await reading_orders.claim(session, grant, order)
             items = [
                 UserDataRunGrantItem(
                     grant_id=row.id,
@@ -1084,7 +1069,18 @@ class SqlUserRunRepository:
     ) -> None:
         async with self._sessions()() as session:
             key = uuid.UUID(grant_id)
-            await platform_consent.check_release(session, key, beneficiary, at)
+            if operation == "process":
+                version_id = await session.scalar(
+                    select(UserDataVersion.id).where(
+                        UserDataVersion.item_id == uuid.UUID(material_id),
+                        UserDataVersion.version_no == version_no,
+                    )
+                )
+                if version_id is None:
+                    raise not_found("version")
+                await reading_orders.require_live(session, key, version_id, at)
+            else:
+                await platform_consent.check_release(session, key, beneficiary, at)
             if access_id is not None:
                 attempt = await session.get(
                     UserDataPlatformAccess, access_id, with_for_update=True

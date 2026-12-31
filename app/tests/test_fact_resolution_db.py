@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from reading_support import choose, claim
 from test_durable_delivery_db import db as db  # noqa: F401
 from test_user_resolution_db import ALICE, MAOTAI, World
 
@@ -63,13 +64,24 @@ def facts(values: dict[int, int]) -> tuple[list[RawFact], list[StandardFact]]:
 
 
 async def report_with_facts(world: World, year: int, values, *, show=True):
-    material, version = await world.report(ALICE, year, show=show)
-    await world.lib.consent_processing(ALICE, material.id, version.version_no)
-    grant = await world.runs.issue_processing(
-        "knowfeed", ALICE, material.id, version.version_no
+    material, version = await world.report(
+        ALICE,
+        year,
+        show=show,
+        name=f"report-{year}.pdf",
+        origin_csv=b"%PDF-1.7\nexample",
     )
+    await world.lib.consent_processing(
+        ALICE,
+        material.id,
+        version.version_no,
+        await choose(world.lib, ALICE, material.id, 1, "table"),
+    )
+    grant = await claim(world.runs, material.id, "table")
     raw, standard = facts(values)
-    await world.runs.write_facts("knowfeed", grant.id, "ar-0.1", raw, standard)
+    await world.runs.write_facts(
+        "knowfeed", grant.id, "periodic-statements-4", raw, standard
+    )
     return material
 
 

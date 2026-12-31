@@ -10,6 +10,7 @@ import pytest
 from display_support import choose_display, set_display
 from fastapi import FastAPI
 from original_sample import header, report_origin
+from reading_support import choose
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -598,14 +599,16 @@ async def test_platform_subscription_and_processing(api):
     uses = (await client.get(f"{BASE}/materials/{processed}/uses")).json()
     assert [u["use"].split(":")[0] for u in uses] == ["processing"]
     later = await client.post(f"{BASE}/materials/{material_id}/versions/1/processing")
-    assert later.status_code == 201 and later.json()["version_no"] == 1
+    assert later.status_code == 404
 
 
 async def test_run_grants_reads_outputs_and_processing(api):
     """块 1c：本人签委托、执行方凭授权读与交还；产出区写入与转为数据；加工写回读法。"""
     client, state = api
     created = await client.post(
-        f"{BASE}/materials", params={"name": "in.csv", "process": "true"}, content=CSV
+        f"{BASE}/materials",
+        params={"name": "in.pdf", "process": "true"},
+        content=b"%PDF-1.7\nexample",
     )
     body = created.json()
     material_id, sha = body["material"]["material_id"], body["version"]["sha256"]
@@ -633,7 +636,10 @@ async def test_run_grants_reads_outputs_and_processing(api):
     content = await client.get(
         f"{BASE}/run-grants/{grant_id}/materials/{material_id}/content"
     )
-    assert content.content == CSV and content.headers["X-Content-SHA256"] == sha
+    assert (
+        content.content == b"%PDF-1.7\nexample"
+        and content.headers["X-Content-SHA256"] == sha
+    )
     state["service"] = "knowmart"
     denied = await client.get(f"{BASE}/run-grants/{grant_id}")
     assert (denied.status_code, denied.json()["code"]) == (403, "service_scope_denied")
@@ -693,37 +699,55 @@ async def test_run_grants_reads_outputs_and_processing(api):
 
     state["service"] = "knowfeed"
     pending = (await client.get(f"{BASE}/processing/pending")).json()
-    assert pending == [{"owner": "alice", "material_id": material_id, "version_no": 1}]
-    processing = await client.post(
+    assert {o["kind"] for o in pending} == {"text", "pages"}
+    old = await client.post(
         f"{BASE}/processing/grants",
         json={"owner": "alice", "material_id": material_id, "version_no": 1},
     )
-    processing_id = processing.json()["grant_id"]
+    assert old.status_code == 422
+    lib = state["library"]
+    await lib.consent_processing(
+        "alice", material_id, 1, await choose(lib, "alice", material_id, 1, "table")
+    )
+
+    async def take(kind):
+        orders = (await client.get(f"{BASE}/processing/pending")).json()
+        order = next(o for o in orders if o["kind"] == kind)
+        r = await client.post(f"{BASE}/processing/grants", json=order)
+        assert r.status_code == 201, r.text
+        return r.json()["grant_id"]
+
+    processing_id = await take("text")
     text = await client.post(
         f"{BASE}/processing/grants/{processing_id}/renditions/text",
         params={
-            "processor_version": "0.1",
+            "processor_version": "pdf-text-1",
             "title": "2025 年年度报告",
             "published_on": "2026-03-28",
         },
         content="正文".encode(),
     )
     assert text.status_code == 201 and text.json()["status"] == "ready"
+    processing_id = await take("pages")
     pages = await client.post(
         f"{BASE}/processing/grants/{processing_id}/renditions/pages",
-        params={"processor_version": "0.1"},
+        params={"processor_version": "pages-pdfplumber-1"},
         content=b'[{"page": 2, "text": "b"}, {"page": 1, "text": "a"}]',
     )
     assert pages.status_code == 201 and pages.json()["detail"] == {"pages": 2}
     bad = await client.post(
         f"{BASE}/processing/grants/{processing_id}/renditions/pages",
-        params={"processor_version": "0.1"},
+        params={"processor_version": "pages-pdfplumber-1"},
         content=b'{"page": 1}',
     )
     assert (bad.status_code, bad.json()["code"]) == (422, "pages_invalid")
+    processing_id = await take("table")
     failed = await client.post(
         f"{BASE}/processing/grants/{processing_id}/renditions/table",
-        params={"processor_version": "0.1", "failed_reason": "no tables"},
+        params={
+            "processor_version": "periodic-statements-4",
+            "failed_reason": "no tables",
+        },
     )
     assert failed.json()["detail"] == {"reason": "no tables"}
     listed = await client.get(f"{BASE}/materials/{material_id}/versions/1/renditions")

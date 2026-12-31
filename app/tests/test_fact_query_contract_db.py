@@ -63,7 +63,7 @@ async def test_old_personal_reference_does_not_hide_public_correction(db):
 
     available = World(db, gate=PublicGate())
     await available.deliver(references=[(ALICE, "old-reference")])
-    _, corrected, _ = await available.deliver(content=CSV + b"9,9\n")
+    _, corrected, _ = await available.deliver(content=CSV + b"9,9\n", revision=2)
     with_reference = (await available.resolve(ALICE)).items[0]
     without_reference = (await available.resolve("bob")).items[0]
     assert without_reference.chosen[0].version_no == corrected.version_no

@@ -16,6 +16,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from display_support import set_display
+from reading_support import choose, claim, historical_revision
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -651,8 +652,14 @@ async def test_processing_reads_one_version_and_writes_renditions(world):
     await refused(
         world.runs.pending_processing("knowbench"), 403, "service_scope_denied"
     )
-    assert await world.runs.pending_processing("knowfeed") == [(ALICE, material.id, 1)]
-    grant = await world.runs.issue_processing("knowfeed", ALICE, material.id, 1)
+    [order] = await world.runs.pending_processing("knowfeed")
+    assert (order.owner, order.material_id, order.version_no, order.kind) == (
+        ALICE,
+        material.id,
+        1,
+        "text",
+    )
+    grant = await claim(world.runs, material.id)
     assert (grant.process, grant.reader_role, grant.issued_by) == (
         "processing",
         "system",
@@ -664,14 +671,17 @@ async def test_processing_reads_one_version_and_writes_renditions(world):
     assert got.content == CSV
     stored = dict(world.objects.data)
     text = await world.runs.write_rendition(
-        "knowfeed", grant.id, "text", "0.1", b"plain text"
+        "knowfeed", grant.id, "text", "text-1", b"plain text"
     )
     assert (text.rendition_no, text.status) == (1, "ready")
     assert text.sha256 == text_digest(TextReading("plain text"))
-    failed = await world.runs.write_rendition(
-        "knowfeed", grant.id, "table", "0.1", None, {"reason": "no tables"}
+    await refused(
+        world.runs.write_rendition(
+            "knowfeed", grant.id, "table", "0.1", None, {"reason": "no tables"}
+        ),
+        403,
+        "outside_consent",
     )
-    assert failed.status == "failed"
     await refused(
         world.runs.write_rendition("knowfeed", grant.id, "index", "0.1", b"x"),
         422,
@@ -694,7 +704,7 @@ async def test_processing_reads_one_version_and_writes_renditions(world):
     kinds = [
         (r.kind, r.status) for r in await world.runs.renditions(ALICE, material.id, 1)
     ]
-    assert kinds == [("table", "failed"), ("text", "ready")]
+    assert kinds == [("text", "ready")]
     # 读法内容在库里，不往对象存储写（0043 第五节）
     assert world.objects.data == stored
     reads = (await world.runs.reads(ALICE, material.id, as_owner=True))["items"]
@@ -726,8 +736,10 @@ async def test_processing_reads_one_version_and_writes_renditions(world):
 
 async def test_text_and_pages_live_in_postgres(world):
     """正文一行、按页文字每页一行，都在库里（0043 第五节，数据拓扑第 16.2 节）。"""
-    material, v1 = await world.upload(ALICE, "report.csv", process=True)
-    grant = await world.runs.issue_processing("knowfeed", ALICE, material.id, 1)
+    material, v1 = await world.upload(
+        ALICE, "report.pdf", b"%PDF-1.7\nexample", process=True
+    )
+    grant = await claim(world.runs, material.id, "pages")
     for body, code in (
         (b"{}", "pages_invalid"),
         (b"[]", "pages_invalid"),
@@ -752,16 +764,16 @@ async def test_text_and_pages_live_in_postgres(world):
         {"page": 2, "text": ""},
     ]
     pages = await world.runs.write_rendition(
-        "knowfeed", grant.id, "pages", "p-1", json.dumps(given).encode()
+        "knowfeed", grant.id, "pages", "pages-pdfplumber-1", json.dumps(given).encode()
     )
     expected = (Page(1, "封面"), Page(2, ""), Page(3, "第三页：渠道库存"))
     assert pages.sha256 == pages_digest(expected)
     assert pages.detail == {"pages": 3, "nul_removed": 1}
     text = await world.runs.write_rendition(
         "knowfeed",
-        grant.id,
+        (await claim(world.runs, material.id)).id,
         "text",
-        "t-1",
+        "pdf-text-1",
         "正文".encode(),
         title="2025 年年度报告",
         published_on=date(2026, 3, 28),
@@ -769,9 +781,7 @@ async def test_text_and_pages_live_in_postgres(world):
     assert text.sha256 == text_digest(
         TextReading("正文", "2025 年年度报告", date(2026, 3, 28))
     )
-    again = await world.runs.write_rendition(
-        "knowfeed", grant.id, "pages", "p-2", b'[{"page": 1, "text": "new"}]'
-    )
+    again = await historical_revision(world.db, v1, "pages", "new")
     assert again.rendition_no == 2
 
     await set_display(world.lib, ALICE, material.id, "knowbench")
@@ -1484,11 +1494,12 @@ async def test_completed_recent_rows_do_not_hide_older_work(world):
     for number in (1, 2):
         world.clock.now += timedelta(seconds=1)
         material, _ = await world.upload(ALICE, f"done-{number}.csv", process=True)
-        grant = await world.runs.issue_processing("knowfeed", ALICE, material.id, 1)
-        await world.runs.write_rendition("knowfeed", grant.id, "text", "1", b"ready")
-    assert await world.runs.pending_processing("knowfeed", limit=1) == [
-        (ALICE, waiting.id, 1)
-    ]
+        grant = await claim(world.runs, material.id)
+        await world.runs.write_rendition(
+            "knowfeed", grant.id, "text", "text-1", b"ready"
+        )
+    [order] = await world.runs.pending_processing("knowfeed", limit=1)
+    assert (order.owner, order.material_id, order.version_no) == (ALICE, waiting.id, 1)
 
 
 async def test_purge_removes_research_authorship_fields(world):
@@ -1756,3 +1767,231 @@ async def test_retention_ends_if_last_covering_right_is_lost_before_commit(
     assert await world.runs.runs.filing(ALICE, operation=op) is None
     assert set(world.objects.data) == before
     await refused(world.runs.filings.history(ALICE, source.id), 403, "retention_denied")
+
+
+async def test_pdf_text_receipt_does_not_hide_missing_pages(world):
+    material, _ = await world.upload(
+        ALICE, "article.pdf", b"%PDF-1.7\n" + b"x" * 100, process=True
+    )
+    grant = await claim(world.runs, material.id)
+    await world.runs.write_rendition(
+        "knowfeed", grant.id, "text", "pdf-text-1", b"ready"
+    )
+    await refused(
+        world.runs.read_reading("knowfeed", "r", grant.id, material.id, 1, "text"),
+        403,
+        "outside_consent",
+    )
+    remaining = await world.runs.pending_processing("knowfeed")
+    assert [(o.owner, o.material_id, o.version_no) for o in remaining] == [
+        (ALICE, material.id, 1)
+    ]
+    assert [o.kind for o in remaining] == ["pages"]
+
+
+async def test_processing_concurrent_claim_and_duplicate_receipt(world):
+    material, _ = await world.upload(ALICE, process=True)
+    [order] = await world.runs.pending_processing("knowfeed")
+
+    async def take():
+        return await world.runs.issue_processing(
+            "knowfeed", ALICE, material.id, 1, order=order
+        )
+
+    got = await asyncio.gather(take(), take(), return_exceptions=True)
+    [grant] = [g for g in got if not isinstance(g, Exception)]
+    [error] = [g for g in got if isinstance(g, UserDataError)]
+    assert error.status == 409
+    assert await sql(world.db, "SELECT count(*) FROM user_data_run_grant") == 1
+    assert not await world.runs.pending_processing("knowfeed")
+    await refused(
+        world.runs.write_rendition("knowfeed", grant.id, "text", "different", b"wrong"),
+        403,
+        "outside_consent",
+    )
+    await refused(
+        world.runs.write_rendition(
+            "knowfeed", grant.id, "pages", order.rule, None, {"reason": "no"}
+        ),
+        403,
+        "outside_consent",
+    )
+
+    async def settle(content):
+        return await world.runs.write_rendition(
+            "knowfeed", grant.id, "text", order.rule, content
+        )
+
+    a, b = await asyncio.gather(settle(b"done"), settle(b"done"))
+    assert a == b and a.rendition_no == 1
+    await refused(settle(b"changed"), 409, "processing_changed")
+    assert await sql(world.db, "SELECT count(*) FROM user_data_rendition") == 1
+    assert (
+        await world.runs.processing_progress("knowfeed", order.operation)
+    ).status == "ready"
+
+
+async def test_processing_withdrawal_after_check_blocks_read_and_write(
+    world, monkeypatch
+):
+    material, _ = await world.upload(ALICE, process=True)
+    [order] = await world.runs.pending_processing("knowfeed")
+    grant = await claim(world.runs, material.id)
+    write = world.runs.runs.add_rendition
+
+    async def revoke(*args, **kwargs):
+        await world.lib.withdraw_processing(ALICE, material.id, 1, order.operation)
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(world.runs.runs, "add_rendition", revoke)
+    await refused(
+        world.runs.write_rendition(
+            "knowfeed", grant.id, "text", order.rule, b"too late"
+        ),
+        403,
+        "grant_inactive",
+    )
+    await refused(
+        world.runs.read("knowfeed", "worker", grant.id, material.id, 1, "content"),
+        403,
+        "grant_inactive",
+    )
+    assert not await sql(world.db, "SELECT count(*) FROM user_data_rendition")
+    assert not await sql(world.db, "SELECT count(*) FROM user_data_read")
+    assert not await world.runs.pending_processing("knowfeed")
+    assert (
+        await world.runs.processing_progress("knowfeed", order.operation)
+    ).status == "withdrawn"
+
+
+async def test_only_a_definite_failure_allows_another_attempt(world):
+    m, _ = await world.upload(ALICE, "weekly.pdf", b"%PDF-1.7\nweekly")
+    request = await choose(world.lib, ALICE, m.id, 1, "table")
+    post = world.lib.consent_processing
+    await post(ALICE, m.id, 1, request)
+    grant = await claim(world.runs, m.id, "table")
+    await refused(
+        post(ALICE, m.id, 1, request.model_copy(update={"operation": uuid.uuid4()})),
+        409,
+        "processing_changed",
+    )
+    result = await world.runs.write_rendition(
+        "knowfeed",
+        grant.id,
+        "table",
+        "periodic-statements-4",
+        None,
+        {"reason": "no tables"},
+    )
+    assert result.status == "failed"
+    same = await post(ALICE, m.id, 1, request)
+    assert same.status == "failed" and same.reason == "no tables"
+    assert not await world.runs.pending_processing("knowfeed")
+    retry = await choose(world.lib, ALICE, m.id, 1, "table")
+    await post(ALICE, m.id, 1, retry)
+    [order] = await world.runs.pending_processing("knowfeed")
+    assert (order.operation, order.kind) == (retry.operation, "table")
+    assert (await post(ALICE, m.id, 1, request)).status == "failed"
+    assert await sql(world.db, "select count(distinct basis) from reading_attempt") == 1
+
+
+async def test_legacy_processing_upgrade_leaves_unknown_grant_out_of_queue(world):
+    from test_drop_legacy_data_db import _run
+
+    from app.domain.user_library import Use, processing_use
+
+    target = next((ROOT / "alembic/versions").glob("*_0050_reading_attempt.py"))
+
+    async def migrate(direction):
+        async with world.db() as session, session.begin():
+            await (await session.connection()).run_sync(_run, [target], direction)
+
+    m, v = await world.upload(ALICE, "a.pdf", b"%PDF-1.7\nlegacy")
+    await migrate("downgrade")
+    old = Use(
+        str(uuid.uuid4()), ALICE, processing_use(v.id), world.clock.now, "user", m.id, 1
+    )
+    await world.lib.repo.add_use(old)
+    await migrate("upgrade")
+    await migrate("downgrade")
+    await migrate("upgrade")
+    assert not await world.runs.pending_processing("knowfeed")
+    items = await world.lib.processing_items(ALICE, m.id, 1)
+    assert all(i.status == "unconfirmed" and i.quote is None for i in items)
+    await refused(
+        world.runs.issue_processing("knowfeed", ALICE, m.id, 1),
+        422,
+        "processing_order_required",
+    )
+    assert (await world.lib.uses(ALICE, m.id))[0].id == old.id
+    await world.upload(ALICE, process=True)
+    [before] = await world.runs.pending_processing("knowfeed")
+    with pytest.raises(Exception, match="cannot drop processing approvals"):
+        await migrate("downgrade")
+    assert await world.runs.pending_processing("knowfeed") == [before]
+
+
+async def test_withdraw_while_object_in_flight_and_claim_sibling(world, monkeypatch):
+    m, v = await world.upload(ALICE, "upload.pdf", b"%PDF-1.7\nfixture", process=True)
+    orders = {o.kind: o for o in await world.runs.pending_processing("knowfeed")}
+    pages, body = await asyncio.gather(
+        claim(world.runs, m.id, "pages"), claim(world.runs, m.id)
+    )
+    original = world.objects.get
+
+    async def during(key):
+        data = await original(key)
+        await world.lib.withdraw_processing(ALICE, m.id, 1, orders["pages"].operation)
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.objects, "get", during)
+        await refused(
+            world.runs.read("knowfeed", "worker", pages.id, m.id, 1, "content"),
+            403,
+            "grant_inactive",
+        )
+    assert not await sql(world.db, "select count(*) from user_data_read")
+    assert (
+        await world.runs.read("knowfeed", "worker", body.id, m.id, 1, "content")
+    ).content == await original(v.object_key)
+    await world.lib.repo.withdraw_use(
+        ALICE, m.id, body.items[0].basis_ref, world.clock.now
+    )
+    await refused(
+        world.runs.write_rendition(
+            "knowfeed", body.id, "text", orders["text"].rule, b"late"
+        ),
+        403,
+        "grant_inactive",
+    )
+    assert not await sql(world.db, "select count(*) from user_data_rendition")
+
+
+async def test_claim_cannot_exchange_version_kind_or_rule(world):
+    m, _ = await world.upload(ALICE, process=True)
+    await world.lib.add_version(
+        ALICE, m.id, None, CSV + b"2,3\n", process=True, expected_version=1
+    )
+    pending = await world.runs.pending_processing("knowfeed")
+    assert sorted(o.version_no for o in pending) == [1, 2]
+    first = next(o for o in pending if o.version_no == 1)
+    for changed in ({"version_no": 2}, {"kind": "pages"}, {"rule": "text-2"}):
+        order = first.model_copy(update=changed)
+        await refused(
+            world.runs.issue_processing(
+                "knowfeed", ALICE, m.id, order.version_no, order=order
+            ),
+            409,
+            "processing_changed",
+        )
+    assert not await sql(world.db, "SELECT count(*) FROM user_data_run_grant")
+    assert await world.runs.pending_processing("knowfeed") == pending
+    await refused(
+        world.lib.withdraw_processing(ALICE, m.id, 2, first.operation),
+        404,
+        "attempt_not_found",
+    )
+    grant = await claim(world.runs, m.id, version=2)
+    await world.runs.write_rendition("knowfeed", grant.id, "text", "text-1", b"new")
+    assert await world.runs.pending_processing("knowfeed") == [first]

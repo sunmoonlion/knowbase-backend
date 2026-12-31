@@ -14,6 +14,7 @@ from app.domain.method_reads import (
 )
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
+from app.domain.processing_order import ProcessingOrder, ProcessingProgress
 from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
 from app.domain.user_library import (
     ContentVersion,
@@ -43,9 +44,9 @@ class UserRunRepository(Protocol):
         self, material_id: str, use: str, version_no: int
     ) -> tuple[str, dict[str, object]] | None: ...
 
-    async def pending_processing_uses(
-        self, processors: tuple[str, ...], limit: int
-    ) -> list[tuple[str, str, int]]: ...
+    async def pending_processing(self, limit: int) -> list[ProcessingOrder]: ...
+
+    async def processing_progress(self, operation: uuid.UUID) -> ProcessingProgress: ...
 
     async def renditions(self, version_id: str) -> list[Rendition]: ...
 
@@ -57,6 +58,7 @@ class UserRunRepository(Protocol):
         self,
         rendition: Rendition,
         *,
+        grant_id: str,
         text: TextReading | None = None,
         pages: tuple[Page, ...] = (),
     ) -> Rendition: ...
@@ -81,6 +83,8 @@ class UserRunRepository(Protocol):
         subject_code: str | None,
         raw: list[RawFact],
         standard: list[StandardFact],
+        *,
+        grant_id: str,
     ) -> Rendition: ...
 
     async def latest_table(self, version_id: str) -> Rendition | None: ...
@@ -97,7 +101,9 @@ class UserRunRepository(Protocol):
 
     async def input_set(self, input_set_id: str) -> InputSet | None: ...
 
-    async def add_grant(self, grant: RunGrant, *, appendable: bool) -> RunGrant:
+    async def add_grant(
+        self, grant: RunGrant, *, appendable: bool, order: ProcessingOrder | None = None
+    ) -> RunGrant:
         """同一件事排队取下一个修订号；别人的同名事 409 `ref_taken`。"""
         ...
 

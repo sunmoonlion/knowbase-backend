@@ -4,19 +4,27 @@ from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
+from reading_support import choose, claim, historical_revision
 from test_durable_delivery_db import db as db
 from test_library_web_http import WEB
 from test_library_web_http import api as api
-from test_user_data import CSV
 
 from app.domain.user_facts import RawFact, StandardFact
 
 
 async def sample(s):
     item, v = await s.library.upload(
-        "alice", "multi.csv", CSV, process=True, license_="sale", attest=True
+        "alice",
+        "multi.pdf",
+        b"%PDF-1.7\nexample",
+        process=False,
+        license_="sale",
+        attest=True,
     )
-    grant = await s.runs.issue_processing("knowfeed", "alice", item.id, 1)
+    await s.library.consent_processing(
+        "alice", item.id, 1, await choose(s.library, "alice", item.id, 1, "table")
+    )
+    grant = await claim(s.runs, item.id, "table")
     first = date(2024, 12, 31)
     second = date(2025, 12, 31)
     raw = [
@@ -40,7 +48,7 @@ async def sample(s):
         for d, indices in ((first, (0, 1)), (second, (2,)))
     ]
     table = await s.runs.write_facts(
-        "knowfeed", grant.id, "processor-test", raw, standard
+        "knowfeed", grant.id, "periodic-statements-4", raw, standard
     )
     return item, v, table, grant
 
@@ -71,7 +79,8 @@ async def test_personal_table_scope_and_lineage(api):
         assert page["quality_passed"] is None and table.detail["quality_passed"] is None
         assert page["total"] == 2 and page["next_cursor"]
         assert (
-            page["holding_id"] == pin and page["processor_version"] == "processor-test"
+            page["holding_id"] == pin
+            and page["processor_version"] == "periodic-statements-4"
         )
         first = page["rows"][0]
         assert (
@@ -103,14 +112,16 @@ async def test_personal_table_scope_and_lineage(api):
         assert (await read()).status_code == 404
 
 
-async def test_table_revision_and_credential_cannot_be_substituted(api, monkeypatch):
+async def test_table_revision_and_credential_cannot_be_substituted(
+    api, monkeypatch, db
+):
     client, state, s = api
     item, v, table, grant = await sample(s)
     lib = s.library
     old = await lib.purchase("alice", item.id, "bob", "one")
     live = await lib.purchase("alice", item.id, "bob", "two")
-    changed = await s.runs.write_facts(
-        "knowfeed", grant.id, "processor-2", [RawFact("更正", Decimal(23), "元")], []
+    changed = await historical_revision(
+        db, v, "table", RawFact("更正", Decimal(23), "元")
     )
     state["user"] = "bob"
     path = f"{WEB}/materials/{item.id}"

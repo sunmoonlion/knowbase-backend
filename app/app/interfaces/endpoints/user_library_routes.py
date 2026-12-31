@@ -650,25 +650,6 @@ async def check_subscription(
     return _subscription(use)
 
 
-@router.post(
-    "/materials/{material_id}/versions/{version_no}/processing",
-    response_model=UseRead,
-    status_code=status.HTTP_201_CREATED,
-)
-async def consent_processing(
-    material_id: str,
-    version_no: int,
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    """对已传的一版补采用加工（上传时没勾的）。"""
-    return _use(
-        await _call(
-            lambda: service.consent_processing(owner.subject, material_id, version_no)
-        )
-    )
-
-
 # —— 服务：knowlab 推名录、knowmart 成交 ——
 
 

@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from display_support import set_display
+from reading_support import claim, historical_revision
 from test_durable_delivery_db import db as db
 from test_method_path_grants_db import siblings, withdraw
 from test_user_runs_db import ALICE, BOB, CSV, item
@@ -127,9 +128,9 @@ async def test_subscription_state_matches_original_scope_days(world):
 async def test_authorization_reports_only_pinned_readings_for_this_version(world):
     source, version = await world.upload(ALICE, "scan.csv", process=True)
     other, plain = await world.upload(ALICE, "extra.csv", CSV + b"2,3")
-    processing = await world.runs.issue_processing("knowfeed", ALICE, source.id, 1)
+    processing = await claim(world.runs, source.id)
     text = await world.runs.write_rendition(
-        "knowfeed", processing.id, "text", "0.1", b"first"
+        "knowfeed", processing.id, "text", "text-1", b"first"
     )
     for asset in (source, other):
         await set_display(world.lib, ALICE, asset.id, "knowbench")
@@ -150,7 +151,7 @@ async def test_authorization_reports_only_pinned_readings_for_this_version(world
             item(plain, "display", "app:knowbench"),
         ],
     )
-    await world.runs.write_rendition("knowfeed", processing.id, "text", "0.2", b"new")
+    await historical_revision(world.db, version, "text", "new")
     rights = (await page(world, authorization_id=grant.id)).items
     assert {
         str(r.material_id): [(v.kind, v.revision) for v in r.renditions] for r in rights

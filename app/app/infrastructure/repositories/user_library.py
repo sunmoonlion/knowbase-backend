@@ -37,6 +37,7 @@ from app.domain.library_search import (
     ShelfWindow,
 )
 from app.domain.personal_table import TablePage, TableWindow
+from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.user_data import conflict, not_found, refused
 from app.domain.user_library import (
     PUBLIC_OWNER,
@@ -75,6 +76,7 @@ from app.infrastructure.repositories import (
     library_search,
     personal_table,
     platform_consent,
+    reading_orders,
 )
 from app.infrastructure.repositories.classification import catalog
 from app.infrastructure.repositories.knowledge_arrivals import (
@@ -327,6 +329,8 @@ async def insert_upload(
                 created_via=use.created_via,
             )
         )
+    for use in uses:
+        await reading_orders.enqueue_upload(session, version, use)
     for log in logs:
         session.add(
             UserDataMaterialLog(
@@ -360,7 +364,8 @@ async def append_version(
     row.media_type = version.media_type
     row.object_key = version.object_key
     for use in uses:
-        await _ensure_use(session, use)
+        basis = await _ensure_use(session, use)
+        await reading_orders.enqueue_upload(session, version, basis)
     if description is not None:
         await _apply_description(session, row, description)
         row.provenance = {**(row.provenance or {}), "source_url": version.source_url}
@@ -1031,6 +1036,31 @@ class SqlUserLibraryRepository:
                     ):
                         raise not_found("version")
             return [await _ensure_use(session, u) for u in wanted.values()]
+
+    async def processing_items(
+        self, subject: str, version: ContentVersion, operation: uuid.UUID | None
+    ) -> list[ProcessingItem]:
+        async with self._sessions()() as session, session.begin():
+            await reading_orders.lock_version(session, subject, version)
+            if operation:
+                return [await reading_orders.receipt(session, version, operation)]
+            return await reading_orders.preview(session, subject, version)
+
+    async def confirm_processing(
+        self, version: ContentVersion, request: ProcessingChoice, basis: Use
+    ) -> ProcessingItem:
+        async with self._sessions()() as session, session.begin():
+            await reading_orders.lock_version(session, basis.subject, version)
+            return await reading_orders.consent(
+                session, version, request, basis, _ensure_use
+            )
+
+    async def withdraw_processing(
+        self, subject: str, version: ContentVersion, operation: uuid.UUID, at: datetime
+    ) -> ProcessingItem:
+        async with self._sessions()() as session, session.begin():
+            await reading_orders.lock_version(session, subject, version)
+            return await reading_orders.withdraw(session, version, operation, at)
 
     async def add_use(self, use: Use) -> Use:
         """记一条同意依据；同一份资料（或账号级）、同一种用途已有有效的就回已有的那条。"""

@@ -34,6 +34,7 @@ from app.domain.library_reader import ReadingPage, ReadingPin, ReadWindow, readi
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.original_evidence import Origin
 from app.domain.personal_table import TablePage, TableWindow
+from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.table_format import TableFormat, table_formats
 from app.domain.user_data import (
     QUOTA_BYTES,
@@ -798,10 +799,35 @@ class UserLibraryService:
                 return found
         raise not_found("subscription")
 
+    async def processing_items(
+        self,
+        subject: str,
+        material_id: str,
+        version_no: int,
+        operation: uuid.UUID | None = None,
+    ) -> list[ProcessingItem]:
+        version = await self._processing_version(subject, material_id, version_no)
+        return await self.repo.processing_items(subject, version, operation)
+
     async def consent_processing(
+        self, subject: str, material_id: str, version_no: int, request: ProcessingChoice
+    ) -> ProcessingItem:
+        version = await self._processing_version(subject, material_id, version_no)
+        return await self.repo.confirm_processing(
+            version, request, self.uploads.processing_basis(subject, version)
+        )
+
+    async def withdraw_processing(
+        self, subject: str, material_id: str, version_no: int, operation: uuid.UUID
+    ) -> ProcessingItem:
+        version = await self._processing_version(subject, material_id, version_no)
+        return await self.repo.withdraw_processing(
+            subject, version, operation, self.now()
+        )
+
+    async def _processing_version(
         self, subject: str, material_id: str, version_no: int
-    ) -> Use:
-        """本人对已传的一版补采用加工（上传时没勾的）；只限上传的、只这一版。"""
+    ) -> ContentVersion:
         material = await self._owned(subject, material_id)
         if material.content_origin != "upload":
             raise refused(
@@ -810,7 +836,7 @@ class UserLibraryService:
         version = await self.repo.version(material.id, version_no)
         if version is None:
             raise not_found("version")
-        return await self.repo.add_use(self.uploads.processing_basis(subject, version))
+        return version
 
     # —— 账号设置 ——
 

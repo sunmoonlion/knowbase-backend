@@ -184,12 +184,6 @@ class OutputLookupRead(BaseModel):
     sha256: str
 
 
-class PendingProcessingRead(BaseModel):
-    owner: str
-    material_id: str
-    version_no: int
-
-
 class ProcessingGrantIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

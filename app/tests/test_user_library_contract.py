@@ -26,6 +26,7 @@ from app.domain.method_reads import (
     MethodWithdrawal,
 )
 from app.domain.personal_filing import Delivery, Filing
+from app.domain.processing_order import PendingProcessingRead
 from app.domain.reading_reference import ReadingReference
 from app.interfaces.schemas import user_facts as facts
 from app.interfaces.schemas import user_library as models
@@ -108,7 +109,7 @@ MODELS: tuple[type[BaseModel], ...] = (
     runs.RenditionRead,
     runs.GrantedFormatRead,
     runs.OutputWritten,
-    runs.PendingProcessingRead,
+    PendingProcessingRead,
     runs.ProcessingGrantIn,
     resolution.PeriodRuleIn,
     resolution.DataRequest,  # 要哪份资料

@@ -11,6 +11,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from display_support import choose_display, set_display
+from reading_support import choose
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -590,12 +591,19 @@ async def test_processing_consent_is_one_version_of_an_upload(db):
         ALICE, material.id, None, PDF + b"y", expected_version=1
     )
     assert len(await lib.uses(ALICE, material.id)) == 1  # 新版没勾不加工
-    later = await lib.consent_processing(ALICE, material.id, 2)
-    assert (later.use, later.version_no) == (f"processing:{second.id}", 2)
-    await refused(
-        lib.consent_processing(ALICE, material.id, 9), 404, "version_not_found"
+    request = await choose(lib, ALICE, material.id, 2, "text")
+    later = await lib.consent_processing(ALICE, material.id, 2, request)
+    assert later.operation == request.operation and later.status == "queued"
+    assert any(
+        u.use == f"processing:{second.id}" and u.version_no == 2
+        for u in await lib.uses(ALICE, material.id)
     )
-    await refused(lib.consent_processing(BOB, material.id, 1), 404, "item_not_found")
+    await refused(
+        lib.consent_processing(ALICE, material.id, 9, request), 404, "version_not_found"
+    )
+    await refused(
+        lib.consent_processing(BOB, material.id, 1, request), 404, "item_not_found"
+    )
 
 
 async def test_preparation_deduplicates_versions_without_combining_holdings(db):

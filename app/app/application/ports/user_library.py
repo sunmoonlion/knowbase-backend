@@ -21,6 +21,7 @@ from app.domain.display import (
 from app.domain.knowledge_identity import SourcePage
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.personal_table import TablePage, TableWindow
+from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.user_library import (
     ContentVersion,
     Description,
@@ -169,6 +170,18 @@ class UserLibraryRepository(Protocol):
     ) -> list[Use] | None: ...
 
     async def add_platform_scope(self, uses: list[Use]) -> list[Use]: ...
+
+    async def processing_items(
+        self, subject: str, version: ContentVersion, operation: uuid.UUID | None
+    ) -> list[ProcessingItem]: ...
+
+    async def confirm_processing(
+        self, version: ContentVersion, request: ProcessingChoice, basis: Use
+    ) -> ProcessingItem: ...
+
+    async def withdraw_processing(
+        self, subject: str, version: ContentVersion, operation: uuid.UUID, at: datetime
+    ) -> ProcessingItem: ...
 
     async def add_use(self, use: Use) -> Use:
         """同一份资料、同一种用途已有有效的就回已有的那条。"""

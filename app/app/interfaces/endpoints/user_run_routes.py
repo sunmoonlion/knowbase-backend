@@ -26,6 +26,7 @@ from app.domain.method_reads import (
     MethodWithdrawal,
 )
 from app.domain.personal_filing import Delivery, Filing
+from app.domain.processing_order import ProcessingOrder, ProcessingProgress
 from app.domain.user_data import Owner
 from app.domain.user_library import Rendition
 from app.domain.user_runs import (
@@ -65,7 +66,6 @@ from app.interfaces.schemas.user_runs import (
     GrantItemRead,
     OutputLookupRead,
     OutputWritten,
-    PendingProcessingRead,
     PinRead,
     PlatformEndIn,
     PlatformProcessRead,
@@ -698,16 +698,23 @@ async def available_output(
 # —— 加工：knowfeed ——
 
 
-@router.get("/processing/pending", response_model=list[PendingProcessingRead])
+@router.get("/processing/pending", response_model=list[ProcessingOrder])
 async def pending_processing(
     limit: int = Query(default=50, ge=1, le=200),
     caller: ServiceCaller = Depends(require_supply_service),
     service: UserRunService = Depends(get_user_run_service),
 ):
-    found = await _call(lambda: service.pending_processing(caller.caller, limit))
-    return [
-        PendingProcessingRead(owner=o, material_id=m, version_no=v) for o, m, v in found
-    ]
+    return await _call(lambda: service.pending_processing(caller.caller, limit))
+
+
+@router.get("/processing/attempts/{operation}")
+async def processing_progress(
+    operation: UUID,
+    caller: ServiceCaller = Depends(require_supply_service),
+    service: UserRunService = Depends(get_user_run_service),
+) -> ProcessingProgress:
+    """KnowFeed 遇到领取或回执响应丢失时只查原尝试。"""
+    return await _call(lambda: service.processing_progress(caller.caller, operation))
 
 
 @router.post(
@@ -716,13 +723,17 @@ async def pending_processing(
     status_code=status.HTTP_201_CREATED,
 )
 async def issue_processing(
-    payload: ProcessingGrantIn,
+    payload: ProcessingOrder | ProcessingGrantIn,
     caller: ServiceCaller = Depends(require_supply_service),
     service: UserRunService = Depends(get_user_run_service),
 ):
     grant = await _call(
         lambda: service.issue_processing(
-            caller.caller, payload.owner, payload.material_id, payload.version_no
+            caller.caller,
+            payload.owner,
+            payload.material_id,
+            payload.version_no,
+            order=payload if isinstance(payload, ProcessingOrder) else None,
         )
     )
     return _grant(grant)

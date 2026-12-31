@@ -129,7 +129,7 @@ async def test_correction_and_withdrawal_recheck_each_basis(setup, db):
     m, _, _ = await w.deliver(references=[("alice", "first")])
     request = decision(m.id)
     assert (await c.post(SAVE, json=request)).status_code == 200
-    await w.deliver(content=CSV + b"2,3\n", references=[("alice", "other")])
+    await w.deliver(content=CSV + b"2,3\n", revision=2, references=[("alice", "other")])
     assert (await c.get(PUBLIC)).json()["items"][0]["version_no"] == 2
     pinned = (await c.get(MINE)).json()["items"][0]
     assert (

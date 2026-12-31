@@ -13,6 +13,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
+from reading_support import claim as claim_reading
+from reading_support import historical_revision
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 from web_transfer import address, details, review, stage
@@ -308,7 +310,18 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     )
     assert renditions.json() == []
     later = await client.post(f"{WEB}/materials/{material_id}/versions/2/processing")
-    assert later.status_code == 201 and later.json()["version_no"] == 2
+    assert later.status_code == 422
+    path = f"{WEB}/materials/{material_id}/versions/2/processing"
+    [option] = (await client.get(path)).json()
+    action = {"kind": "text", "operation": str(uuid.uuid4()), "quote": option["quote"]}
+    later = await client.post(path, json=action)
+    assert later.status_code == 201 and later.json()["status"] == "queued"
+    assert (
+        await client.get(path, params={"operation": action["operation"]})
+    ).json() == [later.json()]
+    assert (await client.delete(path + "/" + action["operation"])).json()[
+        "status"
+    ] == "withdrawn"
 
     state["user"] = "bob"  # 别人的看不到、删不了
     assert (await client.get(f"{WEB}/materials/{material_id}")).status_code == 404
@@ -1276,17 +1289,18 @@ async def test_reader_text_is_inert_and_sheet_values_keep_source_positions(api):
     assert "SECRET" not in sheet.text
 
 
-async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
+async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api, db):
     client, state, services = api
     material, version = await services.library.upload(
         "alice", "notes.pdf", b"%PDF-1.4\n%fixture", process=True
     )
     path = f"{WEB}/materials/{material.id}/versions/1/reader"
     runs = services.runs
-    proc = await runs.issue_processing("knowfeed", "alice", material.id, 1)
 
     async def write(kind, data):
-        item = await runs.write_rendition("knowfeed", proc.id, kind, "demo", data)
+        proc = await claim_reading(runs, material.id, kind)
+        rule = "pdf-text-1" if kind == "text" else "pages-pdfplumber-1"
+        item = await runs.write_rendition("knowfeed", proc.id, kind, rule, data)
         return {"kind": kind, "rendition_no": item.rendition_no, "sha256": item.sha256}
 
     async def read(pin, **options):
@@ -1295,7 +1309,7 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
         )
 
     original = await write("text", b"first\n\nfood price")
-    other = await write("text", b"new contents")
+    other = await historical_revision(db, version, "text", "new contents")
     pages = await write(
         "pages",
         b'[{"page":2,"text":""},{"page":6,"text":"price per box"},'
@@ -1307,7 +1321,7 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
     assert view.status_code == 200
     assert view.json()["rows"] == [{"number": 3, "values": ["food price"]}]
     assert view.json()["rendition"] == original
-    assert (await read({**original, "sha256": other["sha256"]})).status_code == 409
+    assert (await read({**original, "sha256": other.sha256})).status_code == 409
     assert (await read({**pages, "rendition_no": 4})).status_code == 404
     subset = (await read(pages, term="price", limit=1, offset=1)).json()
     assert subset["scanned"] == 3 and subset["total"] == 2 and subset["kind"] == "pages"

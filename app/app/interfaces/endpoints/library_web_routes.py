@@ -32,6 +32,7 @@ from app.domain.library_reader import ReadingPage, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery
 from app.domain.personal_table import TablePage, TableWindow
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
+from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.security import Principal
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES
 from app.interfaces.endpoints import library_uploads
@@ -407,18 +408,47 @@ async def renditions(
     return [_rendition(r) for r in found]
 
 
-@router.post(
-    "/materials/{material_id}/versions/{version_no}/processing",
-    response_model=UseRead,
-    status_code=status.HTTP_201_CREATED,
-)
+_PROCESSING = "/materials/{material_id}/versions/{version_no}/processing"
+
+
+@router.get(_PROCESSING)
+async def processing_items(
+    material_id: str,
+    version_no: int,
+    user: WebUser,
+    service: Library,
+    operation: UUID | None = None,
+) -> list[ProcessingItem]:
+    """本人从资料版本预览缺项或按原号查回一次决定。"""
+    return await _call(
+        lambda: service.processing_items(
+            user.subject, material_id, version_no, operation
+        )
+    )
+
+
+@router.post(_PROCESSING, status_code=status.HTTP_201_CREATED)
 async def consent_processing(
-    material_id: str, version_no: int, user: WebUser, service: Library
-):
-    """对已传的一版补采用加工（上传时没勾的）。"""
-    return _use(
-        await _call(
-            lambda: service.consent_processing(user.subject, material_id, version_no)
+    material_id: str,
+    version_no: int,
+    payload: ProcessingChoice,
+    user: WebUser,
+    service: Library,
+) -> ProcessingItem:
+    return await _call(
+        lambda: service.consent_processing(
+            user.subject, material_id, version_no, payload
+        )
+    )
+
+
+@router.delete(_PROCESSING + "/{operation}")
+async def withdraw_processing(
+    material_id: str, version_no: int, operation: UUID, user: WebUser, service: Library
+) -> ProcessingItem:
+    return await _call(
+        lambda: service.withdraw_processing(
+            user.subject, material_id, version_no, operation
         )
     )
 

@@ -12,6 +12,7 @@ from datetime import date, timedelta
 import pytest
 from display_support import set_display
 from original_sample import report_origin
+from reading_support import choose, claim
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -331,9 +332,11 @@ async def test_reading_must_be_ready(world):
     )
     table = await world.resolve([annual(count=1, reading="table")])
     assert table.items[0].status == "to_confirm"
-    await world.lib.consent_processing(ALICE, material.id, 1)
-    grant = await world.runs.issue_processing("knowfeed", ALICE, material.id, 1)
-    await world.runs.write_rendition("knowfeed", grant.id, "text", "0.1", b"text")
+    await world.lib.consent_processing(
+        ALICE, material.id, 1, await choose(world.lib, ALICE, material.id, 1, "text")
+    )
+    grant = await claim(world.runs, material.id)
+    await world.runs.write_rendition("knowfeed", grant.id, "text", "text-1", b"text")
     result = await world.resolve([need])
     chosen = result.items[0].chosen[0]
     assert (result.items[0].status, chosen.rendition_kind, chosen.rendition_no) == (
@@ -913,8 +916,8 @@ async def test_confirmed_reading_is_not_overwritten_by_same_material_other_readi
 
     material, version = await world.lib.upload(
         ALICE,
-        "report.csv",
-        CSV,
+        "report.pdf",
+        b"%PDF-1.7\nexample",
         process=True,
         description=Description(
             subject=MAOTAI,
@@ -926,11 +929,21 @@ async def test_confirmed_reading_is_not_overwritten_by_same_material_other_readi
         confirm=True,
     )
     await set_display(world.lib, ALICE, material.id, "knowbench")
-    processing = await world.runs.issue_processing("knowfeed", ALICE, material.id, 1)
+    processing = await claim(world.runs, material.id, "pages")
     pages = await world.runs.write_rendition(
-        "knowfeed", processing.id, "pages", "p1", b'[{"page":1,"text":"report"}]'
+        "knowfeed",
+        processing.id,
+        "pages",
+        "pages-pdfplumber-1",
+        b'[{"page":1,"text":"report"}]',
     )
-    await world.runs.write_rendition("knowfeed", processing.id, "text", "t1", b"report")
+    await world.runs.write_rendition(
+        "knowfeed",
+        (await claim(world.runs, material.id)).id,
+        "text",
+        "pdf-text-1",
+        b"report",
+    )
     needs = [
         replace(
             annual(count=1),

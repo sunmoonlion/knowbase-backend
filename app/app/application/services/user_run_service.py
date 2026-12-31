@@ -40,6 +40,7 @@ from app.domain.method_reads import (
     MethodWithdrawal,
 )
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
+from app.domain.processing_order import ProcessingOrder, ProcessingProgress
 from app.domain.public_access import PublicGate
 from app.domain.user_data import (
     FormatView,
@@ -775,6 +776,8 @@ class UserRunService:
         item = grant.item(material_id, version_no)
         if item is None:
             raise not_found()
+        if grant.process == "processing" and what != "content":
+            raise denied("outside_consent", "processing reads only the original")
         if what != "format" and grant.scope != "content":
             raise denied("format_only", "this grant reads formats only")
         material = await self.library.get_material(item.material_id)
@@ -1017,17 +1020,25 @@ class UserRunService:
 
     async def pending_processing(
         self, caller: str, limit: int = 50
-    ) -> list[tuple[str, str, int]]:
-        """有加工依据、还没有 knowfeed 读法的那几版（所有者、资料、版本）。"""
+    ) -> list[ProcessingOrder]:
         self._processor(caller)
-        return await self.runs.pending_processing_uses(
-            PROCESSORS, max(1, min(limit, 200))
-        )
+        return await self.runs.pending_processing(max(1, min(limit, 200)))
+
+    async def processing_progress(
+        self, caller: str, operation: uuid.UUID
+    ) -> ProcessingProgress:
+        self._processor(caller)
+        return await self.runs.processing_progress(operation)
 
     async def issue_processing(
-        self, caller: str, owner: str, material_id: str, version_no: int
+        self,
+        caller: str,
+        owner: str,
+        material_id: str,
+        version_no: int,
+        *,
+        order: ProcessingOrder | None = None,
     ) -> RunGrant:
-        """knowfeed 凭本人的加工依据领一条：只这一版、只这个目的、3 天。"""
         self._processor(caller)
         version = await self.library.version(material_id, version_no)
         if version is None:
@@ -1037,7 +1048,8 @@ class UserRunService:
             executor_app=caller,
             beneficiary=owner,
             issued_by="knowbase",
-            ref=processing_use(version.id),
+            ref=f"reading:{order.operation}" if order else processing_use(version.id),
+            order=order,
             items=[
                 GrantRequestItem(
                     pin=InputPin(material_id, version_no, version.sha256),
@@ -1125,6 +1137,7 @@ class UserRunService:
             ),
             text=text,
             pages=pages,
+            grant_id=grant_id,
         )
 
     async def write_facts(
@@ -1184,6 +1197,7 @@ class UserRunService:
             material.description.subject,
             raw,
             standard,
+            grant_id=grant_id,
         )
 
     # —— 查事实（0047 第 4.4 节） ——
@@ -1640,6 +1654,7 @@ class UserRunService:
         platform_use: str | None = None,
         platform_kind: str | None = None,
         absolute_expiry: datetime | None = None,
+        order: ProcessingOrder | None = None,
         method_only: bool = False,
     ) -> RunGrant:
         """逐项核：版本与摘要、读法与摘要、权利依据、内容所有者；全过才签。"""
@@ -1688,6 +1703,7 @@ class UserRunService:
                 platform_use=platform_use,
             ),
             appendable=appendable,
+            order=order,
         )
 
     async def _check_item(
@@ -1783,6 +1799,8 @@ class UserRunService:
         self, grant: RunGrant, item: GrantItem, kind: str
     ) -> tuple[ContentVersion, Rendition]:
         """授权里这一项要读的那个读法版本：钉了这种读法的就是那一版，没钉的取最新就绪的。"""
+        if grant.process == "processing":
+            raise denied("outside_consent", "processing reads only the original")
         if grant.scope != "content":
             raise denied("format_only", "this grant reads formats only")
         material = await self.library.get_material(item.material_id)
@@ -1827,6 +1845,7 @@ class UserRunService:
             if (
                 grant is not None
                 and grant.beneficiary == beneficiary
+                and grant.process != "processing"
                 and grant.method_only == method_only
             ):
                 out.append(grant)
