@@ -37,7 +37,13 @@ from app.domain.recognition import Recognition
 from app.domain.security import Principal
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES
 from app.domain.user_library import Description
-from app.domain.vocabulary import class_of, snapshot
+from app.domain.vocabulary import (
+    MAX_ANALYSTS,
+    MAX_OPEN_TEXT,
+    RESEARCH_CLASS,
+    class_of,
+    snapshot,
+)
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
     _body,
@@ -153,8 +159,12 @@ def _attributes(raw: str | None) -> dict[str, object]:
 
 
 @router.get("/vocabulary", response_model=VocabularyRead)
-async def vocabulary(_: WebUser):
-    return VocabularyRead(**snapshot())  # type: ignore[arg-type]
+async def vocabulary(_: WebUser) -> VocabularyRead:
+    definition = VocabularyRead.model_validate(snapshot())
+    definition.research.update(
+        applies_to=RESEARCH_CLASS, max_analysts=MAX_ANALYSTS, max_text=MAX_OPEN_TEXT
+    )
+    return definition
 
 
 @router.get("/usage", response_model=UsageRead)

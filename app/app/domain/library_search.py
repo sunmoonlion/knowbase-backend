@@ -1,13 +1,20 @@
 """本人知识清单的检索条件和分栏统计。"""
 
 from dataclasses import dataclass
-from typing import Literal, get_args
+from typing import Literal, Self, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.user_library import CATEGORY_OF_BASIS, Basis, ShelfEntry
-from app.domain.vocabulary import MAX_OPEN_TEXT
+from app.domain.vocabulary import (
+    DOC_CLASSES,
+    MAX_OPEN_TEXT,
+    check_doc_type,
+    check_industry,
+    check_research_scope,
+    class_of,
+)
 
 
 class MaterialTarget(BaseModel):
@@ -50,6 +57,20 @@ class ShelfQuery(BaseModel):
     order: Literal["recent", "name", "period", "disclosed"] = "recent"
     limit: int = Field(default=30, ge=1, le=50)
     cursor: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def applicable(self) -> Self:
+        if self.doc_class and self.doc_class not in DOC_CLASSES:
+            raise ValueError("unknown document class")
+        if self.doc_type:
+            check_doc_type(self.doc_type)
+            if self.doc_class and class_of(self.doc_type) != self.doc_class:
+                raise ValueError("document type outside selected class")
+        if self.analyst or self.institution or self.rating:
+            check_research_scope(self.doc_type or self.doc_class)
+        if self.industry:
+            check_industry(self.industry)
+        return self
 
     @field_validator("category")
     @classmethod

@@ -267,6 +267,18 @@ async def test_market_lookup_and_sessions(world):
         name="search_evidence", session=session.id, query="营业收入"
     )
     assert evidence["passages"][0]["source"]["material_id"] == material.id
+    for kind in ("research", "research_company", "annual_report"):
+        filtered = await world.facts(
+            name="search_evidence",
+            session=session.id,
+            query="营业收入",
+            doc_type=kind,
+            research={"market": "cn"},
+        )
+        if kind == "annual_report":
+            assert "error" in filtered
+        else:
+            assert filtered["passages"] == []
     library = await world.facts(name="list_library", session=session.id)
     assert library == {"materials": []}  # 公开原件不在他名下，经 lookup 与读找
     assert "error" in await world.facts(

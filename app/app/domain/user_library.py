@@ -27,6 +27,7 @@ from app.domain.vocabulary import (
     check_industry,
     check_language,
     check_period,
+    check_research_scope,
     check_topics,
     subject_kind,
     types_of,
@@ -190,6 +191,8 @@ class DescriptionFilter:
                 check_industry(self.industry)
             if self.language is not None:
                 check_language(self.language)
+            if self.research:
+                check_research_scope(self.doc_type)
             for key, value in self.research.items():
                 closed = RESEARCH_CLOSED.get(key)
                 if closed is None or value not in closed:

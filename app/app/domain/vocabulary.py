@@ -159,6 +159,7 @@ INDUSTRIES: tuple[str, ...] = (
 LANGUAGES: dict[str, str] = {"zh": "中文", "en": "英文", "other": "其他"}
 
 # 研报的几维（Wind 研报平台的筛选条件）：封闭的有清单，开放的照原文记
+RESEARCH_CLASS = "research"
 RESEARCH_CLOSED: dict[str, dict[str, str]] = {
     "forecast": {
         "initiation": "首次覆盖",
@@ -289,12 +290,16 @@ def check_language(language: str) -> str:
     return language
 
 
+def check_research_scope(doc_type_or_class: str | None) -> None:
+    if not doc_type_or_class or class_of(doc_type_or_class) != RESEARCH_CLASS:
+        raise VocabularyError("attributes", "only research reports carry attributes")
+
+
 def check_attributes(doc_type: str | None, attributes: dict[str, object]) -> None:
     """研报的几维：只有研报能带；封闭的从清单里选，开放的照原文、限长。"""
     if not attributes:
         return
-    if doc_type is None or class_of(doc_type) != "research":
-        raise VocabularyError("attributes", "only research reports carry attributes")
+    check_research_scope(doc_type)
     for key, value in attributes.items():
         if key == "forecast":
             if (
@@ -319,7 +324,11 @@ def check_attributes(doc_type: str | None, attributes: dict[str, object]) -> Non
             ):
                 raise VocabularyError("attributes", "analysts is a list of names")
         elif key in RESEARCH_OPEN:
-            if not isinstance(value, str) or not value.strip() or len(value) > 100:
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or len(value) > MAX_OPEN_TEXT
+            ):
                 raise VocabularyError("attributes", f"{key} is a short text")
         else:
             raise VocabularyError("attributes", f"{key} is not a research attribute")

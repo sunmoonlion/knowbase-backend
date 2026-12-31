@@ -117,7 +117,13 @@ async def test_recognize_then_upload_with_the_confirmed_description(api):
     assert usage["max_item_bytes"] == 50 * 1024 * 1024
     assert ".pdf" in usage["accepted"] and ".md" in usage["accepted"]
     vocabulary = (await client.get(f"{WEB}/vocabulary")).json()
-    assert vocabulary["doc_types"]["research_company"]["class"] == "research"
+    assert (
+        vocabulary["doc_types"]["research_company"]["class"]
+        == vocabulary["research"]["applies_to"]
+        == "research"
+    )
+    assert vocabulary["research"]["max_analysts"] == 20
+    assert vocabulary["research"]["max_text"] == 100
 
     page = "证券研究报告\n华泰证券研究所\n分析师：王五\n投资评级：增持\n2026年10月20日"
     found = await client.post(
@@ -1030,7 +1036,6 @@ async def test_web_shelf_search_beyond_page_and_filter_together(api):
         for changed in (
             {"year": 2025},
             {"shown_to": "market"},
-            {"doc_class": "research"},
         ):
             assert (await client.get(url, params={**filters, **changed})).json()[
                 "total"
@@ -1043,6 +1048,12 @@ async def test_web_shelf_search_beyond_page_and_filter_together(api):
             {"limit": 51},
             {"category": "mine"},
             {"owner": "bob"},
+            {"doc_type": "annual_report", "doc_class": "research"},
+            {"doc_class": "disclosure", "analyst": "林冬"},
+            {"doc_type": "annual_report", "rating": "保留"},
+            {"doc_type": "unknown"},
+            {"doc_class": "unknown"},
+            {"industry": "unknown"},
         ):
             assert (await client.get(url, params=invalid)).status_code == 422
 
@@ -1245,6 +1256,42 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
     assert first.json()["ready_readings"] == ["text", "pages"]
     state["user"] = "bob"
     assert (await read(pages)).status_code == 404
+
+
+async def test_material_reclassification_keeps_original_on_rejection(api):
+    client, _, _ = api
+    url = f"{WEB}/materials"
+    attrs = {"analysts": ["林冬"], "rating": "稳健"}
+    source = {"doc_type": "research_company", "industry": "银行", "attributes": attrs}
+    entry = await client.post(
+        url,
+        params={**source, "attributes": json.dumps(attrs), "name": "证据.txt"},
+        content=b"example",
+    )
+    assert entry.status_code == 201, entry.text
+    resource = url + "/" + entry.json()["material"]["material_id"]
+    previous = (await client.get(resource + "/history")).json()
+    for patch in (
+        {"doc_type": "annual_report"},
+        {"attributes": {"analysts": [str(i) for i in range(21)]}},
+    ):
+        rejected = await client.put(
+            resource + "/description", json={**source, **patch, "confirm": True}
+        )
+        assert rejected.status_code == 422
+    assert (await client.get(resource + "/history")).json() == previous
+    result = await client.put(
+        resource + "/description",
+        json={**source, "doc_type": "annual_report", "attributes": {}, "confirm": True},
+    )
+    assert result.status_code == 200, result.text
+    material = result.json()["material"]
+    assert material["description"]["industry"] == "银行"
+    assert material["description"]["attributes"] == {}
+    assert material["current_version"] == 1
+    history = (await client.get(resource + "/history")).json()
+    changes = [row for row in history if row["what"] == "description"]
+    assert len(changes) == 1 and changes[0]["before"]["attributes"] == attrs
 
 
 async def test_shelf_cross_year_and_research_sources(api):
