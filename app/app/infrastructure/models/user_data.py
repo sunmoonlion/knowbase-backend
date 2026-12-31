@@ -828,6 +828,11 @@ class UserDataFactRaw(Base):
     label: Mapped[str] = mapped_column(String(200), nullable=False)
     value: Mapped[Decimal | None] = mapped_column(Numeric(30, 6))
     unit: Mapped[str] = mapped_column(String(8), nullable=False)
+    label_parts: Mapped[list[list[int | str]] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
+    unit_source: Mapped[str | None] = mapped_column(String(24))
+    mapping_issue: Mapped[str | None] = mapped_column(String(24))
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     period_end: Mapped[date | None] = mapped_column(Date)
     duration: Mapped[str | None] = mapped_column(String(8))

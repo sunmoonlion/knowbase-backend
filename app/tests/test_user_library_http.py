@@ -19,6 +19,7 @@ from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_resolution_service import UserResolutionService
 from app.application.services.user_run_service import UserRunService
 from app.domain import chart_of_accounts
+from app.domain.processing_order import FACTS_VERSION
 from app.domain.recognition import RULES_VERSION
 from app.domain.user_data import Owner
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
@@ -745,7 +746,7 @@ async def test_run_grants_reads_outputs_and_processing(api):
     failed = await client.post(
         f"{BASE}/processing/grants/{processing_id}/renditions/table",
         params={
-            "processor_version": "periodic-statements-4",
+            "processor_version": FACTS_VERSION,
             "failed_reason": "no tables",
         },
     )
@@ -1037,8 +1038,7 @@ async def test_knowfeed_delivers_public_originals_and_references(api):
     assert [e["material_id"] for e in listed] == [made.json()["material_id"]]
 
 
-async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
-    """2c：knowfeed 写回抽好的表；执行的应用按运行查；本人跨全市场排名；科目表。"""
+async def _table_grant(api):
     client, state = api
     params = {
         "channel": "cninfo",
@@ -1064,8 +1064,64 @@ async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
         json=order.model_dump(mode="json"),
     )
     assert grant.status_code == 201, grant.text
+    return made, order, f"{BASE}/processing/grants/{grant.json()['grant_id']}/facts"
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["wrong_scale", "similar_label", "unknown_unit", "raw_only", "empty_standard"],
+)
+async def test_facts_use_authorized_mapping(api, db, scenario):
+    from test_durable_delivery_db import sql
+
+    client, _ = api
+    _, order, path = await _table_grant(api)
+    scope = dict(
+        period_end="2025-12-31", duration="year", consolidation="consolidated", page=88
+    )
+    raw = dict(
+        **scope,
+        statement_label="合并利润表",
+        row_no=3,
+        label="营业总收入" if scenario == "similar_label" else "营业收入",
+        value="1500",
+        unit="待核" if scenario == "unknown_unit" else "万元",
+    )
+    payload = dict(processor_version=order.rule, raw=[raw])
+    if scenario in ("wrong_scale", "similar_label"):
+        payload["standard"] = [
+            dict(
+                **scope,
+                code="IS.REVENUE",
+                rule="not-published",
+                derived_from=[0],
+                value="150000000000" if scenario == "wrong_scale" else "15000000",
+            )
+        ]
+    elif scenario == "empty_standard":
+        payload["standard"] = []
+    written = await client.post(path, json=payload)
+    counts = [
+        await sql(db, "select count(*) from " + table)
+        for table in ("user_data_rendition", "user_data_fact_raw", "user_data_fact")
+    ]
+    if "standard" in payload:
+        assert written.status_code == 422 and counts == [0, 0, 0]
+        assert await sql(db, "select count(*) from data_case") == 0
+    elif scenario == "unknown_unit":
+        assert written.status_code == 201 and counts == [1, 1, 0]
+        assert await sql(db, "select unit from user_data_fact_raw") == "待核"
+    else:
+        assert written.status_code == 201 and counts == [1, 1, 1]
+        assert await sql(db, "select value from user_data_fact") == 15000000
+
+
+async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
+    """KnowFeed 交原文，KnowBase 对照获准规则换算，按运行与市场查。"""
+    client, state = api
+    made, order, path = await _table_grant(api)
     written = await client.post(
-        f"{BASE}/processing/grants/{grant.json()['grant_id']}/facts",
+        path,
         json={
             "processor_version": order.rule,
             "raw": [
@@ -1076,18 +1132,8 @@ async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
                     "period_end": "2025-12-31",
                     "duration": "year",
                     "consolidation": "consolidated",
-                    "page": 88,
-                }
-            ],
-            "standard": [
-                {
-                    "code": "IS.REVENUE",
-                    "value": "15000000",
-                    "period_end": "2025-12-31",
-                    "duration": "year",
-                    "consolidation": "consolidated",
-                    "derived_from": [0],
-                    "rule": "chart-v1:alias",
+                    "statement_label": "合并利润表",
+                    "row_no": 3,
                     "page": 88,
                 }
             ],

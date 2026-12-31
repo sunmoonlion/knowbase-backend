@@ -16,7 +16,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Literal
 
 from app.domain.chart_of_accounts import CHART, CHART_VERSION
@@ -34,8 +34,13 @@ UNIT_FACTORS: dict[str, Decimal] = {
     "百万元": Decimal(1_000_000),
     "亿元": Decimal(100_000_000),
 }
-OTHER_UNITS = ("元/股", "股", "%")
 MAX_ROWS = 20_000
+
+
+def fits_scale(value: Decimal) -> bool:
+    with localcontext() as ctx:
+        ctx.prec = 30
+        return value == value.quantize(Decimal("0.000001"))
 
 
 @dataclass(frozen=True)
@@ -52,12 +57,35 @@ class RawFact:
     row_no: int | None = None
     sheet: str | None = None
     cell: str | None = None
+    unit_source: str = "row"
+    label_parts: tuple[tuple[int, int, str], ...] = ()
 
     def checked(self) -> RawFact:
         if not self.label.strip() or len(self.label) > 200:
             raise refused("fact_invalid", "a raw fact needs its label")
-        if self.unit not in UNIT_FACTORS and self.unit not in OTHER_UNITS:
-            raise refused("unit_invalid", f"unknown unit {self.unit}")
+        if self.label_parts:
+            positions = [(p, n) for p, n, _ in self.label_parts]
+            if (
+                len(self.label_parts) not in (2, 3)
+                or "".join(text for _, _, text in self.label_parts) != self.label
+                or (self.page, self.row_no) not in positions
+                or any(p < 1 or n < 1 for p, n in positions)
+                or any(
+                    p > q or q > p + 1 or i >= j or j - i > 4
+                    for (p, i), (q, j) in zip(positions, positions[1:], strict=False)
+                )
+            ):
+                raise refused(
+                    "position_invalid", "inconsistent printed label positions"
+                )
+        if not self.unit.strip() or len(self.unit) > 8:
+            raise refused("unit_invalid", "provide the printed unit or mark it unknown")
+        if self.value is not None and (
+            not self.value.is_finite()
+            or self.value.copy_abs() >= Decimal("1E24")
+            or not fits_scale(self.value)
+        ):
+            raise refused("value_invalid", "the source number cannot be stored exactly")
         if self.duration is not None and self.duration not in DURATIONS:
             raise refused("duration_invalid", "duration is invalid")
         if self.consolidation is not None and self.consolidation not in CONSOLIDATIONS:
@@ -69,6 +97,8 @@ class RawFact:
             "label": self.label,
             "value": str(self.value) if self.value is not None else None,
             "unit": self.unit,
+            "unit_source": self.unit_source,
+            "label_parts": self.label_parts,
             "currency": self.currency,
             "period_end": self.period_end.isoformat() if self.period_end else None,
             "duration": self.duration,
@@ -124,11 +154,6 @@ class StandardFact:
         }
 
 
-def to_yuan(value: Decimal, unit: str) -> Decimal:
-    """金额换算到元；不是金额的原样。"""
-    return value * UNIT_FACTORS.get(unit, Decimal(1))
-
-
 def batch_digest(raw: list[RawFact], standard: list[StandardFact]) -> str:
     """这批事实行的摘要：规范化（键排序、紧凑）后 sha256；行的先后算在内。"""
     document = {
@@ -145,7 +170,7 @@ def batch_digest(raw: list[RawFact], standard: list[StandardFact]) -> str:
 def check_batch(
     raw: list[RawFact], standard: list[StandardFact]
 ) -> tuple[list[RawFact], list[StandardFact]]:
-    if not raw or len(raw) + len(standard) > MAX_ROWS:
+    if not raw or max(len(raw), len(standard)) > MAX_ROWS:
         raise refused("facts_invalid", f"give 1 to {MAX_ROWS} rows")
     checked_raw = [r.checked() for r in raw]
     checked = [s.checked(len(raw)) for s in standard]

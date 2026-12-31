@@ -221,6 +221,7 @@ class SemanticIndexRepository:
                 ref.edition == edition,
                 ref.application == application,
                 ref.location == location,
+                ref.purpose == purpose,
                 ref.artifact_digest == artifact_digest,
                 ref.source == target.source,
                 ref.revision == target.revision,

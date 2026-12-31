@@ -9,7 +9,11 @@ from test_durable_delivery_db import db as db
 from test_library_web_http import WEB
 from test_library_web_http import api as api
 
-from app.domain.user_facts import RawFact, StandardFact
+from app.domain.processing_order import FACTS_VERSION
+from app.domain.statement_mapping import Mapped
+from app.domain.statement_quality import assessment
+from app.domain.user_facts import RawFact, StandardFact, batch_digest
+from app.domain.user_library import Rendition
 
 
 async def sample(s):
@@ -47,8 +51,29 @@ async def sample(s):
         )
         for d, indices in ((first, (0, 1)), (second, (2,)))
     ]
-    table = await s.runs.write_facts(
-        "knowfeed", grant.id, "periodic-statements-4", raw, standard
+    # Persist a historical multi-row mapping directly. Today's extraction API
+    # cannot submit or reconstruct another revision's derived values.
+    now = s.runs.now()
+    table = await s.runs.runs.add_fact_batch(
+        Rendition(
+            s.runs.new_id(),
+            v.id,
+            "table",
+            0,
+            "knowfeed",
+            FACTS_VERSION,
+            "ready",
+            now,
+            sha256=batch_digest(raw, standard),
+            detail=assessment(raw, standard),
+            ready_at=now,
+        ),
+        item.id,
+        v.version_no,
+        None,
+        raw,
+        Mapped(standard, {}),
+        grant_id=grant.id,
     )
     return item, v, table, grant
 
@@ -78,10 +103,7 @@ async def test_personal_table_scope_and_lineage(api):
         page = r.json()
         assert page["quality_passed"] is None and table.detail["quality_passed"] is None
         assert page["total"] == 2 and page["next_cursor"]
-        assert (
-            page["holding_id"] == pin
-            and page["processor_version"] == "periodic-statements-4"
-        )
+        assert page["holding_id"] == pin and page["processor_version"] == FACTS_VERSION
         first = page["rows"][0]
         assert (
             Decimal(first["value"]) == 50000

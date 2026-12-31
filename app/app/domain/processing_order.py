@@ -26,7 +26,7 @@ class ProcessingProgress(ProcessingOrder):
 
 PDF_TEXT_VERSION = "pdf-text-1"
 PAGES_VERSION = "pages-pdfplumber-1"
-FACTS_VERSION = "periodic-statements-4"
+FACTS_VERSION = "periodic-statements-5"
 TEXT_VERSION = "text-1"
 
 

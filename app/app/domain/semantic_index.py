@@ -103,6 +103,7 @@ class Use(Target):
 
 
 class Reference(Target):
+    purpose: Purpose
     application: Application
     location: str = Field(min_length=1, max_length=256)
     artifact_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -119,14 +120,16 @@ class UsageIndex(CatalogModel):
         return fingerprint(self.model_dump(mode="json"))
 
 
-class SupplyContract(CatalogModel):
+class CatalogInputs(CatalogModel):
     version: int | str
     classes: dict[Identifier, Identifier] = Field(min_length=1)
-    fields: dict[Identifier, Identifier] = Field(min_length=1)
+    mappings: dict[Annotated[str, Field(min_length=1, max_length=256)], Identifier] = (
+        Field(min_length=1)
+    )
 
 
 def build_index(
-    release_id: str, edition: str, sources: tuple[Snapshot, ...], feed: SupplyContract
+    release_id: str, edition: str, sources: tuple[Snapshot, ...], inputs: CatalogInputs
 ) -> UsageIndex:
     """Only the checked source contracts can contribute static references."""
     snapshots = {s.source: s for s in sources}
@@ -138,13 +141,13 @@ def build_index(
         for c in docs.concepts
         if c.kind == "document_type"
     }
-    mapped = set(feed.fields.values())
+    mapped = set(inputs.mappings.values())
     if (
-        feed.classes != classes
-        or feed.version != docs.raw["version"]
+        inputs.classes != classes
+        or inputs.version != docs.raw["version"]
         or not mapped <= {c.code for c in accounts.concepts}
     ):
-        raise ValueError("KnowFeed source mapping drift")
+        raise ValueError("Supply class or statement mapping drift")
 
     uses: list[Use] = []
     refs: list[Reference] = []
@@ -175,10 +178,10 @@ def build_index(
         "knowfeed",
         "supply_matching",
         "contract",
-        set(feed.classes) | set(feed.classes.values()),
+        set(inputs.classes) | set(inputs.classes.values()),
     )
     include(accounts, "knowbase", "fact_standardization", "contract")
-    include(accounts, "knowfeed", "source_mapping", "contract", mapped)
+    include(accounts, "knowbase", "source_mapping", "contract", mapped)
     include(slots, "knowlab", "method_construction", "contract")
     include(slots, "knowbench", "method_execution", "contract")
     for snapshot in (accounts, docs):
@@ -186,7 +189,11 @@ def build_index(
     include(accounts, "knowbench", "data_question", "planned")
 
     def observe(
-        snapshot: Snapshot, app: Application, entries: dict[str, str], digest: str
+        snapshot: Snapshot,
+        app: Application,
+        purpose: Purpose,
+        entries: dict[str, str],
+        digest: str,
     ) -> None:
         refs.extend(
             Reference(
@@ -195,33 +202,42 @@ def build_index(
                 code=code,
                 application=app,
                 location=name,
+                purpose=purpose,
                 artifact_digest=digest,
             )
             for name, code in entries.items()
         )
 
-    supply_digest = fingerprint(feed.model_dump(mode="json"))
-    observe(accounts, "knowfeed", feed.fields, supply_digest)
+    supply_digest = fingerprint(inputs.model_dump(mode="json", exclude={"mappings"}))
+    observe(
+        accounts,
+        "knowbase",
+        "source_mapping",
+        inputs.mappings,
+        fingerprint(inputs.mappings),
+    )
     observe(
         docs,
         "knowfeed",
-        {f"DOC_TYPE_CLASS.{code}.type": code for code in feed.classes},
+        "supply_matching",
+        {f"DOC_TYPE_CLASS.{code}.type": code for code in inputs.classes},
         supply_digest,
     )
     observe(
         docs,
         "knowfeed",
+        "supply_matching",
         {
             f"DOC_TYPE_CLASS.{code}.class": parent
-            for code, parent in feed.classes.items()
+            for code, parent in inputs.classes.items()
         },
         supply_digest,
     )
     presets = {
         f"build_slot_preset.{name}": preset.code for name, preset in slots.presets
     }
-    observe(slots, "knowlab", presets, slots.digest)
-    observe(slots, "knowbench", presets, slots.digest)
+    observe(slots, "knowlab", "method_construction", presets, slots.digest)
+    observe(slots, "knowbench", "method_execution", presets, slots.digest)
     return UsageIndex(
         release_id=release_id,
         edition=edition,

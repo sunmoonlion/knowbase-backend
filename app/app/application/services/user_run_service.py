@@ -42,6 +42,8 @@ from app.domain.method_reads import (
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.processing_order import ProcessingOrder, ProcessingProgress
 from app.domain.public_access import PublicGate
+from app.domain.semantic_catalog import fingerprint
+from app.domain.statement_mapping import ACCOUNTS, RULE, standardize
 from app.domain.statement_quality import assessment
 from app.domain.user_data import (
     FormatView,
@@ -60,9 +62,7 @@ from app.domain.user_facts import (
     FactRow,
     MetricRow,
     RawFact,
-    StandardFact,
     batch_digest,
-    check_batch,
     compute_metric,
     previous_year,
 )
@@ -1149,10 +1149,10 @@ class UserRunService:
         grant_id: str,
         processor_version: str,
         raw: list[RawFact],
-        standard: list[StandardFact],
+        *,
+        problems: tuple[str, ...] = (),
     ) -> Rendition:
-        """knowfeed 写回抽好的表：凭加工授权，原样层与标准化层一批写进一个表格读法版本；
-        恒等式质检照实记在读法上，不改数（0047 第 4.3 节）。"""
+        """供给端只交原样行。标准化、行号追溯与质检在本次授权内一并完成。"""
         self._processor(caller)
         if not processor_version or len(processor_version) > 40:
             raise refused("processor_version_invalid", "processor_version is invalid")
@@ -1170,7 +1170,8 @@ class UserRunService:
         material = await self.library.get_material(item.material_id)
         if version is None or material is None or not material.readable:
             raise not_found()
-        raw, standard = check_batch(raw, standard)
+        mapped = standardize(raw, material.description)
+        standard = mapped.facts
         now = self.now()
         return await self.runs.add_fact_batch(
             Rendition(
@@ -1184,6 +1185,13 @@ class UserRunService:
                 created_at=now,
                 sha256=batch_digest(raw, standard),
                 detail={
+                    "source_digest": fingerprint(
+                        {"raw": [r.as_dict() for r in raw], "problems": problems}
+                    ),
+                    "source_problems": list(problems),
+                    "mapping_rule": RULE,
+                    "account_digest": ACCOUNTS.digest,
+                    "mapping_issues": mapped.counts(),
                     "chart_version": CHART_VERSION,
                     "raw_rows": len(raw),
                     "standard_rows": len(standard),
@@ -1195,7 +1203,7 @@ class UserRunService:
             version.version_no,
             material.description.subject,
             raw,
-            standard,
+            mapped,
             grant_id=grant_id,
         )
 

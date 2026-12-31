@@ -18,7 +18,7 @@ from app.domain.semantic_catalog import (
     foundation,
     manifest,
 )
-from app.domain.semantic_index import CatalogQuery, SupplyContract, Target, build_index
+from app.domain.semantic_index import CatalogInputs, CatalogQuery, Target, build_index
 from app.infrastructure.repositories.semantic_catalog import SemanticCatalogRepository
 from app.infrastructure.repositories.semantic_index import SemanticIndexRepository
 
@@ -31,11 +31,11 @@ def slots(label="年度金额", version="1", code="fin.year_amount"):
     )
 
 
-def feed(field="total_assets", code="BS.TOTAL_ASSETS"):
-    return SupplyContract(
+def inputs(field="total_assets", code="BS.TOTAL_ASSETS"):
+    return CatalogInputs(
         version=vocabulary.VOCAB_VERSION,
         classes={k: parent for k, (_, parent) in vocabulary.DOC_TYPES.items()},
-        fields={"FIELD_TO_CODE." + field: code},
+        mappings={"statements-test." + field: code},
     )
 
 
@@ -47,7 +47,7 @@ async def seed(db, release="r1", edition="u1", terms=None, supply=None, install=
             release,
             edition,
             terms or slots(),
-            supply or feed(),
+            supply or inputs(),
             install=install,
         )
 
@@ -63,7 +63,7 @@ def test_only_known_targets_and_complete_sources():
     with pytest.raises(ValueError, match="Incomplete"):
         manifest("r1", sources[:-1])
     with pytest.raises(ValueError, match="drift"):
-        build_index("r1", "u1", sources, feed(code="missing"))
+        build_index("r1", "u1", sources, inputs(code="missing"))
     assert query(label="  ＡｂＣ  ").label == "abc"
     for invalid in (
         {"label": "  "},
@@ -80,8 +80,17 @@ def test_only_known_targets_and_complete_sources():
 async def test_atomic_concurrent_retry_and_immutable_versions(db):
     first, second = await asyncio.gather(seed(db), seed(db))
     assert first == second == await seed(db, install=False)
-    # Classification and document dimensions are installed by 0045 and 0046.
-    assert await sql(db, "SELECT count(*) FROM semantic_source") == 5
+    # 0045/46/48 install classification, attributes and publication evidence.
+    assert (
+        await sql(
+            db,
+            """SELECT count(*) FROM semantic_source
+            WHERE source IN ('knowbase.classification',
+              'knowbase.attributes','knowbase.publication')""",
+        )
+        == 3
+    )
+    assert await sql(db, "SELECT count(*) FROM semantic_source") == 6
     assert await sql(db, "SELECT count(*) FROM semantic_release_source") == 3
     assert await sql(db, "SELECT count(*) FROM semantic_index") == 1
     for name, reason in [("r1", "Release id"), ("r2", "Source revision")]:
@@ -167,15 +176,15 @@ async def test_application_purpose_and_state_must_match_one_row(db):
 async def test_reverse_references_follow_index_edition_not_latest(db):
     release, index = await seed(db)
     with pytest.raises(CatalogConflict, match="Index edition"):
-        await seed(db, supply=feed("revised"))
-    again, updated = await seed(db, edition="u2", supply=feed("revised"))
+        await seed(db, supply=inputs("revised"))
+    again, updated = await seed(db, edition="u2", supply=inputs("revised"))
     assert release == again and index.digest != updated.digest
     target = Target(source="knowbase.account", revision="2", code="BS.TOTAL_ASSETS")
     async with db() as s:
         search = SemanticIndexRepository(s)
         for edition, name in [("u1", "total_assets"), ("u2", "revised")]:
             (ref,) = await search.references_for("r1", edition, target)
-            assert ref.location == "FIELD_TO_CODE." + name
+            assert ref.location == "statements-test." + name
         with pytest.raises(LookupError):
             await search.references_for(
                 "r1", "u1", target.model_copy(update={"revision": "8"})
@@ -207,7 +216,7 @@ async def test_forward_binding_checks_artifact_target_and_location(db):
         await search.check_reference(
             "r1",
             "u1",
-            "knowfeed",
+            "knowbase",
             ref.location,
             ref.artifact_digest,
             target,
@@ -222,7 +231,7 @@ async def test_forward_binding_checks_artifact_target_and_location(db):
                 await search.check_reference(
                     "r1",
                     "u1",
-                    "knowfeed",
+                    "knowbase",
                     location,
                     digest,
                     target.model_copy(update={"code": code}),
@@ -232,7 +241,7 @@ async def test_forward_binding_checks_artifact_target_and_location(db):
 
 async def test_cursor_cannot_skip_other_editions_facets_or_previous_pages(db):
     release, _ = await seed(db)
-    await seed(db, edition="u2", supply=feed("other"))
+    await seed(db, edition="u2", supply=inputs("other"))
     await seed(db, release="r2")
     async with db() as s:
         repo = SemanticIndexRepository(s)
@@ -288,7 +297,7 @@ async def test_observed_location_requires_same_application_contract_in_that_edit
             await search.check_reference(
                 "r1",
                 edition,
-                "knowfeed",
+                "knowbase",
                 ref.location,
                 ref.artifact_digest,
                 target,
@@ -301,7 +310,7 @@ async def test_observed_location_requires_same_application_contract_in_that_edit
         await s.execute(
             text(
                 "UPDATE semantic_use SET stage='planned'"
-                " WHERE application='knowfeed'"
+                " WHERE application='knowbase' AND purpose='source_mapping'"
                 " AND edition='u1' AND code='BS.TOTAL_ASSETS'"
             )
         )

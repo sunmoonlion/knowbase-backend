@@ -28,8 +28,9 @@ from app.domain.method_reads import (
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.processing_order import ProcessingOrder, ProcessingProgress
+from app.domain.statement_mapping import Mapped
 from app.domain.user_data import UserDataError, check_size, conflict, not_found
-from app.domain.user_facts import FactQuery, FactRow, RawFact, StandardFact
+from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
     PUBLIC_OWNER,
     ContentVersion,
@@ -416,7 +417,7 @@ class SqlUserRunRepository:
         version_no: int,
         subject_code: str | None,
         raw: list[RawFact],
-        standard: list[StandardFact],
+        mapped: Mapped,
         *,
         grant_id: str,
     ) -> Rendition:
@@ -436,6 +437,9 @@ class SqlUserRunRepository:
                     label=r.label,
                     value=r.value,
                     unit=r.unit,
+                    unit_source=r.unit_source,
+                    label_parts=[list(part) for part in r.label_parts] or None,
+                    mapping_issue=mapped.issues.get(n),
                     currency=r.currency,
                     period_end=r.period_end,
                     duration=r.duration,
@@ -466,7 +470,7 @@ class SqlUserRunRepository:
                     rule=f.rule,
                     page=f.page,
                 )
-                for f in standard
+                for f in mapped.facts
             )
             await session.flush()
             entity = _rendition(row)

@@ -28,6 +28,7 @@ from workspace_history import historical_output
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.platform_consent import PlatformAction
+from app.domain.processing_order import FACTS_VERSION
 from app.domain.user_data import UserDataError
 from app.domain.user_library import Description
 from app.domain.user_readings import Page, TextReading, pages_digest, text_digest
@@ -1880,7 +1881,7 @@ async def test_only_a_definite_failure_allows_another_attempt(world):
         "knowfeed",
         grant.id,
         "table",
-        "periodic-statements-4",
+        FACTS_VERSION,
         None,
         {"reason": "no tables"},
     )

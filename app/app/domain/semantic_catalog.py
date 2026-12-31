@@ -91,6 +91,29 @@ class Snapshot:
         return fingerprint(self.raw)
 
 
+def account_snapshot() -> Snapshot:
+    return Snapshot(
+        "knowbase.account",
+        str(chart.CHART_VERSION),
+        chart.snapshot(),
+        tuple(
+            Concept(
+                code=i.code,
+                label=i.name,
+                kind="account",
+                aliases=i.aliases,
+                attributes={
+                    "company_types": list(i.company_types),
+                    "statement": i.statement,
+                    "cas_element": i.cas_element,
+                    "cas_note": i.cas_note,
+                },
+            )
+            for i in chart.CHART.values()
+        ),
+    )
+
+
 def foundation(slots: SlotSource) -> tuple[Snapshot, ...]:
     """Freeze source dictionaries independently from UI presets and live data."""
     doc_classes = (
@@ -117,26 +140,7 @@ def foundation(slots: SlotSource) -> tuple[Snapshot, ...]:
         vocabulary.snapshot(),
         (*doc_classes, *doc_types),
     )
-    accounts = Snapshot(
-        "knowbase.account",
-        str(chart.CHART_VERSION),
-        chart.snapshot(),
-        tuple(
-            Concept(
-                code=i.code,
-                label=i.name,
-                kind="account",
-                aliases=i.aliases,
-                attributes={
-                    "company_types": list(i.company_types),
-                    "statement": i.statement,
-                    "cas_element": i.cas_element,
-                    "cas_note": i.cas_note,
-                },
-            )
-            for i in chart.CHART.values()
-        ),
-    )
+    accounts = account_snapshot()
     terms = Snapshot(
         "knowlab.slot",
         slots.version,

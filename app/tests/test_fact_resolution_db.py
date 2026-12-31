@@ -14,7 +14,8 @@ from test_durable_delivery_db import db as db  # noqa: F401
 from test_user_resolution_db import ALICE, MAOTAI, World
 
 from app.domain.fact_needs import FactKey, FactNeed
-from app.domain.user_facts import RawFact, StandardFact
+from app.domain.processing_order import FACTS_VERSION
+from app.domain.user_facts import RawFact
 from app.domain.user_resolution import CONTRACT_VERSION
 
 REVENUE = "IS.REVENUE"
@@ -32,9 +33,9 @@ def need(**kw) -> FactNeed:
     return FactNeed(**{**base, **kw})
 
 
-def facts(values: dict[int, int]) -> tuple[list[RawFact], list[StandardFact]]:
+def facts(values: dict[int, int]) -> list[RawFact]:
     """一份年报表格读法里的营业收入：{年份: 数}（本期与上年同期）。"""
-    raw, standard = [], []
+    raw = []
     for index, (year, value) in enumerate(sorted(values.items())):
         end = date(year, 12, 31)
         raw.append(
@@ -46,21 +47,11 @@ def facts(values: dict[int, int]) -> tuple[list[RawFact], list[StandardFact]]:
                 duration="year",
                 consolidation="consolidated",
                 page=10,
+                row_no=index + 1,
+                statement_label="合并利润表",
             )
         )
-        standard.append(
-            StandardFact(
-                code=REVENUE,
-                value=Decimal(value),
-                period_end=end,
-                duration="year",
-                consolidation="consolidated",
-                derived_from=(index,),
-                rule="label:营业收入",
-                page=10,
-            )
-        )
-    return raw, standard
+    return raw
 
 
 async def report_with_facts(world: World, year: int, values, *, show=True):
@@ -78,10 +69,8 @@ async def report_with_facts(world: World, year: int, values, *, show=True):
         await choose(world.lib, ALICE, material.id, 1, "table"),
     )
     grant = await claim(world.runs, material.id, "table")
-    raw, standard = facts(values)
-    await world.runs.write_facts(
-        "knowfeed", grant.id, "periodic-statements-4", raw, standard
-    )
+    raw = facts(values)
+    await world.runs.write_facts("knowfeed", grant.id, FACTS_VERSION, raw)
     return material
 
 

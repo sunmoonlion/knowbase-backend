@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Duration = Literal["year", "half", "quarter", "ytd", "instant"]
 Consolidation = Literal["consolidated", "parent"]
@@ -18,8 +19,17 @@ class RawFactIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     label: str = Field(min_length=1, max_length=200)
-    value: Decimal | None = None
+    value: Decimal | None = Field(default=None, max_digits=30, decimal_places=6)
     unit: str = Field(min_length=1, max_length=8)
+    label_parts: tuple[tuple[int, int, str], ...] = Field(default=(), max_length=3)
+    unit_source: Literal[
+        "row",
+        "statement_page",
+        "above_title",
+        "declared_elsewhere",
+        "missing",
+        "conflict",
+    ] = "row"
     currency: str = Field(default="CNY", min_length=3, max_length=3)
     period_end: date | None = None
     duration: Duration | None = None
@@ -31,30 +41,21 @@ class RawFactIn(BaseModel):
     cell: str | None = Field(default=None, max_length=20)
 
 
-class StandardFactIn(BaseModel):
-    """标准化层的一行：科目编码、换算到元的数、由原样层哪几行得来、对照规则。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    code: str = Field(min_length=1, max_length=64)
-    value: Decimal
-    period_end: date
-    duration: Duration
-    consolidation: Consolidation
-    derived_from: list[int] = Field(min_length=1, max_length=50)
-    rule: str = Field(min_length=1, max_length=80)
-    currency: str = Field(default="CNY", min_length=3, max_length=3)
-    page: int | None = Field(default=None, ge=1)
-
-
-class FactsIn(BaseModel):
-    """knowfeed 写回抽好的表（一批）。"""
+class SourceRowsIn(BaseModel):
+    """KnowFeed 逐行交原始证据及抽取诊断。目标科目和换算结果由 KnowBase 判定。"""
 
     model_config = ConfigDict(extra="forbid")
 
     processor_version: str = Field(min_length=1, max_length=40)
     raw: list[RawFactIn] = Field(min_length=1, max_length=20_000)
-    standard: list[StandardFactIn] = Field(default_factory=list, max_length=20_000)
+    problems: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("problems")
+    @classmethod
+    def diagnostic_codes(cls, value: list[str]) -> list[str]:
+        if any(not re.fullmatch("[a-zA-Z0-9_:.-]{1,120}", item) for item in value):
+            raise ValueError("Only structured extraction codes are accepted")
+        return value
 
 
 class FactQueryIn(BaseModel):

@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.processing_order import (
+    FACTS_VERSION,
     ProcessingOrder,
     ProcessingProgress,
     processing_rules,
@@ -65,6 +66,7 @@ async def pending(db: AsyncSession, limit: int) -> list[ProcessingOrder]:
           LEFT JOIN user_data_use u ON u.id=a.basis
           LEFT JOIN knowledge_arrival h ON h.id=a.arrival
          WHERE a.grant_id IS NULL AND a.withdrawn_at IS NULL
+           AND (a.kind <> 'table' OR a.rule = :table_rule)
            AND ((i.content_origin='upload' AND a.arrival IS NULL)
              OR (a.review IS NOT NULL AND i.content_origin IN ('disclosure','collected')
               AND h.owner=i.owner_subject AND h.version_id=v.id AND h.sha256=v.sha256
@@ -75,7 +77,7 @@ async def pending(db: AsyncSession, limit: int) -> list[ProcessingOrder]:
            AND i.deleted_at IS NULL AND i.disabled_at IS NULL AND i.purged_at IS NULL
          ORDER BY a.created_at,a.operation LIMIT :n
     """),
-        {"n": limit},
+        {"n": limit, "table_rule": FACTS_VERSION},
     )
     return [ProcessingOrder.model_validate(row) for row in rows.mappings()]
 
@@ -125,7 +127,7 @@ async def preview(
             item.rule = a.rule
             item.can_withdraw = not (a.withdrawn_at or a.revoked)
             item.status = (
-                ("unconfirmed" if a.grant_id else "queued")
+                ("unconfirmed" if a.grant_id or a.rule != rule else "queued")
                 if item.can_withdraw
                 else "withdrawn"
             )
@@ -246,6 +248,7 @@ async def progress(
                     OR i.disabled_at IS NOT NULL OR i.purged_at IS NOT NULL
                     OR i.deleted_at IS NOT NULL
                     THEN 'withdrawn'
+               WHEN a.kind='table' AND a.rule<>:table_rule THEN 'unconfirmed'
                WHEN a.grant_id IS NULL THEN 'queued' ELSE 'unconfirmed' END AS status
         FROM reading_attempt a JOIN user_data_version v ON v.id=a.version_id
         JOIN user_data_item i ON i.id=v.item_id
@@ -255,7 +258,11 @@ async def progress(
         LEFT JOIN user_data_rendition r ON r.id=a.rendition_id
         WHERE a.operation=:op AND (CAST(:v AS uuid) IS NULL OR v.id=:v)
     """),
-                dict(op=operation, v=UUID(version.id) if version else None),
+                dict(
+                    op=operation,
+                    v=UUID(version.id) if version else None,
+                    table_rule=FACTS_VERSION,
+                ),
             )
         )
         .mappings()
@@ -565,21 +572,29 @@ async def require_live(
     if not a or (a.rendition_id and not rendition):
         raise denied("grant_inactive", "check the original processing attempt")
     if rendition:
-        if (a.kind, a.rule) != (rendition.kind, rendition.processor_version):
+        if (a.kind == "table" and a.rule != FACTS_VERSION) or (a.kind, a.rule) != (
+            rendition.kind,
+            rendition.processor_version,
+        ):
             raise denied("outside_consent", "this reading or rule was not authorized")
         if a.rendition_id:
             saved = await db.get(UserDataRendition, a.rendition_id)
-            # The table digest covers all submitted rows, including lineage.
-            # A newer assessment cannot invalidate a previous write receipt.
-            if (
-                not saved
-                or saved.sha256 != rendition.sha256
-                or saved.status != rendition.status
-                or (
-                    not (saved.kind == "table" and saved.status == "ready")
-                    and saved.detail != rendition.detail
+            # 只比对原交件。新发布的映射或质检不能改写首次回执。
+            same = saved is not None and saved.status == rendition.status
+            if saved and saved.kind == "table" and saved.status == "ready":
+                source = rendition.detail.get("source_digest")
+                same = (
+                    same
+                    and bool(source)
+                    and source == saved.detail.get("source_digest")
                 )
-            ):
+            elif saved:
+                same = (
+                    same
+                    and saved.sha256 == rendition.sha256
+                    and saved.detail == rendition.detail
+                )
+            if not same:
                 raise conflict(
                     "processing_changed", "a different result was already recorded"
                 )

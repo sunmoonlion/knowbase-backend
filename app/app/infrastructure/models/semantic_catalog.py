@@ -201,6 +201,7 @@ class SemanticReference(Base):
     edition: Mapped[str] = mapped_column(String(64), primary_key=True)
     application: Mapped[str] = mapped_column(String(48), primary_key=True)
     location: Mapped[str] = mapped_column(String(256), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(64))
     artifact_digest: Mapped[str] = mapped_column(String(64))
     source: Mapped[str] = mapped_column(String(64))
     revision: Mapped[str] = mapped_column(String(64))

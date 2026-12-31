@@ -4,9 +4,9 @@ from app.application.ports.semantic_catalog import CatalogStore, IndexStore
 from app.domain.semantic_catalog import Release, SlotSource, foundation, manifest
 from app.domain.semantic_index import (
     CatalogCursor,
+    CatalogInputs,
     CatalogPage,
     CatalogQuery,
-    SupplyContract,
     Target,
     UsageIndex,
     build_index,
@@ -19,14 +19,14 @@ async def reconcile(
     release_id: str,
     edition: str,
     slots: SlotSource,
-    supply: SupplyContract,
+    inputs: CatalogInputs,
     *,
     install: bool = False,
 ) -> tuple[Release, UsageIndex]:
     """Share the transaction. Verify the full projection on every retry."""
     sources = foundation(slots)
     release = manifest(release_id, sources)
-    index = build_index(release_id, edition, sources, supply)
+    index = build_index(release_id, edition, sources, inputs)
     if install:
         await store.install(release, sources)
     await store.verify(release, sources)

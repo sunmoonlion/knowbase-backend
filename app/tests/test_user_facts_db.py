@@ -17,9 +17,10 @@ from test_user_data import Clock, MemoryObjects
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
+from app.domain.processing_order import FACTS_VERSION
 from app.domain.public_access import PublicGate
 from app.domain.user_data import UserDataError
-from app.domain.user_facts import FactQuery, RawFact, StandardFact
+from app.domain.user_facts import FactQuery, RawFact, StandardFact, check_batch
 from app.domain.user_library import PUBLIC_OWNER, Description
 from app.domain.user_runs import GrantRequestItem, InputPin
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
@@ -81,6 +82,7 @@ def statements(revenue: int, cost: int, prior_revenue: int, *, assets=1000, ok=T
             duration="instant",
             consolidation="consolidated",
             page=84,
+            statement_label="合并资产负债表",
         ),
         RawFact(
             "负债合计",
@@ -90,6 +92,7 @@ def statements(revenue: int, cost: int, prior_revenue: int, *, assets=1000, ok=T
             duration="instant",
             consolidation="consolidated",
             page=85,
+            statement_label="合并资产负债表",
         ),
         RawFact(
             "所有者权益合计",
@@ -99,36 +102,10 @@ def statements(revenue: int, cost: int, prior_revenue: int, *, assets=1000, ok=T
             duration="instant",
             consolidation="consolidated",
             page=85,
+            statement_label="合并资产负债表",
         ),
     ]
-    codes = [
-        ("IS.REVENUE", Y2025, "year", 0),
-        ("IS.REVENUE", Y2024, "year", 1),
-        ("IS.COST", Y2025, "year", 2),
-        ("BS.TOTAL_ASSETS", Y2025, "instant", 3),
-        ("BS.TOTAL_LIABILITIES", Y2025, "instant", 4),
-        ("BS.TOTAL_EQUITY", Y2025, "instant", 5),
-    ]
-
-    def normalized(i: int):
-        value = raw[i].value
-        assert value is not None
-        return value * 10_000
-
-    standard = [
-        StandardFact(
-            code,
-            normalized(i),
-            period,
-            duration,
-            "consolidated",
-            (i,),
-            "chart-v1:alias",
-            page=raw[i].page,
-        )
-        for code, period, duration, i in codes
-    ]
-    return raw, standard
+    return [replace(row, row_no=n + 1) for n, row in enumerate(raw)]
 
 
 class World:
@@ -160,10 +137,8 @@ class World:
             "knowfeed",
             incoming(material.id, version.version_no, report_origin(subject), "table"),
         )
-        raw, standard = statements(revenue, cost, prior, **kw)
-        table = await self.runs.write_facts(
-            "knowfeed", grant.id, "periodic-statements-4", raw, standard
-        )
+        raw = statements(revenue, cost, prior, **kw)
+        table = await self.runs.write_facts("knowfeed", grant.id, FACTS_VERSION, raw)
         return material, version, table
 
 
@@ -281,11 +256,11 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
                 "table",
             ),
         )
-        raw, standard = [], []
-        for code, label, amount, unit, duration in [
-            ("IS.NET_PROFIT_PARENT", "归母净利润", Decimal(profit), "元", "year"),
-            ("BS.EQUITY_PARENT", "归母权益", Decimal(100), "元", "instant"),
-            ("IS.EPS_BASIC", "基本每股收益", Decimal("1.25"), "元/股", "year"),
+        raw = []
+        for label, amount, unit, duration in [
+            ("归母净利润", Decimal(profit), "元", "year"),
+            ("归母权益", Decimal(100), "元", "instant"),
+            ("基本每股收益", Decimal("1.25"), "元/股", "year"),
         ]:
             raw.append(
                 RawFact(
@@ -295,22 +270,14 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
                     period_end=Y2025,
                     duration=duration,
                     consolidation="consolidated",
+                    page=4,
+                    row_no=len(raw) + 1,
+                    statement_label="合并资产负债表"
+                    if duration == "instant"
+                    else "合并利润表",
                 )
             )
-            standard.append(
-                StandardFact(
-                    code,
-                    amount,
-                    Y2025,
-                    duration,
-                    "consolidated",
-                    (len(raw) - 1,),
-                    "chart-v1:alias",
-                )
-            )
-        table = await world.runs.write_facts(
-            "knowfeed", grant.id, "periodic-statements-4", raw, standard
-        )
+        table = await world.runs.write_facts("knowfeed", grant.id, FACTS_VERSION, raw)
         pins.append(
             InputPin(
                 material.id,
@@ -445,48 +412,47 @@ async def test_bad_batches_are_refused(world):
     grant = await world.runs.issue_processing(
         "knowfeed", incoming(material.id, version.version_no, report_origin(), "table")
     )
-    raw, standard = statements(1, 1, 1)
-    bad_code = [
-        StandardFact("IS.NOPE", Decimal(1), Y2025, "year", "consolidated", (0,), "r")
-    ]
+    raw = statements(1, 1, 1)
     await refused(
-        world.runs.write_facts(
-            "knowfeed", grant.id, "periodic-statements-4", raw, bad_code
-        ),
-        422,
-        "code_invalid",
-    )
-    outside = [
-        StandardFact(
-            "IS.REVENUE", Decimal(1), Y2025, "year", "consolidated", (99,), "r"
-        )
-    ]
-    await refused(
-        world.runs.write_facts(
-            "knowfeed", grant.id, "periodic-statements-4", raw, outside
-        ),
-        422,
-        "derived_from_invalid",
+        world.runs.write_facts("knowbench", grant.id, FACTS_VERSION, raw),
+        403,
+        "service_scope_denied",
     )
     await refused(
         world.runs.write_facts(
-            "knowfeed", grant.id, "periodic-statements-4", raw, standard + standard[:1]
-        ),
-        422,
-        "facts_duplicate",
-    )
-    bad_unit = [RawFact("营业收入", Decimal(1), "美元")]
-    await refused(
-        world.runs.write_facts(
-            "knowfeed", grant.id, "periodic-statements-4", bad_unit, []
+            "knowfeed", grant.id, FACTS_VERSION, [replace(raw[0], unit="")]
         ),
         422,
         "unit_invalid",
     )
     await refused(
-        world.runs.write_facts(
-            "knowbench", grant.id, "periodic-statements-4", raw, standard
-        ),
-        403,
-        "service_scope_denied",
+        world.runs.write_facts("knowfeed", grant.id, FACTS_VERSION, []),
+        422,
+        "facts_invalid",
     )
+    await refused(
+        world.runs.write_facts("knowfeed", grant.id, "periodic-statements-4", raw),
+        403,
+        "outside_consent",
+    )
+    saved = await world.runs.write_facts(
+        "knowfeed", grant.id, FACTS_VERSION, [replace(raw[0], unit="美元")]
+    )
+    assert saved.detail["standard_rows"] == 0 and saved.detail["mapping_issues"] == {
+        "unit": 1
+    }
+
+
+def test_derived_facts_must_name_real_codes_unique_keys_and_in_range_rows():
+    raw = statements(1, 1, 1)
+    valid = StandardFact(
+        "IS.REVENUE", Decimal(1), Y2025, "year", "consolidated", (0,), "r"
+    )
+    for standard, code in (
+        ([replace(valid, code="IS.NOPE")], "code_invalid"),
+        ([replace(valid, derived_from=(99,))], "derived_from_invalid"),
+        ([valid, valid], "facts_duplicate"),
+    ):
+        with pytest.raises(UserDataError) as caught:
+            check_batch(raw, standard)
+        assert (caught.value.status, caught.value.code) == (422, code)

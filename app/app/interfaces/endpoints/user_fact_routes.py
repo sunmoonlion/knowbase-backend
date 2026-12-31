@@ -13,7 +13,7 @@ from app.application.services.user_run_service import UserRunService
 from app.domain.chart_of_accounts import METRICS
 from app.domain.chart_of_accounts import snapshot as chart_snapshot
 from app.domain.user_data import Owner
-from app.domain.user_facts import FactQuery, FactRow, MetricRow, RawFact, StandardFact
+from app.domain.user_facts import FactQuery, FactRow, MetricRow, RawFact
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
     require_supply_service,
@@ -30,12 +30,12 @@ from app.interfaces.schemas.user_facts import (
     ChartRead,
     FactQueryIn,
     FactRowRead,
-    FactsIn,
     MetricDefinitionRead,
     MetricQueryIn,
     MetricRowRead,
     RunFactsIn,
     RunMetricIn,
+    SourceRowsIn,
 )
 from app.interfaces.schemas.user_runs import RenditionRead
 
@@ -100,19 +100,19 @@ async def chart(owner: Owner = Depends(require_user_owner)):
 )
 async def write_facts(
     grant_id: str,
-    payload: FactsIn,
+    payload: SourceRowsIn,
     caller: ServiceCaller = Depends(require_supply_service),
     service: UserRunService = Depends(get_user_run_service),
 ):
-    """knowfeed 写回抽好的表：原样层与标准化层一批，恒等式质检记在读法上。"""
+    """KnowFeed 以本次读法授权交原始行。标准化和质检随本次证据一同留存。"""
     raw = [RawFact(**r.model_dump()) for r in payload.raw]
-    standard = [
-        StandardFact(**{**s.model_dump(), "derived_from": tuple(s.derived_from)})
-        for s in payload.standard
-    ]
     rendition = await _call(
         lambda: service.write_facts(
-            caller.caller, grant_id, payload.processor_version, raw, standard
+            caller.caller,
+            grant_id,
+            payload.processor_version,
+            raw,
+            problems=tuple(payload.problems),
         )
     )
     return _rendition(rendition)

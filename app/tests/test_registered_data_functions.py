@@ -28,8 +28,9 @@ from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_resolution_service import UserResolutionService
 from app.application.services.user_run_service import UserRunService
 from app.domain import chart_of_accounts
+from app.domain.processing_order import FACTS_VERSION
 from app.domain.public_access import PublicGate
-from app.domain.user_facts import RawFact, StandardFact
+from app.domain.user_facts import RawFact
 from app.domain.user_library import PUBLIC_OWNER, Description
 from app.domain.user_runs import GrantRequestItem, InputPin
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
@@ -159,6 +160,8 @@ class World:
                 duration="year",
                 consolidation="consolidated",
                 page=88,
+                row_no=1,
+                statement_label="合并利润表",
             ),
             RawFact(
                 "营业成本",
@@ -168,28 +171,12 @@ class World:
                 duration="year",
                 consolidation="consolidated",
                 page=88,
+                row_no=2,
+                statement_label="合并利润表",
             ),
         ]
-        standard = []
-        for i, code in enumerate(("IS.REVENUE", "IS.COST")):
-            amount = raw[i].value
-            assert amount is not None
-            standard.append(
-                StandardFact(
-                    code,
-                    amount * 10_000,
-                    date(2025, 12, 31),
-                    "year",
-                    "consolidated",
-                    (i,),
-                    "chart-v1:alias",
-                    page=88,
-                )
-            )
         table = await self.claim(material, "table")
-        await self.runs.write_facts(
-            "knowfeed", table.id, "periodic-statements-4", raw, standard
-        )
+        await self.runs.write_facts("knowfeed", table.id, FACTS_VERSION, raw)
         return material, version
 
 

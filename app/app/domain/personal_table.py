@@ -42,6 +42,10 @@ class TableRow(BaseModel):
     code: str | None = None
     value: str | None
     unit: str | None
+    unit_verified: bool
+    unit_source: str | None = None
+    mapping_issue: str | None = None
+    label_parts: tuple[tuple[int, int, str], ...] = ()
     currency: str
     period_end: date | None
     duration: str | None

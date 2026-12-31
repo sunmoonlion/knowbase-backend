@@ -10,6 +10,7 @@ from app.domain.library_search import ListedEntry
 from app.domain.personal_table import TablePage, TableRow, TableWindow
 from app.domain.statement_quality import recorded_checks
 from app.domain.user_data import conflict, not_found
+from app.domain.user_facts import UNIT_FACTORS
 from app.infrastructure.models.user_data import UserDataFact as Standard
 from app.infrastructure.models.user_data import UserDataFactRaw as Raw
 from app.infrastructure.models.user_data import UserDataRendition as Rendition
@@ -23,6 +24,7 @@ def _view(row: Raw | Standard, number: int) -> TableRow:
         label=row.label if isinstance(row, Raw) else row.code,
         value=format(row.value, "f") if row.value is not None else None,
         unit=None,
+        unit_verified=False,
         currency=row.currency,
         period_end=row.period_end,
         duration=row.duration,
@@ -31,6 +33,17 @@ def _view(row: Raw | Standard, number: int) -> TableRow:
     )
     if isinstance(row, Raw):
         result.unit = row.unit
+        result.unit_source = row.unit_source
+        result.mapping_issue = row.mapping_issue
+        result.label_parts = tuple(
+            (int(p), int(n), str(text)) for p, n, text in row.label_parts or []
+        )
+        result.unit_verified = (
+            row.unit_source in ("statement_page", "row")
+            and (row.unit in UNIT_FACTORS or row.unit in ("元/股", "股", "%"))
+            and row.currency != "XXX"
+            and row.mapping_issue != "unit"
+        )
         result.statement_label = row.statement_label
         result.sheet = row.sheet
         result.row_no = row.row_no
@@ -42,6 +55,7 @@ def _view(row: Raw | Standard, number: int) -> TableRow:
         if row.chart_version == CHART_VERSION and row.code in CHART:
             result.label = CHART[row.code].name
             result.unit = standard_unit(row.code)
+            result.unit_verified = True
     return result
 
 

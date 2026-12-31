@@ -17,6 +17,9 @@ from app.application.errors.exceptions import (
     ForbiddenError,
     NotFoundError,
 )
+from app.domain.processing_order import FACTS_VERSION
+from app.domain.statement_mapping import standardize
+from app.domain.statement_quality import assessment
 from app.infrastructure.repositories.origin_review import Assigned
 from app.infrastructure.repositories.reading_review import reading_review
 
@@ -29,7 +32,8 @@ async def test_assessment(world, db, monkeypatch, case):
     source = facts.statements
 
     def rows(*args, **kw):
-        raw, standard = source(*args, **kw)
+        raw = source(*args, **kw)
+        standard = standardize(raw, facts.report("600519.SH")).facts
         raw.append(replace(raw[3], label="负债和所有者权益总计", page=85))
         standard.append(
             replace(standard[3], code="BS.TOTAL_LIABILITIES_EQUITY", derived_from=(6,))
@@ -39,6 +43,8 @@ async def test_assessment(world, db, monkeypatch, case):
             standard[5] = replace(standard[5], currency="USD")
         elif case == "missing":
             standard.pop(5)
+            raw.pop(5)
+            standard[-1] = replace(standard[-1], derived_from=(5,))
         elif case == "unit":
             raw[5] = replace(raw[5], unit="股")
         elif case == "source":
@@ -47,7 +53,13 @@ async def test_assessment(world, db, monkeypatch, case):
             raw[5] = replace(raw[5], period_end=facts.Y2024)
         elif case == "scope":
             raw[5] = replace(raw[5], consolidation="parent")
-        return raw, standard
+        # Keep the independent quality checks against previously derived values.
+        if case not in ("missing", "failed", "complete"):
+            report = assessment(raw, standard)
+            first, second = report["quality"]
+            assert first["passed"] is None and first["issues"] == [case]
+            assert second["passed"] is True and report["quality_passed"] is None
+        return raw
 
     monkeypatch.setattr(facts, "statements", rows)
     _, _, table = await world.publish("600519.SH", 1500, 300, 1300, ok=case != "failed")
@@ -56,7 +68,9 @@ async def test_assessment(world, db, monkeypatch, case):
         "SELECT count(*) FROM data_case WHERE source_id=:r AND closed_at IS NULL",
         r=table.id,
     )
-    check, total = table.detail["quality"]
+    check, total = [
+        x for x in table.detail["quality"] if x["period_end"] == facts.Y2025.isoformat()
+    ]
     assert total["passed"] is True and Decimal(total["diff"]) == 0
     if case == "complete":
         assert table.detail["quality_passed"] is True and check["passed"] is True
@@ -71,7 +85,9 @@ async def test_assessment(world, db, monkeypatch, case):
         if case == "missing":
             assert check["missing"] == ["BS.TOTAL_EQUITY"]
         else:
-            assert check["issues"] == [case]
+            assert check["missing"] == ["BS.TOTAL_EQUITY"]
+            if case != "period":
+                assert table.detail["mapping_issues"] == {case: 1}
 
 
 async def test_assigned_quality_is_pinned_and_checked_on_each_open(
@@ -150,12 +166,10 @@ async def test_private_assignment_does_not_disclose_values_or_raw_positions(
         "alice", item.id, 1, await choose(world.lib, "alice", item.id, 1, "table")
     )
     grant = await claim(world.runs, item.id, "table")
-    raw, standard = facts.statements(1500, 300, 1300, ok=False)
+    raw = facts.statements(1500, 300, 1300, ok=False)
 
     async def write():
-        return await world.runs.write_facts(
-            "knowfeed", grant.id, "periodic-statements-4", raw, standard
-        )
+        return await world.runs.write_facts("knowfeed", grant.id, FACTS_VERSION, raw)
 
     receipt = await write()
     assert (await write()).id == receipt.id

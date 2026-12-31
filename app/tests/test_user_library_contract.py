@@ -4,7 +4,7 @@
 `user_resolution.py`、`user_facts.py` 的 pydantic 模型；
 契约文件由它生成，逐字一致。
 改了模型就跑：`UPDATE_CONTRACTS=1 uv run pytest tests/test_user_library_contract.py`，
-再看 diff（只加不改；改了已有字段要开 v3）。
+核对字段差异，集中重构期间同步替换调用和消费锁，只保留在用请求。
 """
 
 from __future__ import annotations
@@ -131,8 +131,7 @@ MODELS: tuple[type[BaseModel], ...] = (
     resolution.ConfirmationCheckRead,
     resolution.PreferenceRead,
     facts.RawFactIn,
-    facts.StandardFactIn,
-    facts.FactsIn,
+    facts.SourceRowsIn,
     facts.FactQueryIn,
     facts.RunFactsIn,
     facts.MetricQueryIn,
@@ -177,7 +176,7 @@ def manifest_for(schema_text: str) -> str:
         "compatibility": {
             "requests": "exact-fields-v2",
             "responses": "consumers-must-tolerate-additive-optional-fields",
-            "breaking_change": "new-major-and-dual-version-window",
+            "breaking_change": "coordinated-replacement-and-relock",
         },
     }
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
