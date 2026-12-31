@@ -9,20 +9,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.semantic_catalog import fingerprint
 from app.domain.standard_policy import Policy
 from app.domain.standard_release import Restoration, Rollback, Summary
-from app.domain.statement_mapping import ACCOUNTS, Mapped
+from app.domain.statement_mapping import ACCOUNTS
 from app.domain.statement_quality import assessment
 from app.domain.user_data import UserDataError, conflict
-from app.domain.user_facts import RawFact, StandardFact
 from app.domain.user_library import PUBLIC_OWNER
 from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.repositories.reading_corrections import corrected
 from app.infrastructure.repositories.standard_fields import (
     Item,
-    Raw,
-    Standard,
     Table,
     Version,
-    source_row,
+    stored_rows,
+    stored_values,
 )
 from app.infrastructure.repositories.standard_recalculation import valid_source
 from app.infrastructure.repositories.statement_tables import advance, policy
@@ -44,71 +42,12 @@ class Plan:
     choices: list[Choice]
 
 
-async def rows(
-    db: AsyncSession, table: Table, item: Item, version: Version
-) -> tuple[list[RawFact], dict[int, str]]:
-    records = (
-        await db.scalars(
-            select(Raw)
-            .where(
-                Raw.rendition_id == table.id,
-                Raw.item_id == item.id,
-                Raw.version_no == version.version_no,
-            )
-            .order_by(Raw.ordinal)
-            .with_for_update(read=True)
-        )
-    ).all()
-    if len(records) != table.detail.get("raw_rows") or any(
-        r.ordinal != i for i, r in enumerate(records)
-    ):
-        return [], {}
-    return [source_row(r) for r in records], {
-        r.ordinal: r.mapping_issue for r in records if r.mapping_issue
-    }
-
-
-async def matches(
-    db: AsyncSession, table: Table, item: Item, version: Version, expected: Mapped
-) -> bool:
-    stored = (
-        await db.scalars(
-            select(Standard)
-            .where(
-                Standard.rendition_id == table.id,
-                Standard.item_id == item.id,
-                Standard.version_no == version.version_no,
-                Standard.subject_code == item.subject_code,
-            )
-            .with_for_update(read=True)
-        )
-    ).all()
-    if len(stored) != len(expected.facts) or len(stored) != table.detail.get(
-        "standard_rows"
-    ):
-        return False
-    return {
-        StandardFact(
-            v.code,
-            v.value,
-            v.period_end,
-            v.duration,
-            v.consolidation,
-            tuple(v.derived_from),
-            v.rule,
-            v.currency,
-            v.page,
-        )
-        for v in stored
-    } == set(expected.facts)
-
-
 async def safe_table(
     db: AsyncSession, remaining: Policy, item: Item, version: Version, current: Table
 ) -> Table | None:
     if item.description_status != "checked" or current.detail.get("source_problems"):
         return None
-    raw, _ = await rows(db, current, item, version)
+    raw, _ = await stored_rows(db, current, item, version)
     if not raw:
         return None
     try:
@@ -142,11 +81,12 @@ async def safe_table(
             or table.detail.get("source_problems")
         ):
             continue
-        candidate, issues = await rows(db, table, item, version)
+        candidate, issues = await stored_rows(db, table, item, version)
         if (
             candidate == raw
             and issues == expected.issues
-            and await matches(db, table, item, version, expected)
+            and set(await stored_values(db, table, item, version))
+            == set(expected.facts)
         ):
             return table
     return None

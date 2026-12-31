@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 
 from sqlalchemy import and_, case, exists, func, or_, select, text
@@ -42,6 +43,7 @@ from app.infrastructure.models.user_data import (
     UserDataUse,
     UserDataVersion,
 )
+from app.infrastructure.repositories import reading_content
 from app.infrastructure.repositories.classification import catalog
 
 
@@ -379,6 +381,7 @@ class SqlUserResolutionRepository:
                     ApprovedReading.current,
                     UserDataRendition.status == "ready",
                 )
+                .with_for_update(read=True)
             )
             chosen = {r.version_id: r for r in renditions}
             if not chosen:
@@ -402,6 +405,14 @@ class SqlUserResolutionRepository:
                 rendition = chosen.get(version.id)
                 rows = by_rendition.get(rendition.id, []) if rendition else []
                 if rendition is None or not rows:
+                    continue
+                # A need can be satisfied by more than one document. Verify only
+                # these fields, with the same evidence the supplier must present.
+                present = replace(key, codes=tuple(dict.fromkeys(f.code for f in rows)))
+                reason, _ = await reading_content.review(
+                    session, item, version, rendition, present
+                )
+                if reason:
                     continue
                 dated = [
                     DatedFact(

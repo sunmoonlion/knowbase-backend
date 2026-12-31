@@ -41,7 +41,12 @@ from app.domain.method_reads import (
 )
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
-from app.domain.processing_order import ProcessingOrder, ProcessingProgress
+from app.domain.processing_order import (
+    HandoffItem,
+    HandoffResult,
+    ProcessingOrder,
+    ProcessingProgress,
+)
 from app.domain.user_data import UserDataError, check_size, conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
@@ -92,7 +97,9 @@ from app.infrastructure.models.user_data import (
 )
 from app.infrastructure.repositories import (
     authorizations,
+    handoff_readings,
     platform_consent,
+    reading_content,
     reading_orders,
     returned_facts,
     statement_tables,
@@ -268,6 +275,10 @@ class SqlUserRunRepository:
         async with self._sessions()() as session, session.begin():
             return await reading_orders.withdraw_delivery(session, order, at)
 
+    async def handoff_readings(self, item: HandoffItem) -> HandoffResult:
+        async with self._sessions()() as session, session.begin():
+            return await handoff_readings.check(session, item)
+
     async def processing_progress(self, operation: uuid.UUID) -> ProcessingProgress:
         async with self._sessions()() as session:
             return await reading_orders.progress(session, operation)
@@ -369,27 +380,16 @@ class SqlUserRunRepository:
 
     async def reading_text(self, rendition_id: str) -> TextReading | None:
         async with self._sessions()() as session:
-            row = await session.get(UserDataText, uuid.UUID(rendition_id))
-            if row is None:
-                return None
-            return TextReading(
-                body=row.body, title=row.title, published_on=row.published_on
-            )
+            return await reading_content.body(session, uuid.UUID(rendition_id))
 
     async def reading_pages(
         self, rendition_id: str, first: int | None = None, last: int | None = None
     ) -> list[Page]:
         """按页文字，按页码排；给了起止的只取那几页。"""
-        query = select(UserDataPage.page, UserDataPage.text).where(
-            UserDataPage.rendition_id == uuid.UUID(rendition_id)
-        )
-        if first is not None:
-            query = query.where(UserDataPage.page >= first)
-        if last is not None:
-            query = query.where(UserDataPage.page <= last)
         async with self._sessions()() as session:
-            rows = await session.execute(query.order_by(UserDataPage.page))
-            return [Page(n, t) for n, t in rows.all()]
+            return await reading_content.pages(
+                session, uuid.UUID(rendition_id), first, last
+            )
 
     async def page_count(self, rendition_id: str) -> int:
         async with self._sessions()() as session:
@@ -480,17 +480,30 @@ class SqlUserRunRepository:
 
     async def current_reading(self, version_id: str, kind: str) -> Rendition | None:
         async with self._sessions()() as session:
-            row = await session.scalar(
-                select(UserDataRendition)
-                .join(ApprovedReading)
-                .where(
-                    ApprovedReading.version_id == uuid.UUID(version_id),
-                    ApprovedReading.kind == kind,
-                    ApprovedReading.current,
-                    UserDataRendition.status == "ready",
+            approved = (
+                await session.execute(
+                    select(UserDataRendition, UserDataVersion, UserDataItem)
+                    .select_from(UserDataRendition)
+                    .join(ApprovedReading)
+                    .join(
+                        UserDataVersion,
+                        UserDataVersion.id == UserDataRendition.version_id,
+                    )
+                    .join(UserDataItem, UserDataItem.id == UserDataVersion.item_id)
+                    .where(
+                        ApprovedReading.version_id == uuid.UUID(version_id),
+                        ApprovedReading.kind == kind,
+                        ApprovedReading.current,
+                        UserDataRendition.status == "ready",
+                    )
+                    .with_for_update(read=True)
                 )
-            )
-            return _rendition(row, True) if row else None
+            ).one_or_none()
+            if not approved:
+                return None
+            row, version, item = approved
+            reason, _ = await reading_content.review(session, item, version, row)
+            return None if reason else _rendition(row, True)
 
     async def facts(
         self,

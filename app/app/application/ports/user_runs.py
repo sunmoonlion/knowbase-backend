@@ -14,7 +14,12 @@ from app.domain.method_reads import (
 )
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
-from app.domain.processing_order import ProcessingOrder, ProcessingProgress
+from app.domain.processing_order import (
+    HandoffItem,
+    HandoffResult,
+    ProcessingOrder,
+    ProcessingProgress,
+)
 from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
     ContentVersion,
@@ -49,6 +54,8 @@ class UserRunRepository(Protocol):
     async def withdraw_delivery(
         self, order: ProcessingOrder, at: datetime
     ) -> ProcessingProgress: ...
+
+    async def handoff_readings(self, item: HandoffItem) -> HandoffResult: ...
 
     async def processing_progress(self, operation: uuid.UUID) -> ProcessingProgress: ...
 

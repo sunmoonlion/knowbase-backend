@@ -19,13 +19,13 @@
 
 验证：ruff 全仓通过；pyright 0 errors/0 warnings；全量 723 passed、8 skipped（/tmp/luna-knowbase-repair-full-tests.txt）；最后新增空受益人校验后，边界用例 9 passed（/tmp/luna-knowbase-boundary-final.txt）。此前定向 51 项通过中唯一失败是新测试调用 withdraw_use 时参数少一项，修正测试后权限回归通过；不把失败输出删除。
 
-剩余：非公开链尚不能声明端到端验收通过。当前 has_readings 布尔只代表存在已完成读法，knowfeed 的旧分支会把 true 当成请求的全部读法齐全；后续必须以逐读法清单/完成状态的版本化契约补齐生产者与消费者、部分加工恢复和并发幂等测试，完成后再考虑 Wind W1。此提交不接 Wind、不改已发布巨潮保底、不会自动发版。
+本次历史验证未覆盖非公开整链，不涉及 Wind 或已发布巨潮保底。
 
 ---
 
 ## 2026-11-02 逐读法回执（feat/reading-receipts，未发布）
 
-在 5bfb60f 上为 collected-originals 增加兼容字段 readings/renditions：按每个受益人的内容版本返回各类型最新 ready 读法及编号、摘要、处理器版本。pending/failed 不作为就绪；旧 has_readings 仍只表达任一种已就绪。旧契约所有已有定义保持一致，新增两个响应模型并补入 provider schema，knowfeed consumer lock 同步。
+该分支的原件附带读法回包已退役。D09b 由交接号和本人需求项核对具体版本的读法、批准和质检依据，详见父仓 contracts/README.md。
 
 完整回归 730 passed / 5 skipped（/tmp/luna-readings-base-full.txt），ruff/pyright 通过。HTTP + 真实库测试证明：两个受益人分别存储，一人的读法不会出现在另一人的回执；重复交付不改变资料 ID；多版本取最新 ready，较新的 failed 不覆盖仍可用的 ready，遵循现有解析器语义。
 

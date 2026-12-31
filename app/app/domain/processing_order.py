@@ -1,9 +1,12 @@
 """The KnowFeed reading order and read-only progress contract."""
 
-from typing import Literal
+import hashlib
+import json
+from datetime import date
+from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Kind = Literal["text", "pages", "table"]
 
@@ -22,6 +25,118 @@ class ProcessingOrder(BaseModel):
 
 class ProcessingProgress(ProcessingOrder):
     status: Literal["queued", "unconfirmed", "withdrawn", "failed", "ready"]
+
+
+class FactKeyModel(BaseModel):
+    """「要哪些数」展开出的一条：这家公司这一期这几个科目、这个口径（SDD 0051）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["facts"]
+    subject: str = Field(min_length=1, max_length=64)
+    period_end: date
+    codes: list[str] = Field(min_length=1, max_length=30)
+    consolidation: Literal["consolidated", "parent"] = "consolidated"
+    duration: Literal["year", "half", "quarter", "ytd", "instant"] = "year"
+    disclosure: Literal["first", "latest"] = "first"
+
+
+class PublicOriginalRead(BaseModel):
+    """The exact original accepted by KnowBase. It attests to no readings."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    material_id: str = Field(min_length=1, max_length=64, pattern=r"^\S+$")
+    version_no: int = Field(ge=1)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    created: bool
+
+
+class CollectedOriginalRead(PublicOriginalRead):
+    subject: str = Field(min_length=1, max_length=255)
+    item_ref: str = Field(min_length=1, max_length=160)
+
+
+class ReferencesRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    recorded: int = Field(ge=1, le=500)
+
+
+class HandoffItem(BaseModel):
+    """A single beneficiary and demand line of an accepted original."""
+
+    model_config = ConfigDict(extra="forbid")
+    handoff: UUID
+    subject: str = Field(min_length=1, max_length=255)
+    item_ref: str = Field(min_length=1, max_length=255)
+    material_id: str = Field(min_length=1, max_length=64)
+    version_no: int = Field(ge=1, strict=True)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    kinds: tuple[Kind, ...] = Field(min_length=1, max_length=3)
+    facts: FactKeyModel | None = None
+
+    @model_validator(mode="after")
+    def distinct(self) -> Self:
+        if len(set(self.kinds)) != len(self.kinds) or (
+            self.facts and "table" not in self.kinds
+        ):
+            raise ValueError("Check each requested reading once")
+        return self
+
+    def encoded(self) -> str:
+        return json.dumps(
+            self.model_dump(mode="json"), ensure_ascii=True, separators=(",", ":")
+        )
+
+    def digest(self) -> str:
+        return hashlib.sha256(self.encoded().encode()).hexdigest()
+
+
+class ReadingResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: Literal[
+        "missing", "checking", "ready", "review", "failed", "withdrawn", "unsupported"
+    ]
+    operation: UUID | None = None
+    rule: str | None = Field(default=None, min_length=1, max_length=80)
+    rendition_no: int | None = Field(default=None, ge=1, strict=True)
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    reason: Literal["evidence", "balance", "mapping", "fields"] | None = None
+    missing: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def evidence(self) -> Self:
+        if self.state == "ready" and not (
+            self.operation and self.rule and self.rendition_no and self.sha256
+        ):
+            raise ValueError("A ready reading requires an approved edition")
+        if (self.state == "review") != bool(self.reason) or (
+            self.reason == "fields"
+        ) != bool(self.missing):
+            raise ValueError("Inconsistent reading assessment")
+        if self.state == "missing" and (
+            not self.rule or self.operation or self.rendition_no or self.sha256
+        ):
+            raise ValueError("An existing result cannot authorize processing")
+        return self
+
+
+class HandoffResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: str = Field(pattern=r"^[0-9a-f]{64}$")
+    readings: dict[Kind, ReadingResult]
+
+    def matches(self, item: HandoffItem) -> bool:
+        if self.request != item.digest() or set(self.readings) != set(item.kinds):
+            return False
+        return all(
+            not r.missing
+            or (
+                kind == "table"
+                and item.facts
+                and set(r.missing) <= set(item.facts.codes)
+            )
+            for kind, r in self.readings.items()
+        )
 
 
 PDF_TEXT_VERSION = "pdf-text-1"

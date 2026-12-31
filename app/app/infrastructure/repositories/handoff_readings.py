@@ -1,0 +1,137 @@
+"""Check the accepted original and each requested reading without issuing an order."""
+
+from uuid import UUID
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.fact_needs import FactKey
+from app.domain.processing_order import (
+    HandoffItem,
+    HandoffResult,
+    Kind,
+    ReadingResult,
+    processing_rules,
+)
+from app.domain.user_data import not_found
+from app.domain.user_library import PUBLIC_OWNER, processing_use
+from app.infrastructure.models.user_data import ApprovedReading
+from app.infrastructure.repositories import reading_content, reading_orders
+from app.infrastructure.repositories.standard_fields import (
+    Item,
+    Table,
+    Version,
+)
+
+
+async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
+    key = (
+        FactKey.from_dict(request.facts.model_dump(mode="json")).checked()
+        if request.facts
+        else None
+    )
+    # A public reference is personal. A collected copy additionally needs the
+    # same recipient line in the arrival evidence, even when the bytes match.
+    version_id = await db.scalar(
+        text("""
+        SELECT v.id FROM knowledge_arrival a
+        JOIN user_data_version v ON v.id=a.version_id AND v.sha256=a.sha256
+        JOIN user_data_item i ON i.id=v.item_id AND a.owner=i.owner_subject
+        JOIN user_data_holding h ON h.item_id=i.id AND h.subject=:subject
+          AND h.ended_at IS NULL AND (h.version_no IS NULL OR h.version_no=v.version_no)
+        WHERE a.handoff=:handoff AND a.decision<>'review' AND a.sha256=:sha
+          AND i.id::text=:item AND v.version_no=:version
+          AND i.disabled_at IS NULL AND i.deleted_at IS NULL AND i.purged_at IS NULL
+          AND ((i.content_origin='disclosure' AND a.owner=:public
+                AND h.basis='reference' AND h.ref=:ref AND h.version_no=v.version_no)
+            OR (i.content_origin='collected' AND a.owner=:subject
+                AND h.basis='collect' AND a.evidence#>>'{provenance,item_ref}'=:ref))
+        FOR SHARE OF a,i,v,h
+    """),
+        dict(
+            subject=request.subject,
+            handoff=request.handoff,
+            sha=request.sha256,
+            item=request.material_id,
+            version=request.version_no,
+            public=PUBLIC_OWNER,
+            ref=request.item_ref,
+        ),
+    )
+    if not version_id:
+        raise not_found("handoff")
+    version = await db.get(Version, version_id)
+    item = await db.get(Item, version.item_id) if version else None
+    if not version or not item or (key and key.subject != item.subject_code):
+        raise not_found("handoff")
+    current = {
+        r.kind: (r, op)
+        for r, op in await db.execute(
+            select(Table, ApprovedReading.operation)
+            .join(ApprovedReading)
+            .where(
+                ApprovedReading.version_id == version.id,
+                ApprovedReading.current,
+                ApprovedReading.kind.in_(request.kinds),
+                Table.status == "ready",
+            )
+            .with_for_update(read=True)
+        )
+    }
+    result: dict[Kind, ReadingResult] = {}
+    for kind in request.kinds:
+        if kind not in current:
+            result[kind] = await _missing(db, item, version, kind)
+            continue
+        table, operation = current[kind]
+        reason, missing = await reading_content.review(db, item, version, table, key)
+        result[kind] = ReadingResult(
+            state="review" if reason else "ready",
+            operation=operation,
+            rule=table.processor_version,
+            rendition_no=table.rendition_no,
+            sha256=table.sha256,
+            reason=reason,
+            missing=missing,
+        )
+    return HandoffResult(request=request.digest(), readings=result)
+
+
+async def _missing(
+    db: AsyncSession, item: Item, version: Version, kind: Kind
+) -> ReadingResult:
+    operation: UUID | None = await db.scalar(
+        text("""
+        SELECT operation FROM reading_attempt WHERE version_id=:v AND kind=:k
+        ORDER BY sequence DESC LIMIT 1
+    """),
+        dict(v=version.id, k=kind),
+    )
+    if operation:
+        latest = await reading_orders.progress(db, operation, version=None)
+        return ReadingResult(
+            state=latest.status
+            if latest.status in ("withdrawn", "failed")
+            else "checking",
+            operation=operation,
+            rule=latest.rule,
+        )
+    if await reading_orders.blocked(db, version, kind):
+        return ReadingResult(state="checking")
+    rule = processing_rules(version.media_type).get(kind)
+    if not rule:
+        return ReadingResult(state="unsupported")
+    if item.content_origin == "collected" and not await db.scalar(
+        text("""
+        SELECT id FROM user_data_use WHERE subject=:subject AND item_id=:item
+        AND version_no=:version AND use=:ref AND withdrawn_at IS NULL FOR SHARE
+    """),
+        dict(
+            subject=item.owner_subject,
+            item=item.id,
+            version=version.version_no,
+            ref=processing_use(str(version.id)),
+        ),
+    ):
+        return ReadingResult(state="withdrawn")
+    return ReadingResult(state="missing", rule=rule)

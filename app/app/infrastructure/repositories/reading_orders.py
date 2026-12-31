@@ -372,6 +372,25 @@ async def _withdraw(db: AsyncSession, vid: UUID, operation: UUID, at: datetime) 
         )
 
 
+async def blocked(db: AsyncSession, version: UserDataVersion, kind: str) -> bool:
+    return bool(
+        await db.scalar(
+            text("""
+        SELECT EXISTS (
+            SELECT FROM user_data_run_grant_item x
+            JOIN user_data_run_grant g ON g.id=x.grant_id
+            WHERE x.item_id=:i AND x.version_no=:n AND g.process='processing'
+              AND NOT EXISTS (SELECT FROM reading_attempt a WHERE a.grant_id=g.id)
+        ) OR EXISTS (
+            SELECT FROM user_data_rendition r WHERE r.version_id=:v
+              AND r.kind=:kind AND r.status IN ('ready','pending')
+        )
+    """),
+            dict(i=version.item_id, n=version.version_no, v=version.id, kind=kind),
+        )
+    )
+
+
 async def _record_arrival(
     db: AsyncSession,
     grant: RunGrant,
@@ -426,21 +445,7 @@ async def _record_arrival(
         )
         if not basis:
             raise denied("grant_inactive", "processing consent was withdrawn")
-    blocked = await db.scalar(
-        text("""
-        SELECT EXISTS (
-            SELECT FROM user_data_run_grant_item x
-            JOIN user_data_run_grant g ON g.id=x.grant_id
-            WHERE x.item_id=:i AND x.version_no=:n AND g.process='processing'
-              AND NOT EXISTS (SELECT FROM reading_attempt a WHERE a.grant_id=g.id)
-        ) OR EXISTS (
-            SELECT FROM user_data_rendition r WHERE r.version_id=:v
-              AND r.kind=:kind AND r.status IN ('ready','pending')
-        )
-    """),
-        dict(i=version.item_id, n=order.version_no, v=version.id, kind=order.kind),
-    )
-    if blocked or not await db.scalar(
+    if await blocked(db, version, order.kind) or not await db.scalar(
         text("""
         INSERT INTO reading_attempt
             (operation,version_id,basis,arrival,kind,rule,quote,created_at)

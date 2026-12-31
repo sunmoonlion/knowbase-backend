@@ -14,6 +14,69 @@ class NoticeHealth(BaseModel):
     reference: UUID | None
 
 
+Status = Literal[
+    "accepted",
+    "fetching",
+    "ready",
+    "partial",
+    "failed",
+    "unsatisfiable",
+    "cancelled",
+    "timeout",
+]
+Reading = Literal["text", "pages", "table"]
+
+
+class SuppliedReading(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: Literal[
+        "missing", "checking", "ready", "review", "failed", "withdrawn", "unsupported"
+    ]
+    rule: str | None
+    rendition_no: int | None = Field(strict=True, ge=1)
+    reason: Literal["evidence", "balance", "mapping", "fields"] | None
+    missing: list[str]
+
+    @model_validator(mode="after")
+    def verified(self) -> Self:
+        if self.state == "ready" and not (self.rule and self.rendition_no):
+            raise ValueError("Missing reading edition")
+        if (self.state == "review") != bool(self.reason) or (
+            self.reason == "fields"
+        ) != bool(self.missing):
+            raise ValueError("Invalid review")
+        return self
+
+
+class SuppliedMaterial(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    material_id: UUID
+    version_no: int = Field(strict=True, ge=1)
+    readings: dict[Reading, SuppliedReading]
+
+
+class SupplyLine(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item: UUID
+    status: Status
+    issue: Literal["unverified", "returned", "incomplete"] | None
+    requested: list[Literal["original", Reading]] = Field(min_length=1)
+    materials: list[SuppliedMaterial]
+
+    @model_validator(mode="after")
+    def verified(self) -> Self:
+        expected = set(self.requested) - {"original"}
+        if self.status == "ready" and not self.materials and self.issue != "unverified":
+            raise ValueError("Missing delivery")
+        for part in self.materials:
+            if set(part.readings) != expected or (
+                self.status == "ready"
+                and any(r.state != "ready" for r in part.readings.values())
+            ):
+                raise ValueError("Inconsistent readings")
+        return self
+
+
 class SupplyResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event: UUID
@@ -32,25 +95,14 @@ class SupplyResult(BaseModel):
     found: int = Field(strict=True, ge=0)
     limited: int = Field(strict=True, ge=0)
     demand: UUID | None
-    status: (
-        Literal[
-            "accepted",
-            "fetching",
-            "ready",
-            "partial",
-            "failed",
-            "unsatisfiable",
-            "cancelled",
-            "timeout",
-        ]
-        | None
-    )
-    total: int = Field(strict=True, ge=0)
-    ready: int = Field(strict=True, ge=0)
+    status: Status | None
+    lines: list[SupplyLine]
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
-        if self.ready > self.total or bool(self.demand) != bool(self.status):
+        if not (bool(self.lines) == bool(self.demand) == bool(self.status)) or len(
+            {line.item for line in self.lines}
+        ) != len(self.lines):
             raise ValueError("Invalid item counts")
         if self.source == "subscription":
             if not self.window or not self.subscription or not self.finished:

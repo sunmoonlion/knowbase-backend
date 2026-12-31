@@ -333,35 +333,6 @@ class BeneficiaryIn(BaseModel):
     basis: dict[str, Any] | None = None
 
 
-class CollectedRenditionRead(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    kind: Literal["text", "pages", "table", "index", "parse"]
-    rendition_no: int = Field(ge=1)
-    sha256: str | None
-    processor: str
-    processor_version: str
-
-
-class CollectedOriginalRead(BaseModel):
-    subject: str
-    item_ref: str
-    material_id: str
-    version_no: int
-    created: bool
-    readings: list[Literal["text", "pages", "table", "index", "parse"]]
-    renditions: list[CollectedRenditionRead]
-
-
-class PublicOriginalRead(BaseModel):
-    """knowfeed 交来的公开原件存下的那一份：资料、交来的那一版。"""
-
-    material_id: str
-    version_no: int
-    sha256: str
-    created: bool
-
-
 class ReferenceIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -376,10 +347,6 @@ class ReferencesIn(BaseModel):
 
     version_no: int = Field(ge=1)
     references: list[ReferenceIn] = Field(min_length=1, max_length=500)
-
-
-class ReferencesRead(BaseModel):
-    recorded: int
 
 
 # —— knowmart 成批核条目里的资料（后台定时下架，「待你决定」第 7 条） ——

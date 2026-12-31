@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from datetime import date, timedelta
@@ -17,7 +18,12 @@ from test_user_library_db import library
 
 from app.domain.user_data import UserDataError
 from app.domain.user_library import SubscriptionScope
-from app.infrastructure.models.user_data import ApprovedReading, UserDataRendition
+from app.domain.user_readings import TextReading, text_digest
+from app.infrastructure.models.user_data import (
+    ApprovedReading,
+    UserDataRendition,
+    UserDataText,
+)
 
 
 async def test_expired_subscription_returns_domain_rejection(db):
@@ -86,7 +92,8 @@ async def test_collected_multipart_dates_processing_basis_and_retry(api):
     assert first.status_code == 201, first.text
     row = first.json()[0]
     assert row["created"]
-    assert row["readings"] == row["renditions"] == []
+    assert row["sha256"] == hashlib.sha256(CSV).hexdigest()
+    assert not {"readings", "renditions"}.intersection(row)
     material = await services.library.repo.get_material(row["material_id"])
     assert material.description.period_end == date(2024, 12, 31)
     assert material.owner == "alice" and material.content_origin == "collected"
@@ -160,8 +167,10 @@ async def test_collected_receipt_lists_only_current_approved_readings_of_each_co
     first = await send()
     assert first.status_code == 201, first.text
     alice, bob = first.json()
+    digest = text_digest(TextReading(body="sample", title=None, published_on=None))
     version = await services.library.repo.version(alice["material_id"], 1)
     assert version is not None
+    approved_id = None
     async with db() as session:
         for kind, number, status in [
             ("text", 1, "ready"),
@@ -181,12 +190,14 @@ async def test_collected_receipt_lists_only_current_approved_readings_of_each_co
                     processor="synthetic",
                     processor_version=str(number),
                     status=status,
-                    sha256="a" * 64 if status == "ready" else None,
+                    sha256=digest if status == "ready" else None,
                     created_at=services.library.now(),
                 )
             )
             if kind == "text" and number in (1, 2):
                 await session.flush()
+                if number == 2:
+                    approved_id = key
                 session.add(
                     ApprovedReading(
                         rendition_id=key,
@@ -202,18 +213,43 @@ async def test_collected_receipt_lists_only_current_approved_readings_of_each_co
     assert retry.status_code == 201, retry.text
     a, b = retry.json()
     assert a["material_id"] == alice["material_id"] and not a["created"]
-    assert a["readings"] == ["text"]
-    assert a["renditions"] == [
-        {
-            "kind": "text",
-            "rendition_no": 2,
-            "sha256": "a" * 64,
-            "processor": "synthetic",
-            "processor_version": "2",
-        }
-    ]
     assert b["material_id"] == bob["material_id"]
-    assert b["readings"] == b["renditions"] == []
+
+    async def check(saved):
+        request = dict(
+            handoff=str(private_origin().handoff),
+            subject=saved["subject"],
+            item_ref=saved["item_ref"],
+            version_no=saved["version_no"],
+            sha256=saved["sha256"],
+            material_id=saved["material_id"],
+            kinds=["text", "pages", "table"],
+        )
+        response = await client.get(
+            f"{INTERNAL}/processing/handoffs/{private_origin().handoff}",
+            headers={"X-SunMoon-Item": json.dumps(request)},
+        )
+        assert response.status_code == 200
+        return response.json()["readings"]
+
+    assert approved_id is not None
+    copy = await check(a)
+    assert copy["text"]["state"] == "review"
+    assert copy["text"]["reason"] == "evidence"
+    async with db() as session:
+        row = UserDataText(rendition_id=approved_id, body="wrong")
+        session.add(row)
+        await session.commit()
+        assert (await check(a))["text"]["state"] == "review"
+        row.body = "sample"
+        await session.commit()
+    copy = await check(a)
+    assert copy["text"]["state"] == "ready"
+    assert copy["text"]["rendition_no"] == 2
+    assert copy["text"]["sha256"] == digest
+    assert copy["text"]["rule"] == "2"
+    assert all(copy[kind]["state"] != "ready" for kind in ("pages", "table"))
+    assert all(value["state"] != "ready" for value in (await check(b)).values())
 
 
 async def test_a_removed_copy_does_not_block_the_other_beneficiaries(api):

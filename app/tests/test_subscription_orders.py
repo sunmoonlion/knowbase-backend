@@ -6,6 +6,7 @@ import pytest
 from fastapi import Response
 
 from app.application.dto.center_subscriptions import Subscription, SubscriptionPage
+from app.application.dto.supply_result import SuppliedMaterial, SupplyLine
 from app.application.errors.exceptions import (
     ConcurrencyConflictError,
     NotFoundError,
@@ -86,11 +87,21 @@ async def test_owner_version_and_page(monkeypatch):
         limited=1,
         demand=uuid4(),
         status="ready",
-        total=1,
-        ready=1,
+        lines=[
+            SupplyLine(
+                item=uuid4(),
+                status="ready",
+                requested=["original"],
+                issue=None,
+                materials=[
+                    SuppliedMaterial(material_id=uuid4(), version_no=3, readings={})
+                ],
+            )
+        ],
     )
     progress = await api.read_progress(event, login, "s", response)
     assert progress.result.subject == item
+    assert progress.result.lines[0].materials[0].version_no == 3
     assert read.await_args is not None
     assert read.await_args.args[3:5] == ("supply-notices", "/" + str(event))
     with pytest.raises(NotFoundError):

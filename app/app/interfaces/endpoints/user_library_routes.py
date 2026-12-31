@@ -18,6 +18,11 @@ from app.application.errors.exceptions import AppException
 from app.application.original_delivery import MAX_PUBLIC_BYTES
 from app.application.services.user_library_service import UserLibraryService
 from app.domain.original_evidence import Origin
+from app.domain.processing_order import (
+    CollectedOriginalRead,
+    PublicOriginalRead,
+    ReferencesRead,
+)
 from app.domain.table_format import column_status
 from app.domain.user_data import MAX_ITEM_BYTES, Owner
 from app.domain.user_library import (
@@ -51,7 +56,6 @@ from app.interfaces.schemas.user_library import (
     BindingChecksIn,
     BindingChecksRead,
     BindingStateRead,
-    CollectedOriginalRead,
     ColumnCheckIn,
     ColumnCheckRead,
     DescriptionIn,
@@ -70,7 +74,6 @@ from app.interfaces.schemas.user_library import (
     MaterialFormatRead,
     MaterialRead,
     PlatformConsentIn,
-    PublicOriginalRead,
     PurchaseChecksIn,
     PurchaseIdentity,
     PurchaseIn,
@@ -78,7 +81,6 @@ from app.interfaces.schemas.user_library import (
     PurchaseLocationsRead,
     PurchaseRead,
     ReferencesIn,
-    ReferencesRead,
     ShelfEntryRead,
     SubscriptionRead,
     SubscriptionScopeIn,

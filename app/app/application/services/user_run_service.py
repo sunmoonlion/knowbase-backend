@@ -40,7 +40,12 @@ from app.domain.method_reads import (
     MethodWithdrawal,
 )
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
-from app.domain.processing_order import ProcessingOrder, ProcessingProgress
+from app.domain.processing_order import (
+    HandoffItem,
+    HandoffResult,
+    ProcessingOrder,
+    ProcessingProgress,
+)
 from app.domain.public_access import PublicGate
 from app.domain.semantic_catalog import fingerprint
 from app.domain.user_data import (
@@ -1026,6 +1031,10 @@ class UserRunService:
     ) -> ProcessingProgress:
         self._processor(caller)
         return await self.runs.withdraw_delivery(order, self.now())
+
+    async def handoff_readings(self, caller: str, item: HandoffItem) -> HandoffResult:
+        self._processor(caller)
+        return await self.runs.handoff_readings(item)
 
     async def processing_progress(
         self, caller: str, operation: uuid.UUID

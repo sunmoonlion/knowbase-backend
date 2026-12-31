@@ -26,7 +26,15 @@ from app.domain.method_reads import (
     MethodWithdrawal,
 )
 from app.domain.personal_filing import Delivery, Filing
-from app.domain.processing_order import ProcessingOrder, ProcessingProgress
+from app.domain.processing_order import (
+    CollectedOriginalRead,
+    HandoffItem,
+    HandoffResult,
+    ProcessingOrder,
+    ProcessingProgress,
+    PublicOriginalRead,
+    ReferencesRead,
+)
 from app.domain.reading_reference import ReadingReference
 from app.interfaces.schemas import user_facts as facts
 from app.interfaces.schemas import user_library as models
@@ -68,15 +76,15 @@ MODELS: tuple[type[BaseModel], ...] = (
     models.SubscriptionScopeIn,
     models.SubscriptionRead,
     models.FreezeIn,
-    models.PublicOriginalRead,
+    PublicOriginalRead,
     FavoriteDecision,
     FavoriteReceipt,
     ReadingReference,
     PublicCards,
-    models.CollectedOriginalRead,
+    CollectedOriginalRead,
     models.ReferenceIn,
     models.ReferencesIn,
-    models.ReferencesRead,
+    ReferencesRead,
     models.MarketOfferItemIn,
     models.MarketOffersIn,
     models.MarketOfferStateRead,
@@ -112,6 +120,8 @@ MODELS: tuple[type[BaseModel], ...] = (
     runs.OutputWritten,
     ProcessingOrder,
     ProcessingProgress,
+    HandoffItem,
+    HandoffResult,
     resolution.PeriodRuleIn,
     resolution.DataRequest,  # 要哪份资料
     resolution.FactRequest,  # 要哪些数（SDD 0051）

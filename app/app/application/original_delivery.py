@@ -20,7 +20,6 @@ from app.domain.user_library import (
     Description,
     License,
     Material,
-    Rendition,
     check_license,
 )
 from app.domain.vocabulary import VOCAB_VERSION, format_of_media
@@ -176,27 +175,15 @@ class Delivered:
     material: Material
     version: ContentVersion
     created: bool
-    readings: list[Rendition]
 
     def private_receipt(self, target: Recipient) -> dict[str, object]:
-        ready = {r.kind: r for r in self.readings if r.current and r.status == "ready"}
         return {
             "subject": target.owner,
             "item_ref": target.entitlement["item_ref"],
             "material_id": self.material.id,
             "version_no": self.version.version_no,
             "created": self.created,
-            "readings": sorted(ready),
-            "renditions": [
-                {
-                    "kind": r.kind,
-                    "rendition_no": r.rendition_no,
-                    "sha256": r.sha256,
-                    "processor": r.processor,
-                    "processor_version": r.processor_version,
-                }
-                for _, r in sorted(ready.items())
-            ],
+            "sha256": self.version.sha256,
         }
 
 

@@ -406,8 +406,7 @@ async def receive_one(
             raise not_found()
         if not plan.replay:
             db.add(row)
-        readings = [] if public else await _renditions(db, str(version.id))
-        return Delivered(_material(saved), _version(version), False, readings)
+        return Delivered(_material(saved), _version(version), False)
 
     previous = plan.previous
     now = preparation.now()
@@ -468,7 +467,7 @@ async def receive_one(
         await preparation.objects.put(
             content.object_key, delivery.content, delivery.media
         )
-    return Delivered(material, content, True, [])
+    return Delivered(material, content, True)
 
 
 class SqlUserLibraryRepository:

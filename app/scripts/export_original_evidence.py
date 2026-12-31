@@ -7,7 +7,15 @@ from hashlib import sha256
 from pathlib import Path
 
 from app.domain.original_evidence import Origin
-from app.domain.processing_order import ProcessingOrder, ProcessingProgress
+from app.domain.processing_order import (
+    CollectedOriginalRead,
+    HandoffItem,
+    HandoffResult,
+    ProcessingOrder,
+    ProcessingProgress,
+    PublicOriginalRead,
+    ReferencesRead,
+)
 
 APP = Path(__file__).resolve().parents[1]
 CONTRACT = APP.parents[1] / "contracts/original-evidence/v1"
@@ -27,7 +35,15 @@ def exports() -> Iterator[tuple[Path, str]]:
     orders = encoded(
         {
             m.__name__: m.model_json_schema()
-            for m in (ProcessingOrder, ProcessingProgress)
+            for m in (
+                PublicOriginalRead,
+                CollectedOriginalRead,
+                ReferencesRead,
+                ProcessingOrder,
+                ProcessingProgress,
+                HandoffItem,
+                HandoffResult,
+            )
         }
     )
     yield CONTRACT.parents[1] / "reading-orders/v1/orders.json", orders

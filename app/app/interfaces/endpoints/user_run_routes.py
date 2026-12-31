@@ -14,7 +14,8 @@ from datetime import date, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from pydantic import ValidationError
 
 from app.application.errors.exceptions import AppException
 from app.application.services.user_resolution_service import UserResolutionService
@@ -26,7 +27,12 @@ from app.domain.method_reads import (
     MethodWithdrawal,
 )
 from app.domain.personal_filing import Delivery, Filing
-from app.domain.processing_order import ProcessingOrder, ProcessingProgress
+from app.domain.processing_order import (
+    HandoffItem,
+    HandoffResult,
+    ProcessingOrder,
+    ProcessingProgress,
+)
 from app.domain.user_data import Owner
 from app.domain.user_library import Rendition
 from app.domain.user_runs import (
@@ -709,6 +715,25 @@ async def pending_processing(
     service: UserRunService = Depends(get_user_run_service),
 ):
     return await _call(lambda: service.pending_processing(caller.caller, limit))
+
+
+@router.get("/processing/handoffs/{handoff}")
+async def handoff_readings(
+    handoff: UUID,
+    response: Response,
+    item: Annotated[str, Header(alias="X-SunMoon-Item", max_length=8192)],
+    caller: ServiceCaller = Depends(require_supply_service),
+    service: UserRunService = Depends(get_user_run_service),
+) -> HandoffResult:
+    """KnowFeed checks one beneficiary's readings, including after a correction."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        request = HandoffItem.model_validate_json(item)
+    except ValidationError as error:
+        raise AppException("handoff_item_invalid", 422) from error
+    if request.handoff != handoff:
+        raise AppException("handoff_item_invalid", 422)
+    return await _call(lambda: service.handoff_readings(caller.caller, request))
 
 
 @router.get("/processing/attempts/{operation}")

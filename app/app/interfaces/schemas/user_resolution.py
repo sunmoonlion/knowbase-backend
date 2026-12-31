@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.processing_order import FactKeyModel
 from app.interfaces.schemas.data_request import (
     DataRequest,
     Edition,
@@ -85,20 +86,6 @@ class DescriptionKeyModel(BaseModel):
     industry: str | None = Field(default=None, max_length=16)
     classification_revision: int | None = Field(default=None, strict=True, gt=0)
     source_query: SourceQuery | None = None
-
-
-class FactKeyModel(BaseModel):
-    """「要哪些数」展开出的一条：这家公司这一期这几个科目、这个口径（SDD 0051）。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: Literal["facts"]
-    subject: str = Field(min_length=1, max_length=64)
-    period_end: date
-    codes: list[str] = Field(min_length=1, max_length=30)
-    consolidation: Literal["consolidated", "parent"] = "consolidated"
-    duration: Literal["year", "half", "quarter", "ytd", "instant"] = "year"
-    disclosure: Literal["first", "latest"] = "first"
 
 
 AnyKeyModel = DescriptionKeyModel | FactKeyModel

@@ -31,7 +31,7 @@ from app.infrastructure.repositories.standard_fields import (
     Raw,
     readable,
     source,
-    source_row,
+    stored_rows,
 )
 from app.infrastructure.repositories.statement_tables import current_rule, policy
 from app.infrastructure.repositories.user_library import item_description
@@ -99,21 +99,9 @@ async def authority(db: AsyncSession, actor: Principal) -> Authority:
 
 
 async def original(db: AsyncSession, evidence: Evidence) -> list[RawFact]:
-    rows = await db.scalars(
-        select(Raw)
-        .where(
-            Raw.rendition_id == evidence.table.id,
-            Raw.item_id == evidence.item.id,
-            Raw.version_no == evidence.version.version_no,
-        )
-        .order_by(Raw.ordinal)
-        .with_for_update(read=True)
-    )
-    raw = []
-    for r in rows:
-        if r.ordinal != len(raw):
-            raise conflict("standard_incomplete", "Source rows are incomplete")
-        raw.append(source_row(r))
+    raw, _ = await stored_rows(db, evidence.table, evidence.item, evidence.version)
+    if not raw:
+        raise conflict("standard_incomplete", "Source rows are incomplete")
     return raw
 
 
