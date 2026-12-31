@@ -17,7 +17,7 @@ from app.infrastructure.models.user_data import UserDataRendition as Rendition
 from app.infrastructure.repositories.library_search import page_window
 
 
-def _view(row: Raw | Standard, number: int) -> TableRow:
+def table_row(row: Raw | Standard, number: int) -> TableRow:
     result = TableRow(
         id=row.id,
         number=number,
@@ -169,7 +169,7 @@ async def query(db: AsyncSession, entry: ListedEntry, q: TableWindow) -> TablePa
         checks=checks,
         source_of=q.source_of,
         layer=q.layer,
-        rows=[_view(row, n) for row, n in rows],
+        rows=[table_row(row, n) for row, n in rows],
         scanned=scanned,
         total=total,
         offset=offset,

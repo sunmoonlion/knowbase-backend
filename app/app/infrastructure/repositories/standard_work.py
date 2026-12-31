@@ -1,0 +1,338 @@
+"""Test mapping revisions without issuing orders or changing official facts."""
+
+from uuid import UUID
+
+from pydantic import BaseModel, TypeAdapter
+from sqlalchemy import column, exists, select, table, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.errors.exceptions import ForbiddenError, NotFoundError
+from app.domain.security import Principal
+from app.domain.semantic_catalog import fingerprint
+from app.domain.standard_rule import Operand, targets
+from app.domain.standard_trial import (
+    Draft,
+    Edit,
+    Trial,
+    TrialReceipt,
+    inputs,
+    run_trial,
+)
+from app.domain.statement_mapping import ACCOUNTS, NAMES, RULE
+from app.domain.user_data import conflict, refused
+from app.domain.user_facts import RawFact
+from app.infrastructure.repositories.standard_fields import (
+    Account,
+    Evidence,
+    Raw,
+    readable,
+    source,
+    source_row,
+)
+from app.infrastructure.repositories.user_library import item_description
+
+
+class Revision(BaseModel):
+    current: Draft
+    trial: TrialReceipt | None
+
+
+class Choices(BaseModel):
+    base: str
+    account_digest: str
+    account_revision: str
+    targets: list[Account]
+    can_draft: bool
+    revision: Revision | None
+    inputs: list[Operand]
+
+
+class Rules(BaseModel):
+    base: str
+    can_draft: bool
+    active: dict[str, dict[str, Account]]
+    drafts: list[Draft]
+    more: bool
+
+
+Receipt = Draft | TrialReceipt
+READ_RECEIPT = TypeAdapter(Receipt)
+
+
+async def can_draft(db: AsyncSession, actor: Principal) -> bool:
+    if actor.roles != ("knowbase.standards",):
+        raise ForbiddenError()
+    return bool(
+        await db.scalar(
+            text("""
+        SELECT can_draft FROM standard_authority WHERE subject=:actor FOR SHARE
+    """),
+            {"actor": actor.subject},
+        )
+    )
+
+
+async def original(db: AsyncSession, evidence: Evidence) -> list[RawFact]:
+    rows = await db.scalars(
+        select(Raw)
+        .where(
+            Raw.rendition_id == evidence.table.id,
+            Raw.item_id == evidence.item.id,
+            Raw.version_no == evidence.version.version_no,
+        )
+        .order_by(Raw.ordinal)
+    )
+    raw = []
+    for r in rows:
+        if r.ordinal != len(raw):
+            raise conflict("standard_incomplete", "Source rows are incomplete")
+        raw.append(source_row(r))
+    return raw
+
+
+async def latest(
+    db: AsyncSession, *, draft: UUID | None = None, field: UUID | None = None
+) -> Revision | None:
+    if (draft is None) == (field is None):
+        raise ValueError("Choose a draft or field")
+    content = await db.scalar(
+        text("""
+        SELECT receipt FROM standard_work WHERE kind='draft'
+            AND (draft=:draft OR row_id=:row) ORDER BY version DESC LIMIT 1
+    """),
+        dict(draft=draft, row=field),
+    )
+    if not content:
+        return None
+    current = Draft.model_validate(content)
+    trial = await db.scalar(
+        text("""
+        SELECT receipt FROM standard_work
+        WHERE draft=:d AND version=:v AND kind='trial'
+        ORDER BY created_at DESC,operation DESC LIMIT 1
+    """),
+        dict(d=current.draft, v=current.version),
+    )
+    return Revision(
+        current=current, trial=TrialReceipt.model_validate(trial) if trial else None
+    )
+
+
+async def revision(db: AsyncSession, actor: Principal, draft: UUID) -> Revision:
+    await can_draft(db, actor)
+    data = await latest(db, draft=draft)
+    if not data:
+        raise NotFoundError()
+    await source(db, actor, data.current.row)
+    return data
+
+
+async def choices(db: AsyncSession, actor: Principal, row: UUID) -> Choices:
+    granted = await can_draft(db, actor)
+    evidence = await source(db, actor, row)
+    selected = evidence.raw
+    raw = await original(db, evidence)
+    return Choices(
+        base=RULE,
+        account_digest=ACCOUNTS.digest,
+        account_revision=ACCOUNTS.revision,
+        targets=[
+            Account.from_code(code) for code in targets(selected.statement_label or "")
+        ],
+        can_draft=granted
+        and selected.unit_source in ("row", "statement_page")
+        and selected.currency == "CNY"
+        and evidence.item.current_version == evidence.version.version_no
+        and evidence.item.description_status == "checked"
+        and evidence.table.detail.get("account_digest") == ACCOUNTS.digest,
+        inputs=[
+            Operand(label=r.label, unit=r.unit)
+            for r in raw
+            if r.unit_source in ("row", "statement_page") and r.currency == "CNY"
+            if (r.statement_label, r.period_end, r.duration, r.consolidation)
+            == (
+                selected.statement_label,
+                selected.period_end,
+                selected.duration,
+                selected.consolidation,
+            )
+        ],
+        revision=await latest(db, field=row),
+    )
+
+
+async def rules(db: AsyncSession, actor: Principal, offset: int) -> Rules:
+    allowed = await can_draft(db, actor)
+    # Apply the public source check before counting or paging any draft.
+    w = table(
+        "standard_work",
+        column("receipt", JSONB),
+        column("created_at"),
+        column("operation"),
+        column("row_id"),
+        column("kind"),
+        column("draft"),
+        column("version"),
+    )
+    newer = w.alias("newer")
+    pending = await db.scalars(
+        readable(actor)
+        .join(w, w.c.row_id == Raw.id)
+        .with_only_columns(w.c.receipt)
+        .where(
+            w.c.kind == "draft",
+            ~exists(
+                select(newer.c.operation)
+                .where(
+                    newer.c.draft == w.c.draft,
+                    newer.c.kind == "draft",
+                    newer.c.version > w.c.version,
+                )
+                .correlate(w)
+            ),
+        )
+        .order_by(w.c.created_at.desc(), w.c.operation.desc())
+        .limit(21)
+        .offset(offset)
+    )
+    drafts = [Draft.model_validate(item) for item in pending]
+    by_statement: dict[str, dict[str, Account]] = {}
+    for (statement, label), code in NAMES.items():
+        by_statement.setdefault(statement, {})[label] = Account.from_code(code)
+    return Rules(
+        base=RULE,
+        can_draft=allowed,
+        active=by_statement,
+        drafts=drafts[:20],
+        more=len(drafts) > 20,
+    )
+
+
+async def receipt(
+    db: AsyncSession, actor: Principal, operation: UUID, *, request: str | None = None
+) -> Receipt | None:
+    if not await can_draft(db, actor):
+        raise ForbiddenError()
+    saved = (
+        await db.execute(
+            text("""
+        SELECT actor,row_id,request_digest,receipt
+          FROM standard_work WHERE operation=:op
+    """),
+            dict(op=operation),
+        )
+    ).one_or_none()
+    if saved is None:
+        return None
+    if saved.actor != actor.subject:
+        raise NotFoundError()
+    await source(db, actor, saved.row_id)
+    if request and request != saved.request_digest:
+        raise conflict("standard_operation", "The request differs from its original")
+    return READ_RECEIPT.validate_python(saved.receipt)
+
+
+def verify(evidence: Evidence, base: str, digest: str) -> None:
+    if (
+        base != RULE
+        or evidence.table.sha256 != digest
+        or evidence.item.current_version != evidence.version.version_no
+        or evidence.item.description_status != "checked"
+        or not evidence.raw.unit_source
+        or evidence.table.detail.get("account_digest") != ACCOUNTS.digest
+    ):
+        raise conflict("standard_changed", "Review this version and its rule again")
+
+
+def draft_digest(change: Edit | Draft, evidence: Evidence) -> str:
+    return fingerprint(
+        dict(
+            base=change.base,
+            table=change.table_digest,
+            row=str(change.row),
+            description=item_description(evidence.item).as_dict(),
+            rule=change.rule.model_dump(mode="json"),
+        )
+    )
+
+
+async def save(db: AsyncSession, actor: Principal, command: Edit) -> Draft:
+    evidence = await source(db, actor, command.row)
+    verify(evidence, command.base, command.table_digest)
+    current = await latest(db, field=command.row)
+    if (current.current.draft if current else None) != command.draft or (
+        current.current.version if current else 0
+    ) != command.version:
+        raise conflict("standard_changed", "Review the other editor's revision")
+    digest = draft_digest(command, evidence)
+    if current and current.current.digest == digest:
+        raise refused("standard_unchanged", "No change to the draft")
+    inputs(
+        command.rule,
+        await original(db, evidence),
+        evidence.raw.ordinal,
+        item_description(evidence.item),
+    )
+    return Draft(
+        operation=command.operation,
+        draft=command.draft or command.operation,
+        version=command.version + 1,
+        base=command.base,
+        row=command.row,
+        table_digest=command.table_digest,
+        rule=command.rule,
+        digest=digest,
+    )
+
+
+async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> Receipt:
+    # A short editorial transaction serializes revision checks, uniqueness and
+    # receipts across both actions. No worker or external call runs under it.
+    await db.execute(text("SELECT pg_advisory_xact_lock(4912,1)"))
+    request = fingerprint(command.model_dump(mode="json"))
+    saved = await receipt(db, actor, command.operation, request=request)
+    if saved:
+        return saved
+    result: Receipt
+    if isinstance(command, Edit):
+        result = await save(db, actor, command)
+        row = command.row
+    else:
+        change = (await revision(db, actor, command.draft)).current
+        row = change.row
+        evidence = await source(db, actor, row)
+        verify(evidence, change.base, change.table_digest)
+        if (
+            command.version != change.version
+            or command.digest != change.digest
+            or draft_digest(change, evidence) != change.digest
+        ):
+            raise conflict("standard_changed", "Run examples against the current draft")
+        result = run_trial(
+            command,
+            change.rule,
+            await original(db, evidence),
+            evidence.raw.ordinal,
+            item_description(evidence.item),
+            row,
+        )
+    await db.execute(
+        text("""
+       INSERT INTO standard_work(
+           operation,actor,kind,draft,version,row_id,request_digest,receipt)
+       VALUES(:op,:actor,:kind,:draft,:version,:row,:digest,CAST(:receipt AS jsonb))
+    """),
+        dict(
+            op=result.operation,
+            actor=actor.subject,
+            kind=result.kind,
+            draft=result.draft,
+            version=result.version,
+            row=row,
+            digest=request,
+            receipt=result.model_dump_json(),
+        ),
+    )
+    await db.commit()
+    return result

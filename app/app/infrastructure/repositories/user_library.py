@@ -118,7 +118,10 @@ def _uuid(value: str) -> uuid.UUID | None:
         return None
 
 
-def _description(row: UserDataItem) -> Description:
+def item_description(row: UserDataItem) -> Description:
+    status = row.description_status
+    if status not in ("unconfirmed", "confirmed", "checked"):
+        raise ValueError("Invalid document description status")
     return Description(
         subject=row.subject_code,
         doc_type=row.doc_type,
@@ -126,7 +129,7 @@ def _description(row: UserDataItem) -> Description:
         period_end=row.period_end,
         disclosed_on=row.disclosed_on,
         data_format=row.data_format,
-        status=row.description_status,  # type: ignore[arg-type]
+        status=status,
         vocab_version=row.vocab_version or 0,
         edition=row.doc_edition or "full",
         topics=tuple(row.topics or ()),
@@ -148,7 +151,7 @@ def _material(row: UserDataItem) -> Material:
         name=row.name,
         content_origin=row.content_origin,  # type: ignore[arg-type]
         license=row.license,  # type: ignore[arg-type]
-        description=_description(row),
+        description=item_description(row),
         current_version=row.current_version,
         created_at=row.created_at,
         deleted_at=row.deleted_at,
@@ -775,7 +778,7 @@ class SqlUserLibraryRepository:
             row = await session.get(UserDataItem, key, with_for_update=True)
             if row is None or row.deleted_at is not None:
                 raise not_found()
-            before = _description(row).as_dict()
+            before = item_description(row).as_dict()
             await _apply_description(session, row, description)
             session.add(
                 UserDataMaterialLog(

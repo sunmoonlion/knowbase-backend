@@ -17,13 +17,18 @@ from app.application.dto.origin_review import (
     Resolution,
     Review,
 )
+from app.application.errors.exceptions import NotFoundError
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.classification_edit import Edit, Publish
 from app.domain.security import Principal
+from app.domain.standard_trial import Edit as MappingEdit
+from app.domain.standard_trial import Trial
 from app.domain.user_data import QUOTA_BYTES
 from app.domain.vocabulary import VOCAB_VERSION
+from app.infrastructure.repositories import standard_fields as sf
+from app.infrastructure.repositories import standard_work as sw
 from app.infrastructure.repositories.classification_admin import (
     DraftReceipt,
     Editor,
@@ -252,6 +257,61 @@ async def public_holdings(
 
 # The vocabulary editor uses the same live staff checks as the other operations.
 DB = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+@router.get("/standards/fields")
+async def standard_fields(
+    filters: Annotated[sf.Filters, Query()], user: Viewer, db: DB
+) -> sf.FieldPage:
+    """标准化管理按资料版和口径定位公开原行，默认列待核项。"""
+    return await sf.fields(db, user, filters)
+
+
+@router.get("/standards/fields/{row}")
+async def standard_field(row: UUID, user: Viewer, db: DB) -> sf.Comparison:
+    """核对当时参与转换的原行和获准查看的其他来源。"""
+    return await sf.compare(db, user, row)
+
+
+@router.get("/standards/rules")
+async def standard_rules(
+    user: Viewer, db: DB, offset: int = Query(0, ge=0, le=2147483647)
+) -> sw.Rules:
+    """标准化岗核现行规则和可查的草稿。"""
+    return await sw.rules(db, user, offset)
+
+
+@router.get("/standards/choices/{row}")
+async def standard_choices(row: UUID, user: Viewer, db: DB) -> sw.Choices:
+    """从指定原行读取可用科目修订和最新草稿。"""
+    return await _call(lambda: sw.choices(db, user, row))
+
+
+@router.get("/standards/drafts/{draft}")
+async def standard_revision(draft: UUID, user: Viewer, db: DB) -> sw.Revision:
+    """管理页重开原稿，冲突时并列显示双方内容。"""
+    return await sw.revision(db, user, draft)
+
+
+@router.post("/standards/drafts")
+async def draft_standard(change: MappingEdit, user: Viewer, db: DB) -> sw.Receipt:
+    """维护岗按当前草稿版保存，不改变正式映射。"""
+    return await _call(lambda: sw.submit(db, user, change))
+
+
+@router.post("/standards/trials")
+async def standard_trial(request: Trial, user: Viewer, db: DB) -> sw.Receipt:
+    """维护岗提交独立预期并比较新旧结果。"""
+    return await _call(lambda: sw.submit(db, user, request))
+
+
+@router.get("/standards/receipts/{operation}")
+async def standard_receipt(operation: UUID, user: Viewer, db: DB) -> sw.Receipt:
+    """断线后由原经办人只按操作号查回保存或试算回执。"""
+    result = await sw.receipt(db, user, operation)
+    if not result:
+        raise NotFoundError()
+    return result
 
 
 @router.get("/classification")

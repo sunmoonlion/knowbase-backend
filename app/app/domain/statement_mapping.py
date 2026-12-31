@@ -184,7 +184,24 @@ def _period(row: RawFact, doc: Description, balance: bool) -> bool:
     )
 
 
-def _convert(row: RawFact, index: int, doc: Description) -> StandardFact | str:
+def printed_key(row: RawFact) -> str:
+    printed = (
+        "".join(
+            _NOTE.sub("", normalize("NFKC", text)) for _, _, text in row.label_parts
+        )
+        if row.label_parts
+        else row.label
+    )
+    return label_key(printed)
+
+
+def proposed_code(row: RawFact) -> str | None:
+    return NAMES.get((row.statement_label or "", printed_key(row)))
+
+
+def convert(
+    row: RawFact, index: int, doc: Description, code: str | None
+) -> StandardFact | str:
     if row.value is None:
         return "source"
     if not ((row.page and row.row_no) or (row.sheet and row.cell)):
@@ -193,14 +210,6 @@ def _convert(row: RawFact, index: int, doc: Description) -> StandardFact | str:
         doc.doc_type and doc.doc_type not in DURATIONS
     ) or row.consolidation != "consolidated":
         return "scope"
-    printed = (
-        "".join(
-            _NOTE.sub("", normalize("NFKC", text)) for _, _, text in row.label_parts
-        )
-        if row.label_parts
-        else row.label
-    )
-    code = NAMES.get((row.statement_label or "", label_key(printed)))
     if not code:
         return "unmapped"
     if (
@@ -243,7 +252,7 @@ def standardize(raw: list[RawFact], doc: Description) -> Mapped:
     issues: dict[int, str] = {}
     groups: dict[tuple[str, date, str, str], list[StandardFact]] = defaultdict(list)
     for n, source in enumerate(raw):
-        result = _convert(source.checked(), n, doc)
+        result = convert(source.checked(), n, doc, proposed_code(source))
         if isinstance(result, str):
             issues[n] = result
         else:

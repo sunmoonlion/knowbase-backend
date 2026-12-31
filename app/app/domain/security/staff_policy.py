@@ -100,7 +100,30 @@ ACTIONS = {
     "review_contribution": [
         "knowbase.contribution"
     ],
+    "standard_fields": [
+        "knowbase.standards",
+        "knowbase.intake"
+    ],
+    "standard_field": [
+        "knowbase.standards",
+        "knowbase.intake"
+    ],
+    "standard_rules": [
+        "knowbase.standards"
+    ],
+    "standard_choices": [
+        "knowbase.standards"
+    ],
+    "standard_revision": [
+        "knowbase.standards"
+    ],
     "draft_standard": [
+        "knowbase.standards"
+    ],
+    "standard_trial": [
+        "knowbase.standards"
+    ],
+    "standard_receipt": [
         "knowbase.standards"
     ],
     "maintain_object": [
@@ -150,6 +173,10 @@ PAGES = {
     "user-data-usage": [
         "knowbase.audit"
     ],
+    "user-data-standards": [
+        "knowbase.standards",
+        "knowbase.intake"
+    ],
     "user-data-vocabulary": [
         "knowbase.standards",
         "knowbase.knowledge"
@@ -162,4 +189,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "59d6c94440a9cee3c98f9e9e20ab558371effe9f8eb2985c97722a5f13b8f309"
+VERSION = "f57c82a317feff950e784f18aba66b3db00ddb4c165a72e0995adf0da4db30de"
