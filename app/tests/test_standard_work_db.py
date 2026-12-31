@@ -268,7 +268,8 @@ async def test_unproven_rules_have_no_effects(editor, db, world, monkeypatch, pr
 
 async def test_upgrade_and_refuse_to_lose_a_trial(editor, db, world, monkeypatch):
     scripts = [
-        next((ROOT / "alembic/versions").glob(f"*_{n}_*.py")) for n in ("0055", "0057")
+        next((ROOT / "alembic/versions").glob(f"*_{n}_*.py"))
+        for n in ("0055", "0057", "0058")
     ]
 
     async def migrate(direction):

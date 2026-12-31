@@ -11,7 +11,7 @@ from app.application.dto.standard_check import Separation
 from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.domain.security import Principal
 from app.domain.semantic_catalog import fingerprint
-from app.domain.standard_release import ReviewReceipt
+from app.domain.standard_release import ControlReceipt, Release, ReviewReceipt
 from app.domain.standard_rule import Operand, targets
 from app.domain.standard_trial import (
     Draft,
@@ -21,7 +21,7 @@ from app.domain.standard_trial import (
     inputs,
     run_trial,
 )
-from app.domain.statement_mapping import ACCOUNTS, NAMES, RULE
+from app.domain.statement_mapping import ACCOUNTS, NAMES
 from app.domain.user_data import conflict, refused
 from app.domain.user_facts import RawFact
 from app.infrastructure.models.user_data import ApprovedReading
@@ -33,6 +33,7 @@ from app.infrastructure.repositories.standard_fields import (
     source,
     source_row,
 )
+from app.infrastructure.repositories.statement_tables import current_rule, policy
 from app.infrastructure.repositories.user_library import item_description
 
 
@@ -59,7 +60,7 @@ class Rules(BaseModel):
     more: bool
 
 
-Receipt = Draft | TrialReceipt | ReviewReceipt
+Receipt = Draft | TrialReceipt | ReviewReceipt | Release | ControlReceipt
 READ_RECEIPT = TypeAdapter(Receipt)
 
 
@@ -73,6 +74,8 @@ class Authority(BaseModel):
             return self.can_draft
         if kind == "review":
             return self.can_review
+        if kind in ("control", "release"):
+            return self.can_publish
         return False
 
 
@@ -104,6 +107,7 @@ async def original(db: AsyncSession, evidence: Evidence) -> list[RawFact]:
             Raw.version_no == evidence.version.version_no,
         )
         .order_by(Raw.ordinal)
+        .with_for_update(read=True)
     )
     raw = []
     for r in rows:
@@ -166,7 +170,7 @@ async def choices(db: AsyncSession, actor: Principal, row: UUID) -> Choices:
     selected = evidence.raw
     raw = await original(db, evidence)
     return Choices(
-        base=RULE,
+        base=await current_rule(db),
         account_digest=ACCOUNTS.digest,
         account_revision=ACCOUNTS.revision,
         targets=[
@@ -234,7 +238,7 @@ async def rules(db: AsyncSession, actor: Principal, offset: int) -> Rules:
     for (statement, label), code in NAMES.items():
         by_statement.setdefault(statement, {})[label] = Account.from_code(code)
     return Rules(
-        base=RULE,
+        base=await current_rule(db),
         can_draft=allowed,
         active=by_statement,
         drafts=drafts[:20],
@@ -272,7 +276,7 @@ async def receipt(
 async def verify(db: AsyncSession, evidence: Evidence, base: str, digest: str) -> None:
     if (
         not await selected_table(db, evidence)
-        or base != RULE
+        or base != await current_rule(db)
         or evidence.table.sha256 != digest
         or evidence.item.current_version != evidence.version.version_no
         or evidence.item.description_status != "checked"
@@ -355,8 +359,10 @@ async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> R
             evidence.raw.ordinal,
             item_description(evidence.item),
             row,
+            await policy(db),
         )
     await record(db, actor, result, row, request)
+    await db.commit()
     return result
 
 
@@ -387,4 +393,3 @@ async def record(
             verification=verification.model_dump_json() if verification else None,
         ),
     )
-    await db.commit()

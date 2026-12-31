@@ -30,7 +30,7 @@ from app.application.ports.user_library import UserLibraryRepository
 from app.application.ports.user_runs import UserRunRepository
 from app.application.services.personal_filing import PersonalFilings
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
-from app.domain.chart_of_accounts import CHART_VERSION, METRICS
+from app.domain.chart_of_accounts import METRICS
 from app.domain.library_reader import ReadingPin
 from app.domain.method_reads import (
     MethodParentRequest,
@@ -43,8 +43,6 @@ from app.domain.platform_consent import PlatformAction, PlatformPreview, Platfor
 from app.domain.processing_order import ProcessingOrder, ProcessingProgress
 from app.domain.public_access import PublicGate
 from app.domain.semantic_catalog import fingerprint
-from app.domain.statement_mapping import ACCOUNTS, RULE, standardize
-from app.domain.statement_quality import assessment
 from app.domain.user_data import (
     FormatView,
     UserDataError,
@@ -62,7 +60,6 @@ from app.domain.user_facts import (
     FactRow,
     MetricRow,
     RawFact,
-    batch_digest,
     compute_metric,
     previous_year,
 )
@@ -1170,8 +1167,6 @@ class UserRunService:
         material = await self.library.get_material(item.material_id)
         if version is None or material is None or not material.readable:
             raise not_found()
-        mapped = standardize(raw, material.description)
-        standard = mapped.facts
         now = self.now()
         return await self.runs.add_fact_batch(
             Rendition(
@@ -1183,27 +1178,17 @@ class UserRunService:
                 processor_version=processor_version,
                 status="ready",
                 created_at=now,
-                sha256=batch_digest(raw, standard),
                 detail={
                     "source_digest": fingerprint(
                         {"raw": [r.as_dict() for r in raw], "problems": problems}
                     ),
                     "source_problems": list(problems),
-                    "mapping_rule": RULE,
-                    "account_digest": ACCOUNTS.digest,
-                    "mapping_issues": mapped.counts(),
-                    "chart_version": CHART_VERSION,
-                    "raw_rows": len(raw),
-                    "standard_rows": len(standard),
-                    **assessment(raw, standard),
                 },
                 ready_at=now,
             ),
             material.id,
             version.version_no,
-            material.description.subject,
             raw,
-            mapped,
             grant_id=grant_id,
         )
 

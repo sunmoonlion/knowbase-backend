@@ -12,12 +12,16 @@ from app.application.dto.standard_check import Separation, StandardCheck
 from app.application.errors.exceptions import ForbiddenError, ServiceUnavailableError
 from app.domain.security import Principal
 from app.domain.semantic_catalog import fingerprint
+from app.domain.standard_policy import revision
 from app.domain.standard_release import (
     Affected,
     Impact,
+    Publication,
     Reference,
+    Release,
     Review,
     ReviewReceipt,
+    Target,
 )
 from app.domain.standard_trial import Draft, TrialReceipt
 from app.domain.statement_mapping import printed_key
@@ -25,6 +29,7 @@ from app.domain.user_data import conflict
 from app.infrastructure.external.standard_staff import check_staff
 from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.repositories import standard_work as work
+from app.infrastructure.repositories.standard_batches import plan
 from app.infrastructure.repositories.standard_fields import (
     Evidence,
     Item,
@@ -35,15 +40,8 @@ from app.infrastructure.repositories.standard_fields import (
     source,
     source_row,
 )
+from app.infrastructure.repositories.statement_tables import lock_policy
 from app.infrastructure.repositories.user_library import item_description
-
-
-@dataclass(frozen=True)
-class Target:
-    item: Affected
-    version_id: UUID
-    rendition_id: UUID
-    description: str
 
 
 async def targets(db: AsyncSession, actor: Principal, change: Draft) -> list[Target]:
@@ -92,6 +90,7 @@ async def targets(db: AsyncSession, actor: Principal, change: Draft) -> list[Tar
             version_id=m.version.id,
             rendition_id=m.table.id,
             description=fingerprint(item_description(m.item).as_dict()),
+            rows_digest=fingerprint([v.as_dict() for v in await work.original(db, m)]),
         )
         for m, periods in matches.values()
     ]
@@ -144,6 +143,7 @@ async def scope(db: AsyncSession, actor: Principal, draft: UUID) -> Scope:
                     str(t.version_id),
                     str(t.rendition_id),
                     t.description,
+                    t.rows_digest,
                     t.item.model_dump(mode="json"),
                 )
                 for t in found
@@ -273,35 +273,81 @@ async def verify_parties(
     return verification
 
 
-async def review(db: AsyncSession, actor: Principal, command: Review) -> ReviewReceipt:
-    if not (await work.authority(db, actor)).can_review:
-        raise ForbiddenError()
-    digest = fingerprint(command.model_dump(mode="json"))
-    saved = await work.receipt(db, actor, command.operation, request=digest)
-    if isinstance(saved, ReviewReceipt):
-        return saved
-    current = await scope(db, actor, command.draft)
-    ensure_scope(current, command)
-    verification = await verify_parties(db, actor, current.ref, "review")
-    await db.execute(text("SELECT pg_advisory_xact_lock(4912,1)"))
-    if not (await work.authority(db, actor)).can_review:
-        raise ForbiddenError()
-    saved = await work.receipt(db, actor, command.operation, request=digest)
-    if isinstance(saved, ReviewReceipt):
-        return saved
-    current = await scope(db, actor, command.draft)
-    ensure_scope(current, command)
-    if current.review:
-        raise conflict("standard_review", "This trial already has a decision")
-    check = await inquiry(db, actor, current.ref, "review")
+async def verify_current(
+    db: AsyncSession,
+    actor: Principal,
+    ref: Reference,
+    action: Action,
+    verification: Separation,
+) -> None:
+    check = await inquiry(db, actor, ref, action)
     if (
         not check
         or check.digest() != verification.request
         or (datetime.now(UTC) - verification.checked_at).total_seconds() > 15
     ):
         raise ForbiddenError()
-    result = ReviewReceipt(
-        **command.model_dump(), row=current.change.row, total=len(current.items)
-    )
+
+
+def validate(current: Scope, command: Review | Publication) -> None:
+    ensure_scope(current, command)
+    if isinstance(command, Review):
+        if current.review:
+            raise conflict("standard_review", "This trial already has a decision")
+    elif (
+        not current.review
+        or not current.review.accept
+        or current.review.operation != command.review
+    ):
+        raise conflict(
+            "standard_review", "Check the independent approval for this trial"
+        )
+
+
+async def decide(
+    db: AsyncSession, actor: Principal, command: Review | Publication
+) -> ReviewReceipt | Release:
+    action: Action = "review" if isinstance(command, Review) else "publish"
+    digest = fingerprint(command.model_dump(mode="json"))
+
+    async def prior() -> ReviewReceipt | Release | None:
+        rights = await work.authority(db, actor)
+        if not (rights.can_review if action == "review" else rights.can_publish):
+            raise ForbiddenError()
+        saved = await work.receipt(db, actor, command.operation, request=digest)
+        if saved is not None and not isinstance(saved, (ReviewReceipt, Release)):
+            raise conflict(
+                "standard_operation", "The request differs from its original"
+            )
+        return saved
+
+    # Keep the first receipt lookup and preview in one publication snapshot.
+    await lock_policy(db)
+    if saved := await prior():
+        return saved
+    current = await scope(db, actor, command.draft)
+    validate(current, command)
+    verification = await verify_parties(db, actor, current.ref, action)
+    await db.execute(text("SELECT pg_advisory_xact_lock(4912,1)"))
+    if saved := await prior():
+        return saved
+    current = await scope(db, actor, command.draft)
+    validate(current, command)
+    await verify_current(db, actor, current.ref, action, verification)
+    result: ReviewReceipt | Release
+    if isinstance(command, Review):
+        result = ReviewReceipt(
+            **command.model_dump(), row=current.change.row, total=len(current.items)
+        )
+    else:
+        result = Release(
+            **command.model_dump(),
+            row=current.change.row,
+            total=len(current.items),
+            revision=revision(command.operation),
+        )
     await work.record(db, actor, result, result.row, digest, verification)
+    if isinstance(result, Release):
+        await plan(db, result, current.change.operation, current.items)
+    await db.commit()
     return result

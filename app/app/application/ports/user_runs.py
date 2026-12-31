@@ -15,7 +15,6 @@ from app.domain.method_reads import (
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.processing_order import ProcessingOrder, ProcessingProgress
-from app.domain.statement_mapping import Mapped
 from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
     ContentVersion,
@@ -85,9 +84,7 @@ class UserRunRepository(Protocol):
         rendition: Rendition,
         material_id: str,
         version_no: int,
-        subject_code: str | None,
         raw: list[RawFact],
-        mapped: Mapped,
         *,
         grant_id: str,
     ) -> Rendition: ...

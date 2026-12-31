@@ -182,10 +182,12 @@ async def test_competing_reviews_bind_all_public_versions_and_recheck_the_scope(
         )
         == 1
     )
-    script = next((ROOT / "alembic/versions").glob("*_0057_standard_review.py"))
+    scripts = [
+        next((ROOT / "alembic/versions").glob(f"*_{n}_*.py")) for n in ("0058", "0057")
+    ]
     with pytest.raises(DBAPIError, match="cannot discard standard review"):
         async with db.begin() as session:
-            await (await session.connection()).run_sync(_run, [script], "downgrade")
+            await (await session.connection()).run_sync(_run, scripts, "downgrade")
     user.subject = "verifier"
     await sql(db, "DELETE FROM standard_authority")
     assert (await client.get(RECEIPT + a["operation"])).status_code == 403

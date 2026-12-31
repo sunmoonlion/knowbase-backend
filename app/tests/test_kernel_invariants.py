@@ -92,6 +92,16 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261231_0046_dimension_terms.py",
         "20261231_0047_library_upload.py",
         "20261231_0048_knowledge_origin.py",
+        "20261231_0049_source_review.py",
+        "20261231_0050_reading_attempt.py",
+        "20261231_0051_arrival_readings.py",
+        "20261231_0052_reading_quality.py",
+        "20261231_0053_intake_retry.py",
+        "20261231_0054_source_rows.py",
+        "20261231_0055_standard_work.py",
+        "20261231_0056_approved_reading.py",
+        "20261231_0057_standard_review.py",
+        "20261231_0058_standard_publication.py",
     ]
     previous = None
     for path in revisions:

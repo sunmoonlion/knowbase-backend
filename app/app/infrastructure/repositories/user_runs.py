@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
-from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
+from app.domain.chart_of_accounts import CHART, standard_unit
 from app.domain.method_reads import (
     MethodRead,
     MethodReadConsent,
@@ -41,7 +41,6 @@ from app.domain.method_reads import (
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.processing_order import ProcessingOrder, ProcessingProgress
-from app.domain.statement_mapping import Mapped
 from app.domain.user_data import UserDataError, check_size, conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
@@ -94,6 +93,7 @@ from app.infrastructure.repositories import (
     authorizations,
     platform_consent,
     reading_orders,
+    statement_tables,
 )
 from app.infrastructure.repositories.user_library import (
     _rendition,
@@ -102,6 +102,7 @@ from app.infrastructure.repositories.user_library import (
     _version,
     covering_holding,
     insert_material,
+    item_description,
     space_used,
 )
 
@@ -305,30 +306,7 @@ class SqlUserRunRepository:
                 )
             )
             return saved, False, bool(selected)
-        version = await session.get(UserDataVersion, vid, with_for_update=True)
-        if version is None:
-            raise not_found("version")
-        latest = await session.scalar(
-            select(func.max(UserDataRendition.rendition_no)).where(
-                UserDataRendition.version_id == vid,
-                UserDataRendition.kind == rendition.kind,
-            )
-        )
-        row = UserDataRendition(
-            id=uuid.UUID(rendition.id),
-            version_id=vid,
-            kind=rendition.kind,
-            rendition_no=(latest or 0) + 1,
-            processor=rendition.processor,
-            processor_version=rendition.processor_version,
-            status=rendition.status,
-            sha256=rendition.sha256,
-            detail=dict(rendition.detail),
-            created_at=rendition.created_at,
-            ready_at=rendition.ready_at,
-        )
-        session.add(row)
-        await session.flush()
+        row = await statement_tables.insert_reading(session, rendition)
         operation = (
             await session.execute(
                 text(
@@ -457,66 +435,41 @@ class SqlUserRunRepository:
         rendition: Rendition,
         material_id: str,
         version_no: int,
-        subject_code: str | None,
         raw: list[RawFact],
-        mapped: Mapped,
         *,
         grant_id: str,
     ) -> Rendition:
-        """一个事务里记表格读法版本与它的这批事实行（读法号取下一个）。"""
+        """按授权、当前资料描述和生效的映射在同一事务写入原样与标准值。"""
         async with self._sessions()() as session:
+            await statement_tables.lock_policy(session)
+            item = await session.scalar(
+                select(UserDataItem)
+                .join(UserDataVersion, UserDataItem.id == UserDataVersion.item_id)
+                .where(
+                    UserDataItem.id == uuid.UUID(material_id),
+                    UserDataVersion.id == uuid.UUID(rendition.version_id),
+                    UserDataVersion.version_no == version_no,
+                )
+                .with_for_update(of=UserDataItem)
+            )
+            if not item or item.disabled_at or item.purged_at or item.deleted_at:
+                raise not_found()
+            # The published scope covers public disclosure tables only.
+            policy = (
+                await statement_tables.policy(session)
+                if item.owner_subject == PUBLIC_OWNER
+                and item.content_origin == "disclosure"
+                else statement_tables.Policy()
+            )
+            rendition, mapped = policy.render(rendition, raw, item_description(item))
             row, created, selected = await self._record_result(
                 session, grant_id, rendition
             )
             if not created:
                 return _rendition(row, selected)
-            item = uuid.UUID(material_id)
-            session.add_all(
-                UserDataFactRaw(
-                    id=uuid.uuid4(),
-                    rendition_id=row.id,
-                    item_id=item,
-                    version_no=version_no,
-                    ordinal=n,
-                    label=r.label,
-                    value=r.value,
-                    unit=r.unit,
-                    unit_source=r.unit_source,
-                    label_parts=[list(part) for part in r.label_parts] or None,
-                    mapping_issue=mapped.issues.get(n),
-                    currency=r.currency,
-                    period_end=r.period_end,
-                    duration=r.duration,
-                    consolidation=r.consolidation,
-                    statement_label=r.statement_label,
-                    page=r.page,
-                    row_no=r.row_no,
-                    sheet=r.sheet,
-                    cell=r.cell,
-                )
-                for n, r in enumerate(raw)
+            await statement_tables.save_rows(
+                session, row, item.id, version_no, item.subject_code, raw, mapped
             )
-            session.add_all(
-                UserDataFact(
-                    id=uuid.uuid4(),
-                    rendition_id=row.id,
-                    item_id=item,
-                    version_no=version_no,
-                    subject_code=subject_code,
-                    chart_version=CHART_VERSION,
-                    code=f.code,
-                    value=f.value,
-                    currency=f.currency,
-                    period_end=f.period_end,
-                    duration=f.duration,
-                    consolidation=f.consolidation,
-                    derived_from=list(f.derived_from),
-                    rule=f.rule,
-                    page=f.page,
-                )
-                for f in mapped.facts
-            )
-            await session.flush()
             entity = _rendition(row, selected)
             await session.commit()
             return entity

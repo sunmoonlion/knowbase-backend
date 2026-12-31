@@ -24,11 +24,14 @@ from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.classification_edit import Edit, Publish
 from app.domain.security import Principal
 from app.domain.standard_release import Impact, ReviewReceipt
+from app.domain.standard_release import Publication as MappingPublication
+from app.domain.standard_release import Release as MappingRelease
 from app.domain.standard_release import Review as StandardReview
 from app.domain.standard_trial import Edit as MappingEdit
 from app.domain.standard_trial import Trial
 from app.domain.user_data import QUOTA_BYTES
 from app.domain.vocabulary import VOCAB_VERSION
+from app.infrastructure.repositories import standard_controls as sc
 from app.infrastructure.repositories import standard_fields as sf
 from app.infrastructure.repositories import standard_reviews as sr
 from app.infrastructure.repositories import standard_work as sw
@@ -321,12 +324,52 @@ async def standard_review(
     request: StandardReview, user: Viewer, db: DB
 ) -> ReviewReceipt:
     """复核人按试算与影响清单给出同意或退回依据。"""
-    return await _call(lambda: sr.review(db, user, request))
+    return await _call(lambda: sr.decide(db, user, request))
+
+
+@router.post("/standards/releases")
+async def standard_release(
+    request: MappingPublication, user: Viewer, db: DB
+) -> MappingRelease:
+    """发布岗在管理端确认复核号和作用范围，同时登记各资料版重算任务。"""
+    return await _call(lambda: sr.decide(db, user, request))
+
+
+@router.get("/standards/releases")
+async def standard_publications(
+    user: Viewer, db: DB, offset: int = Query(0, ge=0, le=2147483647)
+) -> sc.Publications:
+    """标准化岗按发布号逐批查看已派、待办与异常数。"""
+    return await sc.publications(db, user, offset)
+
+
+@router.get("/standards/releases/{publication}")
+async def standard_progress(
+    publication: UUID, user: Viewer, db: DB, offset: int = Query(0, ge=0, le=2147483647)
+) -> sc.Progress:
+    """查证各版表格的重算尝试与当前可继续的工作。"""
+    return await sc.progress(db, user, publication, offset)
+
+
+@router.get("/standards/releases/{publication}/rollback")
+async def standard_rollback(
+    publication: UUID, user: Viewer, db: DB, offset: int = Query(0, ge=0, le=2147483647)
+) -> sc.rollback.Rollback:
+    """发布岗回退前核对原版本、可恢复结果、已撤来源和待处理项。"""
+    return await _call(lambda: sc.preview(db, user, publication, offset))
+
+
+@router.post("/standards/controls")
+async def standard_control(
+    request: sc.Control, user: Viewer, db: DB
+) -> sc.ControlReceipt:
+    """发布岗暂停或恢复未派项，单项重试明确失败任务，或按核过的范围回退。"""
+    return await _call(lambda: sc.control(db, user, request))
 
 
 @router.get("/standards/receipts/{operation}")
 async def standard_receipt(operation: UUID, user: Viewer, db: DB) -> sw.Receipt:
-    """断线后由原经办人只按操作号查回保存、试算或复核回执。"""
+    """断线后由原经办人只按操作号查回保存、试算、复核或发布回执。"""
     result = await sw.receipt(db, user, operation)
     if not result:
         raise NotFoundError()

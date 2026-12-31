@@ -2,7 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from reading_support import choose, claim, historical_revision
 from test_durable_delivery_db import db as db
@@ -14,9 +14,10 @@ from app.domain.statement_mapping import Mapped
 from app.domain.statement_quality import assessment
 from app.domain.user_facts import RawFact, StandardFact, batch_digest
 from app.domain.user_library import Rendition
+from app.infrastructure.repositories.statement_tables import save_rows
 
 
-async def sample(s):
+async def sample(s, db):
     item, v = await s.library.upload(
         "alice",
         "multi.pdf",
@@ -54,33 +55,33 @@ async def sample(s):
     # Persist a historical multi-row mapping directly. Today's extraction API
     # cannot submit or reconstruct another revision's derived values.
     now = s.runs.now()
-    table = await s.runs.runs.add_fact_batch(
-        Rendition(
-            s.runs.new_id(),
-            v.id,
-            "table",
-            0,
-            "knowfeed",
-            FACTS_VERSION,
-            "ready",
-            now,
-            sha256=batch_digest(raw, standard),
-            detail=assessment(raw, standard),
-            ready_at=now,
-        ),
-        item.id,
-        v.version_no,
-        None,
-        raw,
-        Mapped(standard, {}),
-        grant_id=grant.id,
+    table = Rendition(
+        s.runs.new_id(),
+        v.id,
+        "table",
+        1,
+        "knowfeed",
+        FACTS_VERSION,
+        "ready",
+        now,
+        sha256=batch_digest(raw, standard),
+        detail=assessment(raw, standard),
+        ready_at=now,
     )
+    async with db() as session, session.begin():
+        saved, created, selected = await s.runs.runs._record_result(
+            session, grant.id, table
+        )
+        assert created and selected and saved.rendition_no == table.rendition_no
+        await save_rows(
+            session, saved, UUID(item.id), v.version_no, None, raw, Mapped(standard, {})
+        )
     return item, v, table, grant
 
 
-async def test_personal_table_scope_and_lineage(api):
+async def test_personal_table_scope_and_lineage(api, db):
     client, state, s = api
-    item, v, table, grant = await sample(s)
+    item, v, table, grant = await sample(s, db)
     base = f"{WEB}/materials/{item.id}"
     path = base + "/versions/1/facts"
     async with client:
@@ -138,7 +139,7 @@ async def test_table_revision_and_credential_cannot_be_substituted(
     api, monkeypatch, db
 ):
     client, state, s = api
-    item, v, table, grant = await sample(s)
+    item, v, table, grant = await sample(s, db)
     lib = s.library
     old = await lib.purchase("alice", item.id, "bob", "one")
     live = await lib.purchase("alice", item.id, "bob", "two")

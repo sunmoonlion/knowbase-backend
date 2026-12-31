@@ -129,6 +129,21 @@ ACTIONS = {
     "standard_review": [
         "knowbase.standards"
     ],
+    "standard_release": [
+        "knowbase.standards"
+    ],
+    "standard_publications": [
+        "knowbase.standards"
+    ],
+    "standard_progress": [
+        "knowbase.standards"
+    ],
+    "standard_rollback": [
+        "knowbase.standards"
+    ],
+    "standard_control": [
+        "knowbase.standards"
+    ],
     "standard_receipt": [
         "knowbase.standards"
     ],
@@ -195,4 +210,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "40fe4a209800cf62cda94ae1d4d3db165cfe36c34471ea0943a799e775f42032"
+VERSION = "4f4339f0a4b685a7250c2ec152fd8628349beb7086f283f8b6593dc8798cb43e"

@@ -27,4 +27,10 @@ async def ingest(session, payload):
 
 
 def get_delivery_handlers() -> dict[str, Handler]:
-    return {"knowledge.ingest.v1": ingest}
+    from app.infrastructure.repositories import standard_batches as batches
+
+    return {
+        "knowledge.ingest.v1": ingest,
+        batches.DISPATCH: batches.dispatch,
+        batches.CALCULATE: batches.calculate,
+    }
