@@ -43,6 +43,7 @@ from app.infrastructure.security.oidc import OidcProviderClient
 from core.config import Settings, get_settings
 
 Relation = Literal[
+    "organization-read",
     "classification-sync",
     "user-data-grant-test",
     "user-data-read",
@@ -238,6 +239,12 @@ async def require_grant_test_service(
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> ServiceCaller:
     return await _verify("user-data-grant-test", authorization)
+
+
+async def require_organization_service(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> ServiceCaller:
+    return await _verify("organization-read", authorization)
 
 
 async def require_read_service(

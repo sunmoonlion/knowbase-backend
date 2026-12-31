@@ -7,6 +7,7 @@ from app.interfaces.endpoints.knowledge_routes import (
 from app.interfaces.endpoints.library_favorites import router as favorites_router
 from app.interfaces.endpoints.library_folders import router as folders_router
 from app.interfaces.endpoints.library_web_routes import router as library_web_router
+from app.interfaces.endpoints.organization import internal as organization_internal
 from app.interfaces.endpoints.personal_methods import router as held_methods_router
 from app.interfaces.endpoints.reading_marks import router as marks_router
 from app.interfaces.endpoints.reading_references import router as reference_router
@@ -65,6 +66,7 @@ router.include_router(user_resolution_router)
 router.include_router(user_fact_router)
 # knowbase web端自家的资料库（SDD 0044）：本人会话，复用同一套服务
 router.include_router(library_web_router)
+router.include_router(organization_internal)
 router.include_router(folders_router)
 router.include_router(favorites_router)
 router.include_router(marks_router)

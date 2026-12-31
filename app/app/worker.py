@@ -113,9 +113,14 @@ import app.tasks.library_transfers  # noqa: E402, F401
 import app.tasks.ping  # noqa: E402, F401 — register tasks
 
 import_module("app.tasks.reading_indexes")
+import_module("app.tasks.organization")
 
 celery_app.conf.beat_schedule = {
     **(celery_app.conf.beat_schedule or {}),
+    "library-organization": {
+        "task": "app.tasks.organization.advance",
+        "schedule": 15.0,
+    },
     "reading-indexes": {"task": "app.tasks.reading_indexes.collect", "schedule": 60.0},
     "durable-delivery": {"task": "app.tasks.durable_delivery.pump", "schedule": 5.0},
     "library-transfers": {

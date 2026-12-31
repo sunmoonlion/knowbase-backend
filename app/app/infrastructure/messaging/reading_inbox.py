@@ -12,7 +12,7 @@ from app.application.dto.reading_notice import (
     ReadingNotice,
     ReadingStatus,
 )
-from app.infrastructure.external.knowservice import service_client
+from app.infrastructure.external.relation_client import service_client
 from app.infrastructure.messaging.durable_tasks import assert_execution_current
 from app.infrastructure.repositories.correction_access import visible
 from app.infrastructure.security.public_access import public_gate

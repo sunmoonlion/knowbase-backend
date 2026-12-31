@@ -4,16 +4,24 @@ import os
 from functools import lru_cache
 
 from app.application.errors.exceptions import ServiceUnavailableError
+from app.domain.organization_delivery import RUNTIME
 from app.infrastructure.external.downstream_service import DownstreamServiceClient
 from core.config import get_settings
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def service_client(prefix: str, scope: str, path: str) -> DownstreamServiceClient:
     def setting(key: str) -> str:
         return os.getenv(prefix + key, "").strip()
 
-    origin = os.getenv("KNOWSERVICE_INTERNAL_URL", "").strip()
+    target = scope.partition(":")[0]
+    if target not in {"knowservice", "knowbench"}:
+        raise ServiceUnavailableError(code="service_relation_unconfigured")
+    origin = os.getenv(target.upper() + "_INTERNAL_URL", "").strip()
+    if target == "knowbench":
+        if not origin.endswith(RUNTIME) or not path.startswith(RUNTIME + "/"):
+            raise ServiceUnavailableError(code="service_relation_unconfigured")
+        origin = origin.removesuffix(RUNTIME)
     base = get_settings()
     if (
         not origin.startswith("https://")

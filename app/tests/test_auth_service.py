@@ -621,6 +621,20 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
             "/en/library?readingOperation=4bdb21a3-b4df-448e-a782-926310765030",
             "/en/library?readingOperation=4bdb21a3-b4df-448e-a782-926310765030",
         ),
+        ("/en/library?organization_work=x", "/en/library"),
+        (
+            "/en/library?organization_work=4bdb21a3-b4df-448e-a782-926310765030",
+            "/en/library?organization_work=4bdb21a3-b4df-448e-a782-926310765030",
+        ),
+        (
+            "/en/library?organization_work=4bdb21a3-b4df-448e-a782-926310765030&material=A",
+            "/en/library",
+        ),
+        ("/en/library?organizationOperation=x", "/en/library"),
+        (
+            "/en/library?organizationOperation=4bdb21a3-b4df-448e-a782-926310765030",
+            "/en/library?organizationOperation=4bdb21a3-b4df-448e-a782-926310765030",
+        ),
         ("/en/library?folderOperation=x", "/en/library"),
         ("/en/library?folder=private", "/en/library"),
         ("/en/resume?ref=bad", "/en/resume"),

@@ -23,6 +23,8 @@ RETURN_FIELDS = {
         "markOperation",
         "favoriteOperation",
         "readingOperation",
+        "organizationOperation",
+        "organization_work",
         "correction",
         "method_kind",
         "method_holding",
@@ -82,6 +84,8 @@ def web_return(value: str, fallback: str) -> str:
     ):
         return parsed.path
     if page == "library":
+        if "organization_work" in loc and len(loc) != 1:
+            return parsed.path
         if "correction" in loc and (
             len(loc) != 1 or not UUID_PATH.fullmatch(loc["correction"])
         ):
@@ -111,6 +115,8 @@ def web_return(value: str, fallback: str) -> str:
                         "markOperation",
                         "favoriteOperation",
                         "readingOperation",
+                        "organizationOperation",
+                        "organization_work",
                     )
                 )
             )

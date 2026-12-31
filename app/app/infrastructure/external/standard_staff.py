@@ -10,7 +10,7 @@ from app.application.errors.exceptions import (
     ServiceUnavailableError,
     UnauthorizedError,
 )
-from app.infrastructure.external.knowservice import service_client
+from app.infrastructure.external.relation_client import service_client
 
 
 async def check_staff(request: StandardCheck) -> Separation:

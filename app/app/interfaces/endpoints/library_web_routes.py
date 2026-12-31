@@ -40,7 +40,7 @@ from app.infrastructure.repositories.correction_access import Correction, visibl
 from app.infrastructure.repositories.reading_indexes import progress
 from app.infrastructure.security.public_access import public_gate
 from app.infrastructure.storage.postgres import get_db_session
-from app.interfaces.endpoints import library_uploads
+from app.interfaces.endpoints import library_uploads, organization
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
     _body,
@@ -78,6 +78,7 @@ from core.config import get_settings
 
 router = APIRouter(prefix="/web/v1/library", tags=["Web 资料库"])
 router.include_router(library_uploads.router)
+router.include_router(organization.router)
 
 # 本人在 knowbase 网页上自己做的：读数留痕里代办的应用写它
 ACTING_APP = "knowbase"
