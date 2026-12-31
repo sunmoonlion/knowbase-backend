@@ -1068,7 +1068,9 @@ async def test_concurrent_public_delivery_reports_one_creator_and_preserves_corr
 
 async def test_resolution_requires_this_app_and_version(world):
     material, _ = await world.report(ALICE, 2025)
-    await world.lib.add_version(ALICE, material.id, None, CSV + b"2025-2")
+    await world.lib.add_version(
+        ALICE, material.id, None, CSV + b"2025-2", expected_version=1
+    )
     await set_display(world.lib, ALICE, material.id, "knowlab", version_no=2)
     found = await world.resolve([annual()])
     assert [c.version_no for c in found.items[0].chosen] == [1]

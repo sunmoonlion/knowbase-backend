@@ -260,6 +260,7 @@ class UserLibraryService:
         name: str | None,
         content: bytes,
         *,
+        expected_version: int,
         process: bool = False,
     ) -> tuple[Material, ContentVersion]:
         """所有者传这份资料的新内容版本；旧版本照旧留着，钉住旧版的照旧读旧的。
@@ -269,6 +270,13 @@ class UserLibraryService:
         material = await self._owned(subject, material_id)
         if material.in_output_zone:
             raise refused("output_immutable", "outputs are not revised")
+        if (
+            type(expected_version) is not int
+            or expected_version != material.current_version
+        ):
+            raise conflict(
+                "version_conflict", "review the current version before adding content"
+            )
         media_type = kind_of(clean_name(name or material.name), content)
         check_size(len(content), await self.repo.bytes_used(subject))
         version = await self._store(

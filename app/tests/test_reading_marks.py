@@ -112,7 +112,9 @@ async def test_revision_race_remove_and_pinned_position(api, db):
     assert next(m["note"] for m in current if m["mark_id"] == mark) == next(
         d["note"] for d, r in zip(edits, pair, strict=True) if r.status_code == 200
     )
-    await services.library.add_version("alice", item.id, "memo.txt", b"changed")
+    await services.library.add_version(
+        "alice", item.id, "memo.txt", b"changed", expected_version=1
+    )
     assert (await c.get(base + "2/marks")).json() == []
     assert (
         await post(change(action="remove", expected=2, mark_id=mark))

@@ -39,7 +39,7 @@ async def test_two_purchases_keep_both_frozen_versions_selectable(world):
     await world.lib.set_license(ALICE, material.id, "sale", attest=True)
     await world.lib.purchase(ALICE, material.id, BOB, "trade-one")
     _, second = await world.lib.add_version(
-        ALICE, material.id, "revision.csv", CSV + b"version2"
+        ALICE, material.id, "revision.csv", CSV + b"version2", expected_version=1
     )
     await world.lib.purchase(ALICE, material.id, BOB, "trade-two")
     key = DescriptionKey(
@@ -64,7 +64,7 @@ async def test_failed_upload_leaves_no_unreferenced_bytes(world):
 async def test_revised_format_matches_selected_payload(world):
     material, original = await world.report(ALICE, 2025)
     _, version = await world.lib.add_version(
-        ALICE, material.id, "correction.pdf", b"%PDF-1.4\nexample"
+        ALICE, material.id, "correction.pdf", b"%PDF-1.4\nexample", expected_version=1
     )
     assert version.media_type == "application/pdf"
     only_csv = replace(annual(count=1), formats=("csv",))
@@ -98,7 +98,7 @@ async def test_purchased_versions_remain_downloadable(world):
     await world.lib.set_license(ALICE, material.id, "sale", attest=True)
     await world.lib.purchase(ALICE, material.id, BOB, "trade-one")
     _, second = await world.lib.add_version(
-        ALICE, material.id, "report.csv", CSV + b"2"
+        ALICE, material.id, "report.csv", CSV + b"2", expected_version=1
     )
     await world.lib.purchase(ALICE, material.id, BOB, "trade-two")
     versions = await world.lib.versions(BOB, material.id)

@@ -316,7 +316,9 @@ async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
             1
         ] == changed
 
-    await lib.add_version("alice", a["material_id"], "report.csv", CSV)
+    await lib.add_version(
+        "alice", a["material_id"], "report.csv", CSV, expected_version=1
+    )
     replay = await send(changed, [alice])
     assert replay.status_code == 201 and replay.json()[0]["version_no"] == 1
     assert not await lib.column("alice", "knowbench")

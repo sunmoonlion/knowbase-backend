@@ -213,7 +213,9 @@ async def test_upload_navigation_cannot_grant_display(api):
             path + "/versions", params={"from": source}, content=CSV
         )
         assert old.status_code == 422
-    added = await client.post(path + "/versions", content=CSV + b"2024,11\n")
+    added = await client.post(
+        path + "/versions", content=CSV + b"2024,11\n", params={"expected_version": 1}
+    )
     assert added.status_code == 201
     assert added.json()["version"]["version_no"] == 2
     assert entry["shown"] == added.json()["shown"] == []
@@ -263,7 +265,9 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     versions = (await client.get(f"{WEB}/materials/{material_id}/versions")).json()
     assert [v["version_no"] for v in versions] == [1]
     added = await client.post(
-        f"{WEB}/materials/{material_id}/versions", content=CSV + b"2024,11\n"
+        f"{WEB}/materials/{material_id}/versions",
+        content=CSV + b"2024,11\n",
+        params={"expected_version": 1},
     )
     assert added.json()["version"]["version_no"] == 2
     got = await client.get(f"{WEB}/materials/{material_id}/versions/1/content")
@@ -774,6 +778,7 @@ async def test_processing_consent_and_content_roll_back_together(api, append):
     if append:
         mid = (await _upload(client))["material"]["material_id"]
         path = f"{path}/{mid}/versions"
+        params["expected_version"] = "1"
 
     def fail_once(mapper, connection, target):
         if target.use.startswith("processing:"):
@@ -855,7 +860,9 @@ async def test_audit_pages_bind_equal_times_to_item_and_viewer(api, db):
 async def test_display_decision_by_version_no_batch_shortcut(api):
     client, state, services = api
     mid = (await _upload(client))["material"]["material_id"]
-    await services.library.add_version("alice", mid, None, CSV + b"1,3")
+    await services.library.add_version(
+        "alice", mid, None, CSV + b"1,3", expected_version=1
+    )
     web = WEB + "/display"
     targets = [{"material_id": mid, "version_no": n} for n in (1, 2)]
     request = {"app": "knowbench", "targets": targets, "visible": True}
@@ -917,7 +924,9 @@ async def test_open_same_material_by_version_checks_holding_without_reading(api)
         "alice", "report.csv", CSV, license_="sale", attest=True
     )
     await lib.purchase("alice", material.id, "bob", "tx-1")
-    await lib.add_version("alice", material.id, None, CSV + b"2024,11\n")
+    await lib.add_version(
+        "alice", material.id, None, CSV + b"2024,11\n", expected_version=1
+    )
     path = f"{WEB}/materials/{material.id}"
     async with client:
         assert (await client.get(path)).json()["version"]["version_no"] == 2
@@ -962,10 +971,10 @@ async def test_buyer_counts_visible_versions_not_holds_or_seller_editions(api):
     lib = services.library
     m, _ = await lib.upload("alice", "regions.csv", CSV, license_="sale", attest=True)
     path = f"{WEB}/materials/{m.id}"
-    await lib.add_version("alice", m.id, None, CSV + b"2024,11\n")
+    await lib.add_version("alice", m.id, None, CSV + b"2024,11\n", expected_version=1)
     for tx in ("two-a", "two-b"):
         await lib.purchase("alice", m.id, "bob", tx)
-    await lib.add_version("alice", m.id, None, CSV + b"2024,12\n")
+    await lib.add_version("alice", m.id, None, CSV + b"2024,12\n", expected_version=2)
     async with client:
         state["user"] = "bob"
         detail = (await client.get(path + "?version_no=2")).json()
@@ -1114,7 +1123,11 @@ async def test_read_exact_original_search_and_stable_order(api):
     client, state, _ = api
     entry = await _upload(client)
     base = f"{WEB}/materials/{entry['material']['material_id']}/versions"
-    second = await client.post(base, content=CSV + b"2024,2\n2024,\n2020,10\n2000,0\n")
+    second = await client.post(
+        base,
+        params={"expected_version": 1},
+        content=CSV + b"2024,2\n2024,\n2020,10\n2000,0\n",
+    )
     sha = second.json()["version"]["sha256"]
 
     async def read(**opts):
@@ -1276,7 +1289,7 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api):
         pages["sha256"],
     }
     await services.library.add_version(
-        "alice", material.id, None, b"%PDF-1.4\n%new version"
+        "alice", material.id, None, b"%PDF-1.4\n%new version", expected_version=1
     )
     current = (await client.get(f"{WEB}/materials")).json()["items"][0]
     assert current["version"]["version_no"] == 2 and current["ready_readings"] == []
@@ -1773,3 +1786,22 @@ async def test_release_controls_new_descriptions_and_filters_without_restarting(
         data = (await c.get(f"{WEB}/vocabulary")).json()
         m = next(f for f in data["attributes"] if f["code"] == "market")
         assert m["choices"] == existing["choices"]
+
+
+async def test_append_checks_the_version_the_person_reviewed(api):
+    client, _, _ = api
+    async with client:
+        first = await _upload(client)
+        url = f"{WEB}/materials/{first['material']['material_id']}/versions"
+        second = await client.post(
+            url, params={"expected_version": 1}, content=CSV + b"2025,12\n"
+        )
+        assert second.status_code == 201, second.text
+        stale = await client.post(
+            url, params={"expected_version": 1}, content=CSV + b"2026,15\n"
+        )
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["code"] == "version_conflict"
+        forgotten = await client.post(url, content=CSV + b"2026,15\n")
+        assert forgotten.status_code == 422
+        assert len((await client.get(url)).json()) == 2

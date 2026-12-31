@@ -112,7 +112,9 @@ async def test_hiding_candidates_preserves_signed_paths_but_grants_no_new_ones(w
     parent, first, second = await siblings(world)
     material_id = str(first.read.material_id)
     await set_display(world.lib, "alice", material_id, "knowbench", visible=False)
-    await world.lib.add_version("alice", material_id, "scope.txt", b"unshared-v2")
+    await world.lib.add_version(
+        "alice", material_id, "scope.txt", b"unshared-v2", expected_version=1
+    )
     assert (await read(world, first)).get("text") == "approved-v1"
     assert (await read(world, second)).get("text") == "approved-v1"
     with pytest.raises(UserDataError):
@@ -184,7 +186,11 @@ async def test_general_delegation_cannot_be_rebound_to_a_method(world):
 async def test_version_limited_display_cannot_issue_a_different_version(world):
     _, first, _ = await siblings(world)
     _, version = await world.lib.add_version(
-        "alice", str(first.read.material_id), "scope.txt", b"unshared-v2"
+        "alice",
+        str(first.read.material_id),
+        "scope.txt",
+        b"unshared-v2",
+        expected_version=1,
     )
     second = first.model_copy(
         update={

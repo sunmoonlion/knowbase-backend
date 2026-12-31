@@ -25,6 +25,7 @@ class UploadQuery(DescriptionFields):
 
 
 class AddVersionQuery(BaseModel):
+    expected_version: int = Field(ge=1, le=2147483646)
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, max_length=200)

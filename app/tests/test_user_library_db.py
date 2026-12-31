@@ -118,7 +118,9 @@ async def test_new_versions_keep_old_ones_and_move_the_cache(db):
     objects = MemoryObjects()
     lib = library(db, objects)
     material, first = await lib.upload(ALICE, "table.csv", CSV)
-    updated, second = await lib.add_version(ALICE, material.id, None, CSV + b"3,4\n")
+    updated, second = await lib.add_version(
+        ALICE, material.id, None, CSV + b"3,4\n", expected_version=1
+    )
     assert (second.version_no, updated.current_version) == (2, 2)
     assert [v.version_no for v in await lib.versions(ALICE, material.id)] == [1, 2]
     old, content = await lib.download(ALICE, "knowbench", material.id, 1)
@@ -144,7 +146,11 @@ async def test_new_versions_keep_old_ones_and_move_the_cache(db):
         == 2
     )
     # 别人不能传新版本
-    await refused(lib.add_version(BOB, material.id, None, CSV), 404, "item_not_found")
+    await refused(
+        lib.add_version(BOB, material.id, None, CSV, expected_version=1),
+        404,
+        "item_not_found",
+    )
 
 
 async def test_describe_logs_and_does_not_make_a_version(db):
@@ -215,7 +221,7 @@ async def test_remove_is_logical_and_keeps_buyers(db):
         bob=BOB,
         item=uuid.UUID(material.id),
     )
-    await lib.add_version(ALICE, material.id, None, CSV + b"9,9\n")
+    await lib.add_version(ALICE, material.id, None, CSV + b"9,9\n", expected_version=1)
     assert [v.version_no for v in await lib.versions(BOB, material.id)] == [1]
     await refused(lib.download(BOB, None, material.id, 2), 404, "version_not_found")
     await lib.remove(ALICE, material.id)
@@ -232,7 +238,7 @@ async def test_remove_is_logical_and_keeps_buyers(db):
 async def test_space_counts_all_versions_and_what_buyers_still_hold(db):
     lib = library(db)
     material, _ = await lib.upload(ALICE, "table.csv", CSV)
-    await lib.add_version(ALICE, material.id, None, CSV + b"1\n")
+    await lib.add_version(ALICE, material.id, None, CSV + b"1\n", expected_version=1)
     used = await lib.repo.bytes_used(ALICE)
     assert used == len(CSV) * 2 + 2
     other, _ = await lib.upload(ALICE, "other.csv", CSV)
@@ -450,10 +456,10 @@ async def test_purchase_is_one_holding_per_transaction_and_needs_sale(db):
 async def test_platform_consent_is_per_process_and_pins_versions(db):
     lib = library(db)
     mine, _ = await lib.upload(ALICE, "mine.csv", CSV)
-    await lib.add_version(ALICE, mine.id, None, CSV + b"5,6\n")
+    await lib.add_version(ALICE, mine.id, None, CSV + b"5,6\n", expected_version=1)
     selling, _ = await lib.upload(ALICE, "sale.csv", CSV, license_="sale", attest=True)
     await lib.purchase(ALICE, selling.id, BOB, "tx-1")
-    await lib.add_version(ALICE, selling.id, None, CSV + b"7,8\n")
+    await lib.add_version(ALICE, selling.id, None, CSV + b"7,8\n", expected_version=1)
 
     made = await lib.consent_platform(
         BOB, "knowlab", "test", "t-1", [(selling.id, None)]
@@ -580,7 +586,9 @@ async def test_processing_consent_is_one_version_of_an_upload(db):
     assert [(u.use, u.version_no) for u in await lib.uses(ALICE, material.id)] == [
         (f"processing:{first.id}", 1)
     ]
-    _, second = await lib.add_version(ALICE, material.id, None, PDF + b"y")
+    _, second = await lib.add_version(
+        ALICE, material.id, None, PDF + b"y", expected_version=1
+    )
     assert len(await lib.uses(ALICE, material.id)) == 1  # 新版没勾不加工
     later = await lib.consent_processing(ALICE, material.id, 2)
     assert (later.use, later.version_no) == (f"processing:{second.id}", 2)
@@ -598,7 +606,7 @@ async def test_preparation_deduplicates_versions_without_combining_holdings(db):
     await lib.purchase(ALICE, item.id, BOB, "tx-b")
     assert [e.version_no for e in await lib.preparation_materials(owner)] == [1]
     assert len(await lib.repo.shelf(BOB)) == 2
-    await lib.add_version(ALICE, item.id, None, CSV + b"7,8\n")
+    await lib.add_version(ALICE, item.id, None, CSV + b"7,8\n", expected_version=1)
     assert [e.version_no for e in await lib.preparation_materials(owner)] == [1]
     await lib.purchase(ALICE, item.id, BOB, "tx-c")
     assert sorted(e.version_no for e in await lib.preparation_materials(owner)) == [

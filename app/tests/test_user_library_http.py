@@ -64,7 +64,9 @@ async def test_format_requires_display_holding_and_exact_version_and_logs(api):
         media_type="text/csv; charset=utf-8",
     )
     await client.post(
-        f"{BASE}/materials/{mid}/versions", content=b"different,2025\nprofit,333\n"
+        f"{BASE}/materials/{mid}/versions",
+        content=b"different,2025\nprofit,333\n",
+        params={"expected_version": 1},
     )
     assert (await client.get(path)).json() == got.json()  # 不静默改读最新版本
     assert (await client.get(path.replace("/1/", "/9/"))).status_code == 404
@@ -90,7 +92,11 @@ async def test_column_probe_pins_the_version_and_rechecks_sharing(api):
     body = {"sheet": "", "column": "reference"}
     assert (await client.post(path, json=body)).status_code == 404
     await set_display(state["library"], "alice", mid, "knowlab")
-    await client.post(f"{BASE}/materials/{mid}/versions", content=b"other\nlater")
+    await client.post(
+        f"{BASE}/materials/{mid}/versions",
+        content=b"other\nlater",
+        params={"expected_version": 1},
+    )
     found = await client.post(path, json=body)
     assert found.headers["cache-control"] == "no-store"
     assert found.json() == {
@@ -200,7 +206,9 @@ async def test_upload_describe_version_download_and_remove(api):
     assert described.json()["material"]["description"]["status"] == "unconfirmed"
 
     added = await client.post(
-        f"{BASE}/materials/{material_id}/versions", content=CSV + b"5,6\n"
+        f"{BASE}/materials/{material_id}/versions",
+        content=CSV + b"5,6\n",
+        params={"expected_version": 1},
     )
     assert added.status_code == 201 and added.json()["version"]["version_no"] == 2
     first = await client.get(f"{BASE}/materials/{material_id}/versions/1/content")
@@ -440,7 +448,9 @@ async def test_purchase_and_expert_directory(api):
     assert (await client.get(first_format)).status_code == 200
     state["owner"] = Owner("alice", "knowbench")
     await client.post(
-        f"{BASE}/materials/{material_id}/versions", content=CSV + b"2024,20\n"
+        f"{BASE}/materials/{material_id}/versions",
+        content=CSV + b"2024,20\n",
+        params={"expected_version": 1},
     )
     state["owner"] = Owner("bob", "knowbench")
     assert (await client.get(f"{BASE}/preparation/materials")).json() == shelf
@@ -1115,7 +1125,9 @@ async def test_market_rechecks_each_trade_without_regranting(api):
     one, two = [
         await lib.purchase("alice", material.id, "bob", ref) for ref in ("T1", "T2")
     ]
-    await lib.add_version("alice", material.id, None, CSV + b"2026,8\n")
+    await lib.add_version(
+        "alice", material.id, None, CSV + b"2026,8\n", expected_version=1
+    )
     path = BASE + "/service/purchases/check"
     line = dict(
         seller="alice",

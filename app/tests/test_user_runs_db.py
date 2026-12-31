@@ -263,7 +263,9 @@ async def test_frozen_binding_reads_the_authors_version_for_the_beneficiary(worl
     )
     assert own.items[0].content_owner == ALICE
     # 作者交付后传新版、取消绑定、改低许可：只影响下一版与新的销售
-    await world.lib.add_version(ALICE, material.id, None, CSV + b"7,7\n")
+    await world.lib.add_version(
+        ALICE, material.id, None, CSV + b"7,7\n", expected_version=1
+    )
     await world.lib.hide(ALICE, material.id, "expert:fa-1")
     await world.lib.set_license(ALICE, material.id, "self", attest=False)
 
@@ -418,7 +420,9 @@ async def test_knowlab_test_grants_are_fixed_sets(world):
 
 async def test_platform_grants_follow_the_consent_and_die_with_it(world):
     material, v1 = await world.upload(ALICE)
-    await world.lib.add_version(ALICE, material.id, None, CSV + b"1,1\n")
+    await world.lib.add_version(
+        ALICE, material.id, None, CSV + b"1,1\n", expected_version=1
+    )
     await world.lib.consent_platform(
         ALICE, "knowlab", "review", "d-1", [(material.id, 1)]
     )
@@ -875,7 +879,9 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
     shelf = [e for e in await world.lib.repo.shelf(ALICE) if e.category == "output"]
     assert [e.material.id for e in shelf] == [material.id]
     await refused(
-        world.lib.add_version(ALICE, material.id, None, b"# changed\n"),
+        world.lib.add_version(
+            ALICE, material.id, None, b"# changed\n", expected_version=1
+        ),
         422,
         "output_immutable",
     )
@@ -1235,7 +1241,9 @@ async def test_freezing_again_returns_what_was_frozen_and_preview_writes_nothing
     assert await world.lib.repo.named(ALICE, "expert:fa-1@1") == []  # 预查不写
     [(first, sha1)] = await world.lib.freeze_binding(ALICE, "fa-1", "1")
     await world.lib.set_license(ALICE, material.id, "via_expert", attest=True)
-    await world.lib.add_version(ALICE, material.id, None, CSV + b"7,7\n")
+    await world.lib.add_version(
+        ALICE, material.id, None, CSV + b"7,7\n", expected_version=1
+    )
     [(again, sha2)] = await world.lib.freeze_binding(ALICE, "fa-1", "1")
     assert (again.version_no, again.scope["license"], sha2) == (1, "self", v1.sha256)
     assert again.id == first.id and sha1 == sha2
@@ -1344,7 +1352,9 @@ async def test_platform_consent_picks_the_holding_that_covers_the_version(world)
     )
     await world.lib.show(ALICE, material.id, "market")
     await world.lib.purchase(ALICE, material.id, BOB, "T-1")
-    await world.lib.add_version(ALICE, material.id, None, CSV + b"8,8\n")
+    await world.lib.add_version(
+        ALICE, material.id, None, CSV + b"8,8\n", expected_version=1
+    )
     await world.lib.purchase(ALICE, material.id, BOB, "T-2")
     holdings = await world.lib.repo.holdings_of(BOB, material.id)
     assert sorted(h.version_no for h in holdings) == [1, 2]
@@ -1431,7 +1441,9 @@ async def test_an_undelivered_freeze_is_voided_but_not_one_others_used(world):
     assert await world.runs.void_frozen("knowlab", ALICE, "fa-1", "1") == 1
     assert await world.lib.repo.named(ALICE, "expert:fa-1@1") == []
     # 作废后传了新版：再冻冻的是现在那一版
-    await world.lib.add_version(ALICE, material.id, None, CSV + b"7,7\n")
+    await world.lib.add_version(
+        ALICE, material.id, None, CSV + b"7,7\n", expected_version=1
+    )
     [(again, _)] = await world.lib.freeze_binding(ALICE, "fa-1", "1")
     assert again.version_no == 2
 
@@ -1511,7 +1523,9 @@ async def test_competing_versions_keep_the_registered_object(world, monkeypatch)
     bodies = [CSV + b"first", CSV + b"second"]
     outcomes = await asyncio.gather(
         *(
-            world.lib.add_version(ALICE, material.id, "sample.csv", body)
+            world.lib.add_version(
+                ALICE, material.id, "sample.csv", body, expected_version=1
+            )
             for body in bodies
         ),
         return_exceptions=True,
@@ -1538,7 +1552,11 @@ async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes
     material, first = await world.upload(ALICE)
     await set_display(world.lib, ALICE, material.id, "knowbench")
     _, second = await world.lib.add_version(
-        ALICE, material.id, "report.csv", CSV if same_bytes else CSV + b"2"
+        ALICE,
+        material.id,
+        "report.csv",
+        CSV if same_bytes else CSV + b"2",
+        expected_version=1,
     )
     await refused(
         world.runs.grant_by_user(
@@ -1609,7 +1627,9 @@ async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(worl
     lib = world.lib
     material, v1 = await world.upload(ALICE)
     await set_display(world.lib, ALICE, material.id, "knowbench")
-    _, v2 = await lib.add_version(ALICE, material.id, None, CSV + b"2026,3")
+    _, v2 = await lib.add_version(
+        ALICE, material.id, None, CSV + b"2026,3", expected_version=1
+    )
     request = DisplayRequest(
         app="knowbench",
         visible=False,

@@ -42,7 +42,9 @@ async def test_owner_decides_per_source_and_app(api):
         assert receipt["decided_at"] and receipt["revision"] == 1
         assert receipt["operation_id"] == decision["operation_id"]
         mat, _ = await s.library.upload("alice", "b.csv", CSV)
-        await s.library.add_version("alice", mat.id, None, CSV + b"2024,11\n")
+        await s.library.add_version(
+            "alice", mat.id, None, CSV + b"2024,11\n", expected_version=1
+        )
         assert await s.library.uses("alice", old[0].id) == []
         uses = await s.library.uses("alice", mat.id)
         assert [(row.use, row.version_no) for row in uses] == [("app:knowbench", 1)]

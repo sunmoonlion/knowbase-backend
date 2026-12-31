@@ -341,19 +341,28 @@ async def get_material(
 async def add_version(
     material_id: str,
     request: Request,
+    expected_version: int = Query(ge=1, le=2147483646),
     name: str | None = Query(default=None, max_length=200),
     process: bool = False,
     owner: Owner = Depends(require_user_owner),
     service: UserLibraryService = Depends(get_user_library_service),
 ):
     content = await _body(request)
-    await _call(
+    _, added = await _call(
         lambda: service.add_version(
-            owner.subject, material_id, name, content, process=process
+            owner.subject,
+            material_id,
+            name,
+            content,
+            expected_version=expected_version,
+            process=process,
         )
     )
     return _entry(
-        await _call(lambda: service.get(owner.subject, material_id)), owner.subject
+        await _call(
+            lambda: service.get(owner.subject, material_id, version_no=added.version_no)
+        ),
+        owner.subject,
     )
 
 

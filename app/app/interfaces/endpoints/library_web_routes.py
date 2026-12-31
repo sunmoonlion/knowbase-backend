@@ -396,6 +396,7 @@ async def add_version(
             material_id,
             query.name,
             content,
+            expected_version=query.expected_version,
             process=query.process,
         )
     )
