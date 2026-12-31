@@ -108,14 +108,14 @@ def get_user_library_service(
     )
 
 
-async def _body(request: Request) -> bytes:
+async def _body(request: Request, maximum: int = MAX_ITEM_BYTES) -> bytes:
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > MAX_ITEM_BYTES:
+        if size > maximum:
             raise AppException(
-                code="too_large", status_code=413, msg="file is larger than 50 MB"
+                code="too_large", status_code=413, msg="upload exceeds the size limit"
             )
         chunks.append(chunk)
     return b"".join(chunks)

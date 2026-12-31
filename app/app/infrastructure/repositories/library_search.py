@@ -335,12 +335,6 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
             ) from error
     if p.data_format:
         query = query.where(Item.data_format == p.data_format)
-    if p.same_name:
-        query = query.where(
-            Item.name == p.same_name,
-            Item.owner_subject == owner,
-            category == "uploaded",
-        )
     if p.q:
         query = query.where(_keywords(p.q))
     if p.subject:

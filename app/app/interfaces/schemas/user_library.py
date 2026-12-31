@@ -13,8 +13,8 @@ Category = Literal["uploaded", "collected", "purchased", "output"]
 LicenseName = Literal["self", "via_expert", "sale"]
 
 
-class DescriptionFields(BaseModel):
-    """上传和修改描述共用的业务栏位。"""
+class DescriptionIn(BaseModel):
+    """本人填的描述；整份替换。`confirm` 勾了才算用户确认过（参与解析）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -32,11 +32,6 @@ class DescriptionFields(BaseModel):
     specialties: list[str] = Field(default_factory=list)
     language: str | None = Field(default=None, max_length=8)
     confirm: bool = False
-
-
-class DescriptionIn(DescriptionFields):
-    """本人填的描述；整份替换。`confirm` 勾了才算用户确认过（参与解析）。"""
-
     data_format: str | None = Field(default=None, max_length=16)
     attributes: dict[str, object] = Field(default_factory=dict)
 

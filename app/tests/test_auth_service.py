@@ -611,6 +611,19 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
         ("/en/library?folderOperation=x", "/en/library"),
         ("/en/library?folder=private", "/en/library"),
         ("/en/resume?ref=bad", "/en/resume"),
+        (
+            "/en/upload?folder=58e8c8cb-feba-414c-a959-c3b9639d28ab&from=knowfeed",
+            "/en/upload",
+        ),
+        ("/en/upload?folder=private", "/en/upload"),
+        (
+            "/en/upload?batch=58e8c8cb-feba-414c-a959-c3b9639d28ab&batch=58e8c8cb-feba-414c-a959-c3b9639d28ab",
+            "/en/upload",
+        ),
+        (
+            "/en/upload?batch=58e8c8cb-feba-414c-a959-c3b9639d28ab&folder=58e8c8cb-feba-414c-a959-c3b9639d28ab",
+            "/en/upload?batch=58e8c8cb-feba-414c-a959-c3b9639d28ab&folder=58e8c8cb-feba-414c-a959-c3b9639d28ab",
+        ),
         ("/en/upload?from=knowbench&ref=a&ref=b", "/en/upload"),
         (
             "/en/upload?from=knowbench&ref=case%3A1",

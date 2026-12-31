@@ -18,6 +18,7 @@ from app.infrastructure.models.library_folders import (
     FolderRecord,
     LibraryFolder,
 )
+from app.infrastructure.models.library_intake import UploadItem
 from app.infrastructure.models.outbox import InboxMessage, OutboxMessage
 from app.infrastructure.models.personal_methods import MethodOrigin, PersonalMethod
 from app.infrastructure.models.reading_mark import ReadingMarkRecord
@@ -39,6 +40,7 @@ __all__ = [
     "ReadingMarkRecord",
     "ReadingOfferRecord",
     "FavoriteRecord",
+    "UploadItem",
     "FolderMember",
     "FolderRecord",
     "LibraryFolder",

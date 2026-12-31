@@ -10,7 +10,6 @@ knowbase web端是用户管自己数据的唯一入口（数据拓扑第三节�
 
 from __future__ import annotations
 
-import json
 from typing import Annotated
 from uuid import UUID
 
@@ -32,11 +31,9 @@ from app.domain.library_reader import ReadingPage, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery
 from app.domain.personal_table import TablePage, TableWindow
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
-from app.domain.recognition import Recognition
 from app.domain.security import Principal
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES
-from app.domain.user_library import Description
-from app.domain.vocabulary import class_of
+from app.interfaces.endpoints import library_uploads
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
     _body,
@@ -66,15 +63,13 @@ from app.interfaces.schemas.web_library import (
     ConversionStatus,
     ImpactRead,
     ReadPage,
-    RecognitionRead,
-    RecognizedDescription,
-    UploadQuery,
     UsageRead,
     WebEntryRead,
     WebShelfPage,
 )
 
 router = APIRouter(prefix="/web/v1/library", tags=["Web 资料库"])
+router.include_router(library_uploads.router)
 
 # 本人在 knowbase 网页上自己做的：读数留痕里代办的应用写它
 ACTING_APP = "knowbase"
@@ -109,49 +104,6 @@ def _entry_read(entry: ListedEntry, subject: str) -> WebEntryRead:
     )
 
 
-def _recognition(found: Recognition) -> RecognitionRead:
-    d = found.description
-    return RecognitionRead(
-        description=RecognizedDescription(
-            subject=d.subject,
-            doc_type=d.doc_type,
-            doc_class=class_of(d.doc_type) if d.doc_type else None,
-            period_start=d.period_start,
-            period_end=d.period_end,
-            disclosed_on=d.disclosed_on,
-            data_format=d.data_format,
-            edition=d.edition,
-            topics=list(d.topics),
-            industry=d.industry,
-            classification_revision=d.classification_revision,
-            language=d.language,
-            attributes=dict(d.attributes),
-        ),
-        fields=list(found.fields),
-        rules_version=found.rules_version,
-        read_first_page=found.read_first_page,
-    )
-
-
-def _attributes(raw: str | None) -> dict[str, object]:
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise AppException(
-            code="attributes_invalid", status_code=422, msg="attributes is not JSON"
-        ) from exc
-    if not isinstance(parsed, dict):
-        raise AppException(
-            code="attributes_invalid", status_code=422, msg="attributes is an object"
-        )
-    return parsed
-
-
-# —— 词表、用量、识别 ——
-
-
 @router.get("/vocabulary", response_model=VocabularyRead)
 async def vocabulary(_: WebUser, service: Library) -> VocabularyRead:
     return VocabularyRead.model_validate(await _call(service.vocabulary))
@@ -168,73 +120,12 @@ async def usage(user: WebUser, service: Library):
     )
 
 
-@router.post("/recognitions", response_model=RecognitionRead)
-async def recognize(
-    request: Request,
-    user: WebUser,
-    service: Library,
-    name: str = Query(min_length=1, max_length=200),
-):
-    """选文件后先识别描述：请求体是文件本身，只读不存（0044 第 2.3 节）。"""
-    content = await _body(request)
-    # 读 PDF 首页是算力活，放到线程里，不卡住别的请求
-    found = await _call(lambda: service.recognize(name, content))
-    return _recognition(found)
-
-
-# —— 总栏、上传、详情 ——
-
-
 @router.get("/materials", response_model=WebShelfPage)
 async def shelf(user: WebUser, service: Library, query: Annotated[ShelfQuery, Query()]):
     window, entries = await _call(lambda: service.search(user.subject, query))
     return WebShelfPage(
         **window.model_dump(), items=[_entry_read(e, user.subject) for e in entries]
     )
-
-
-@router.post(
-    "/materials", response_model=WebEntryRead, status_code=status.HTTP_201_CREATED
-)
-async def upload(
-    request: Request,
-    user: WebUser,
-    service: Library,
-    query: Annotated[UploadQuery, Query()],
-):
-    """上传：请求体是文件本身，描述在查询参数里（研报的几维 `attributes` 是一段 JSON）。
-
-    勾了 `confirm` 才算本人确认过；许可档选高档要勾 `attest`；`process` 是本人采用加工。
-    """
-    content = await _body(request)
-    description = Description(
-        subject=query.subject,
-        doc_type=query.doc_type,
-        period_start=query.period_start,
-        period_end=query.period_end,
-        disclosed_on=query.disclosed_on,
-        edition=query.edition,
-        topics=tuple(query.topics),
-        industry=query.industry,
-        classification_revision=query.classification_revision,
-        service_industries=tuple(query.service_industries),
-        specialties=tuple(query.specialties),
-        language=query.language,
-        attributes=_attributes(query.attributes),
-    )
-    material, version = await _call(
-        lambda: service.upload(
-            user.subject,
-            query.name,
-            content,
-            description=description,
-            confirm=query.confirm,
-            license_=query.license,
-            attest=query.attest,
-            process=query.process,
-        )
-    )
-    return await _web_entry(service, user.subject, material.id, version.version_no)
 
 
 def _holding(request: Request, holding_id: UUID | None = None) -> str | None:

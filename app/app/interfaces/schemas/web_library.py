@@ -12,16 +12,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.library_search import ReadingKind, ShelfWindow
-from app.interfaces.schemas.user_library import DescriptionFields, ShelfEntryRead
+from app.interfaces.schemas.user_library import ShelfEntryRead
 from app.interfaces.schemas.user_runs import ConvertIn
-
-
-class UploadQuery(DescriptionFields):
-    name: str = Field(min_length=1, max_length=200)
-    attributes: str | None = Field(default=None, max_length=4000)
-    license: str = Field(default="self", max_length=16)
-    attest: bool = False
-    process: bool = False
 
 
 class AddVersionQuery(BaseModel):

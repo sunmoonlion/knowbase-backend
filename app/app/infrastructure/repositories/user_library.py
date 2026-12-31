@@ -296,7 +296,44 @@ async def insert_material(
     return _material(row)
 
 
-async def _append_version(
+async def insert_upload(
+    session: AsyncSession,
+    material: Material,
+    version: ContentVersion,
+    holding: Holding,
+    uses: Sequence[Use],
+    logs: Sequence[LogEntry],
+) -> Material:
+    entity = await insert_material(session, material, version, holding)
+    key = uuid.UUID(material.id)
+    for use in uses:
+        session.add(
+            UserDataUse(
+                id=uuid.UUID(use.id),
+                subject=use.subject,
+                item_id=key,
+                use=use.use,
+                scope=dict(use.scope),
+                version_no=use.version_no,
+                created_at=use.created_at,
+                created_via=use.created_via,
+            )
+        )
+    for log in logs:
+        session.add(
+            UserDataMaterialLog(
+                item_id=key,
+                at=material.created_at,
+                actor=material.owner,
+                what=log.what,
+                before=dict(log.before),
+                after=dict(log.after),
+            )
+        )
+    return entity
+
+
+async def append_version(
     session: AsyncSession,
     version: ContentVersion,
     uses: Sequence[Use] = (),
@@ -361,7 +398,7 @@ class SqlPublicOriginalBatch:
     async def append(
         self, version: ContentVersion, description: Description
     ) -> Material:
-        return await _append_version(self.session, version, description=description)
+        return await append_version(self.session, version, description=description)
 
 
 class SqlCollectedBatch:
@@ -420,42 +457,15 @@ class SqlUserLibraryRepository:
     ) -> Material:
         """一个事务里记资料、第 1 版、所有者的使用权，连同上传时的同意依据（账号默认
         展示）与留痕（识别、上传时选的许可档）。"""
-        async with self._sessions()() as session:
-            entity = await insert_material(session, material, version, holding)
-            key = uuid.UUID(material.id)
-            for use in uses:
-                session.add(
-                    UserDataUse(
-                        id=uuid.UUID(use.id),
-                        subject=use.subject,
-                        item_id=key,
-                        use=use.use,
-                        scope=dict(use.scope),
-                        version_no=use.version_no,
-                        created_at=use.created_at,
-                        created_via=use.created_via,
-                    )
-                )
-            for log in logs:
-                session.add(
-                    UserDataMaterialLog(
-                        item_id=key,
-                        at=material.created_at,
-                        actor=material.owner,
-                        what=log.what,
-                        before=dict(log.before),
-                        after=dict(log.after),
-                    )
-                )
-            await session.commit()
-            return entity
+        async with self._sessions()() as session, session.begin():
+            return await insert_upload(session, material, version, holding, uses, logs)
 
     async def add_version(
         self, version: ContentVersion, *, uses: Sequence[Use] = ()
     ) -> Material:
         """记下一个内容版本：锁住资料，版本号必须正好是当前的下一个；缓存跟着换。"""
         async with self._sessions()() as session, session.begin():
-            return await _append_version(session, version, uses)
+            return await append_version(session, version, uses)
 
     @asynccontextmanager
     async def public_batch(self, channel: str, channel_doc_id: str):

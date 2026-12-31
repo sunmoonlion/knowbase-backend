@@ -21,6 +21,7 @@ from app.domain.library_folders import (
     FolderTree,
     Organize,
 )
+from app.domain.library_search import MaterialTarget
 from app.infrastructure.models.library_folders import FolderMember as Member
 from app.infrastructure.models.library_folders import FolderRecord as Record
 from app.infrastructure.models.library_folders import LibraryFolder as Node
@@ -52,7 +53,7 @@ async def lookup(db: AsyncSession, subject: str, operation: UUID) -> FolderRecei
     return FolderReceipt.model_validate(row.receipt)
 
 
-async def _lock(db: AsyncSession, subject: str) -> None:
+async def lock_folders(db: AsyncSession, subject: str) -> None:
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": "kb-folders:" + subject},
@@ -177,7 +178,7 @@ async def _plan(db: AsyncSession, subject: str, req: Organize) -> FolderImpact:
 
 async def preview(db: AsyncSession, subject: str, req: Organize) -> FolderImpact:
     async with db.begin():
-        await _lock(db, subject)
+        await lock_folders(db, subject)
         return await _plan(db, subject, req)
 
 
@@ -185,66 +186,97 @@ async def decide(
     db: AsyncSession, subject: str, decision: FolderDecision
 ) -> FolderReceipt:
     async with db.begin():
-        await _lock(db, subject)
-        prior = await db.get(Record, (subject, decision.operation_id))
-        payload = decision.model_dump(mode="json")
-        if prior:
-            if prior.decision != payload:
-                raise ConcurrencyConflictError(code="folder_operation_conflict")
-            return FolderReceipt.model_validate(prior.receipt)
-        req = decision.request
-        impact = await _plan(db, subject, req)
-        if impact.preview_id != decision.preview_id:
-            raise ConcurrencyConflictError(code="folder_changed")
-        own = (Node.id == req.folder) & (Node.subject == subject)
-        selected = req.folder
-        if req.action == "create":
-            selected = uuid4()
-            db.add(
-                Node(
-                    subject=subject, id=selected, parent=req.destination, name=req.name
-                )
-            )
-        elif req.action == "rename":
-            await db.execute(update(Node).where(own).values(name=req.name))
-        elif req.action == "move":
-            await db.execute(update(Node).where(own).values(parent=req.destination))
-        elif req.action == "delete":
-            selected = await db.scalar(delete(Node).where(own).returning(Node.parent))
-        else:
-            keys = [r.material_id for r in impact.results if r.status == "changed"]
-            if keys and req.destination:
-                await db.execute(
-                    insert(Member)
-                    .values(
-                        [
-                            dict(subject=subject, folder=req.destination, item_id=k)
-                            for k in keys
-                        ]
-                    )
-                    .on_conflict_do_nothing()
-                )
-            if keys and req.folder:
-                await db.execute(
-                    delete(Member).where(
-                        Member.subject == subject,
-                        Member.folder == req.folder,
-                        Member.item_id.in_(keys),
-                    )
-                )
-        result = FolderReceipt(
-            operation_id=decision.operation_id,
-            revision=req.revision + 1,
-            selected=selected,
-            results=impact.results,
-        )
+        await lock_folders(db, subject)
+        return await apply_decision(db, subject, decision)
+
+
+async def file_upload(
+    db: AsyncSession,
+    subject: str,
+    folder: UUID,
+    material_id: UUID,
+    version_no: int,
+    operation: UUID,
+) -> None:
+    """Caller holds the same directory lock through upload, assignment and receipt."""
+    req = Organize(
+        action="add",
+        destination=folder,
+        revision=(await tree(db, subject)).revision,
+        targets=(MaterialTarget(material_id=material_id, version_no=version_no),),
+    )
+    impact = await _plan(db, subject, req)
+    if impact.results[0].status not in ("changed", "unchanged"):
+        raise NotFoundError()
+    await apply_decision(
+        db,
+        subject,
+        FolderDecision(
+            request=req, operation_id=operation, preview_id=impact.preview_id
+        ),
+    )
+
+
+async def apply_decision(
+    db: AsyncSession, subject: str, decision: FolderDecision
+) -> FolderReceipt:
+    prior = await db.get(Record, (subject, decision.operation_id))
+    payload = decision.model_dump(mode="json")
+    if prior:
+        if prior.decision != payload:
+            raise ConcurrencyConflictError(code="folder_operation_conflict")
+        return FolderReceipt.model_validate(prior.receipt)
+    req = decision.request
+    impact = await _plan(db, subject, req)
+    if impact.preview_id != decision.preview_id:
+        raise ConcurrencyConflictError(code="folder_changed")
+    own = (Node.id == req.folder) & (Node.subject == subject)
+    selected = req.folder
+    if req.action == "create":
+        selected = uuid4()
         db.add(
-            Record(
-                subject=subject,
-                operation_id=decision.operation_id,
-                revision=result.revision,
-                decision=payload,
-                receipt=result.model_dump(mode="json"),
-            )
+            Node(subject=subject, id=selected, parent=req.destination, name=req.name)
         )
-        return result
+    elif req.action == "rename":
+        await db.execute(update(Node).where(own).values(name=req.name))
+    elif req.action == "move":
+        await db.execute(update(Node).where(own).values(parent=req.destination))
+    elif req.action == "delete":
+        selected = await db.scalar(delete(Node).where(own).returning(Node.parent))
+    else:
+        keys = [r.material_id for r in impact.results if r.status == "changed"]
+        if keys and req.destination:
+            await db.execute(
+                insert(Member)
+                .values(
+                    [
+                        dict(subject=subject, folder=req.destination, item_id=k)
+                        for k in keys
+                    ]
+                )
+                .on_conflict_do_nothing()
+            )
+        if keys and req.folder:
+            await db.execute(
+                delete(Member).where(
+                    Member.subject == subject,
+                    Member.folder == req.folder,
+                    Member.item_id.in_(keys),
+                )
+            )
+    result = FolderReceipt(
+        operation_id=decision.operation_id,
+        revision=req.revision + 1,
+        selected=selected,
+        results=impact.results,
+    )
+    db.add(
+        Record(
+            subject=subject,
+            operation_id=decision.operation_id,
+            revision=result.revision,
+            decision=payload,
+            receipt=result.model_dump(mode="json"),
+        )
+    )
+    return result

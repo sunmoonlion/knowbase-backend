@@ -57,7 +57,6 @@ class ShelfQuery(BaseModel):
     year: int | None = Field(default=None, ge=1, le=9999)
     shown_to: Literal["none", "market", "app:knowbench", "app:knowlab"] | None = None
     unconfirmed: bool = False
-    same_name: str | None = Field(default=None, min_length=1, max_length=200)
     order: Literal["recent", "name", "period", "disclosed"] = "recent"
     limit: int = Field(default=30, ge=1, le=50)
     cursor: str | None = Field(default=None, min_length=1, max_length=100)

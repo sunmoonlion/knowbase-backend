@@ -15,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
+from web_transfer import address, details, review, stage
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
@@ -102,12 +103,41 @@ def api(db):
     return client, state, services
 
 
-async def _upload(client, name="营收.csv", **params) -> dict:
-    created = await client.post(
-        f"{WEB}/materials", params={"name": name, **params}, content=CSV
+async def _create(
+    client,
+    name,
+    data=CSV,
+    *,
+    license="self",
+    attest=False,
+    process=False,
+    description=None,
+    **fields,
+):
+    url = await stage(client, data, name)
+    verified = await review(client, url)
+    return await client.post(
+        url + "/save",
+        json=dict(
+            action="new",
+            review=verified["review"],
+            description=description if description is not None else fields,
+            license=license,
+            attest=attest,
+            process=process,
+        ),
     )
-    assert created.status_code == 201, created.text
-    return created.json()
+
+
+async def _upload(client, name="营收.csv", **params):
+    result = await _create(client, name, **params)
+    assert result.status_code == 200, result.text
+    receipt = result.json()
+    response = await client.get(
+        f"{WEB}/materials/{receipt['material_id']}?version_no={receipt['version_no']}"
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 async def test_recognize_then_upload_with_the_confirmed_description(api):
@@ -127,13 +157,9 @@ async def test_recognize_then_upload_with_the_confirmed_description(api):
     assert fields["analysts"]["max_text"] == 100
 
     page = "证券研究报告\n华泰证券研究所\n分析师：王五\n投资评级：增持\n2026年10月20日"
-    found = await client.post(
-        f"{WEB}/recognitions",
-        params={"name": "宁德时代（300750）公司点评.txt"},
-        content=page.encode(),
-    )
-    assert found.status_code == 200, found.text
-    body = found.json()
+    url = await stage(client, page.encode(), "宁德时代（300750）公司点评.txt")
+    verified = await review(client, url)
+    body = verified["recognition"]
     assert body["rules_version"] == RULES_VERSION and body["read_first_page"] is True
     d = body["description"]
     assert (d["subject"], d["doc_type"], d["doc_class"]) == (
@@ -143,29 +169,27 @@ async def test_recognize_then_upload_with_the_confirmed_description(api):
     )
     assert d["attributes"]["institution"] == "华泰证券"
     assert d["attributes"]["rating"] == "增持"
-    bad = await client.post(
-        f"{WEB}/recognitions", params={"name": "x.exe"}, content=b"MZ"
-    )
-    assert (bad.status_code, bad.json()["code"]) == (422, "type_not_allowed")
-
-    # 本人在表单上确认（改了评级），才算确认过；研报的几维随上传一起写
+    bad = await client.post(address(), json=details(b"MZ", "x.exe"))
+    assert bad.status_code == 422
     created = await client.post(
-        f"{WEB}/materials",
-        params={
-            "name": "宁德时代（300750）公司点评.txt",
-            "subject": "300750.SZ",
-            "doc_type": "research_company",
-            "disclosed_on": "2026-10-20",
-            "classification_revision": 1,
-            "attributes": json.dumps(
-                {"institution": "华泰证券", "rating": "买入"}, ensure_ascii=False
-            ),
-            "confirm": "true",
+        url + "/save",
+        json={
+            "review": verified["review"],
+            "action": "new",
+            "description": {
+                "subject": "300750.SZ",
+                "doc_type": "research_company",
+                "disclosed_on": "2026-10-20",
+                "classification_revision": 1,
+                "attributes": {"institution": "华泰证券", "rating": "买入"},
+                "confirm": True,
+            },
         },
-        content=page.encode(),
     )
-    assert created.status_code == 201, created.text
-    entry = created.json()
+    assert created.status_code == 200, created.text
+    entry = (
+        await client.get(f"{WEB}/materials/{created.json()['material_id']}")
+    ).json()
     assert entry["material"]["description"]["status"] == "confirmed"
     assert entry["material"]["description"]["attributes"]["rating"] == "买入"
     assert entry["shown"] == []
@@ -177,19 +201,14 @@ async def test_recognize_then_upload_with_the_confirmed_description(api):
         recognized["rules_version"] == RULES_VERSION and recognized["confirmed"] is True
     )
     assert recognized["values"]["attributes"]["rating"] == "增持"
-    broken = await client.post(
-        f"{WEB}/materials", params={"name": "a.csv", "attributes": "["}, content=CSV
-    )
-    assert (broken.status_code, broken.json()["code"]) == (422, "attributes_invalid")
+    assert (await _create(client, "a.csv", attributes="[")).status_code == 422
 
 
 async def test_raising_the_license_at_upload_needs_and_logs_the_attestation(api):
     client, _, _ = api
-    denied = await client.post(
-        f"{WEB}/materials", params={"name": "a.csv", "license": "sale"}, content=CSV
-    )
+    denied = await _create(client, "a.csv", license="sale")
     assert (denied.status_code, denied.json()["code"]) == (422, "attest_required")
-    entry = await _upload(client, "a.csv", license="sale", attest="true")
+    entry = await _upload(client, "a.csv", license="sale", attest=True)
     material_id = entry["material"]["material_id"]
     assert entry["material"]["license"] == "sale"
     history = (await client.get(f"{WEB}/materials/{material_id}/history")).json()
@@ -204,7 +223,9 @@ async def test_upload_navigation_cannot_grant_display(api):
     rejected = await client.post(
         f"{WEB}/materials", params={"name": "old.csv", **origin}, content=CSV
     )
-    assert rejected.status_code == 422
+    assert rejected.status_code == 405
+    assert (await client.post(f"{WEB}/recognitions", content=CSV)).status_code == 404
+    assert (await _create(client, "old.csv", description=origin)).status_code == 422
     assert (await client.get(f"{WEB}/materials")).json()["items"] == []
     entry = await _upload(client, "缺的那份.csv")
     path = f"{WEB}/materials/{entry['material']['material_id']}"
@@ -445,16 +466,16 @@ async def test_output_converts_to_data_and_account_settings(api):
 
 async def test_market_offer_states_for_knowmart(api):
     client, state, services = api
-    on_sale = (await _upload(client, "卖.csv", license="sale", attest="true"))[
+    on_sale = (await _upload(client, "卖.csv", license="sale", attest=True))[
         "material"
     ]["material_id"]
-    lowered = (await _upload(client, "改低.csv", license="sale", attest="true"))[
+    lowered = (await _upload(client, "改低.csv", license="sale", attest=True))[
         "material"
     ]["material_id"]
-    not_handed = (await _upload(client, "没交.csv", license="sale", attest="true"))[
+    not_handed = (await _upload(client, "没交.csv", license="sale", attest=True))[
         "material"
     ]["material_id"]
-    deleted = (await _upload(client, "删了.csv", license="sale", attest="true"))[
+    deleted = (await _upload(client, "删了.csv", license="sale", attest=True))[
         "material"
     ]["material_id"]
     for material_id in (on_sale, lowered, deleted):
@@ -496,11 +517,11 @@ async def test_market_offer_states_for_knowmart(api):
 async def test_expert_binding_states_for_knowmart_and_knowlab(api):
     """专家所绑数据的状态与许可（0043 第 4.3 节）：knowmart 硬查、knowlab 预查。"""
     client, state, services = api
-    shared = (
-        await _upload(client, "可给别人.csv", license="via_expert", attest="true")
-    )["material"]["material_id"]
+    shared = (await _upload(client, "可给别人.csv", license="via_expert", attest=True))[
+        "material"
+    ]["material_id"]
     own = (await _upload(client, "只许本人.csv"))["material"]["material_id"]
-    deleted = (await _upload(client, "删了.csv", license="via_expert", attest="true"))[
+    deleted = (await _upload(client, "删了.csv", license="via_expert", attest=True))[
         "material"
     ]["material_id"]
     await client.delete(f"{WEB}/materials/{deleted}")
@@ -553,7 +574,7 @@ async def test_admin_usage_vocabulary_and_disabled_materials(api, db):
             {"id": material_id},
         )
     state["user"] = "bob"
-    await _upload(client, "b.csv", confirm="true", doc_type="other_table")
+    await _upload(client, "b.csv", confirm=True, doc_type="other_table")
     usage = (await client.get(f"{ADMIN}/usage")).json()
     page = (await client.get(f"{ADMIN}/usage?limit=1&offset=1")).json()
     assert page["users"] == usage["users"][1:]
@@ -615,7 +636,7 @@ async def test_the_real_app_guards_web_and_admin_routes():
         assert (await http.get(f"{ADMIN}/usage")).status_code == 401
     paths = {getattr(r, "path", "") for r in real_app.routes}
     assert (
-        f"{WEB}/recognitions" in paths
+        f"{WEB}/uploads/{{batch}}/{{item}}/review" in paths
         and f"{ADMIN}/materials/{{material_id}}/purge" in paths
     )
     assert f"{INTERNAL}/service/market-offers/check" in paths
@@ -626,7 +647,7 @@ async def test_knowlab_delivery_calls_as_knowlab_sends_them(api):
     """knowlab 交付那几条调用（请求体照 knowlab `knowbase_delivery.py` 发的）走真规则：
     推名录、预查冻结、冻结、带 basis_ref 核许可、只带冻结绑定的机器重跑授权、撤过程。"""
     client, state, services = api
-    mine = (await _upload(client, "绑定.csv", license="via_expert", attest="true"))[
+    mine = (await _upload(client, "绑定.csv", license="via_expert", attest=True))[
         "material"
     ]["material_id"]
     state["service"] = "knowlab"
@@ -780,6 +801,17 @@ async def test_processing_consent_and_content_roll_back_together(api, append):
         path = f"{path}/{mid}/versions"
         params["expected_version"] = "1"
 
+    else:
+        path = await stage(client, CSV + b"revision", "data.csv")
+        choice = dict(
+            action="new", review=(await review(client, path))["review"], process=True
+        )
+
+    async def submit():
+        if append:
+            return await client.post(path, params=params, content=CSV + b"revision")
+        return await client.post(path + "/save", json=choice)
+
     def fail_once(mapper, connection, target):
         if target.use.startswith("processing:"):
             raise RuntimeError("fixture consent write failed")
@@ -787,15 +819,17 @@ async def test_processing_consent_and_content_roll_back_together(api, append):
     event.listen(UserDataUse, "before_insert", fail_once)
     try:
         with pytest.raises(RuntimeError, match="consent write failed"):
-            await client.post(path, params=params, content=CSV + b"revision")
+            await submit()
     finally:
         event.remove(UserDataUse, "before_insert", fail_once)
     if append:
         assert len((await client.get(path)).json()) == 1
     else:
         assert not await services.library.repo.shelf("alice")
-    retried = await client.post(path, params=params, content=CSV + b"revision")
-    assert retried.status_code == 201, retried.text
+        status = (await client.get(path.rsplit("/", 1)[0])).json()[0]
+        assert status["state"] == "ready" and not status["receipt"]
+    retried = await submit()
+    assert retried.status_code == (201 if append else 200), retried.text
     if append:
         assert len((await client.get(path)).json()) == 2
     assert len(await services.library.repo.shelf("alice")) == 1
@@ -1055,9 +1089,7 @@ async def test_web_shelf_search_beyond_page_and_filter_together(api):
         assert page["years"] == [2024]
         assert page["items"][0]["material"]["name"] == "a.csv"
         assert page["unconfirmed"] == 2
-        assert (await client.get(url, params={"same_name": "z.csv"})).json()[
-            "total"
-        ] == 1
+        assert (await client.get(url, params={"same_name": "z.csv"})).status_code == 422
         filters = {
             "subject": "750.sz",
             "doc_class": "disclosure",
@@ -1309,13 +1341,9 @@ async def test_material_reclassification_keeps_original_on_rejection(api):
         "industry": "ind_0021",
         "attributes": attrs,
     }
-    entry = await client.post(
-        url,
-        params={**source, "attributes": json.dumps(attrs), "name": "证据.txt"},
-        content=b"example",
-    )
-    assert entry.status_code == 201, entry.text
-    resource = url + "/" + entry.json()["material"]["material_id"]
+    entry = await _create(client, "证据.txt", b"example", **source)
+    assert entry.status_code == 200, entry.text
+    resource = url + "/" + entry.json()["material_id"]
     previous = (await client.get(resource + "/history")).json()
     for patch in (
         {"doc_type": "annual_report"},
@@ -1362,13 +1390,11 @@ async def test_shelf_cross_year_and_research_sources(api):
             period_start="2024-01-01",
             period_end="2024-12-31",
             disclosed_on="2025-03-10",
-            attributes=json.dumps(
-                {
-                    "institution": "乙_所",
-                    "analysts": ["林冬", "张华"],
-                    "rating": "谨慎增持",
-                }
-            ),
+            attributes={
+                "institution": "乙_所",
+                "analysts": ["林冬", "张华"],
+                "rating": "谨慎增持",
+            },
         )
 
         async def listing(**params):
@@ -1439,11 +1465,10 @@ async def test_published_codes_reject_unversioned_or_outdated_edits(api):
         ({"classification_revision": 1, "specialties": ["spc_0012"]}, 422),
         ({"classification_revision": 5, "industry": "ind_0021"}, 409),
     ]:
-        res = await client.post(
-            url, params={"name": "report.txt", **fields}, content=b"bad"
-        )
+        res = await _create(client, "report.txt", b"bad", **fields)
         assert res.status_code == status, res.text
-        assert not objects
+        assert all("/parts/" in k for k in objects)
+        assert (await client.get(url)).json()["total"] == 0
     vocabulary = (await client.get(f"{WEB}/vocabulary")).json()
     assert vocabulary["classification_revision"] == 1
     assert vocabulary["industries"][20] == {
@@ -1457,12 +1482,9 @@ async def test_published_codes_reject_unversioned_or_outdated_edits(api):
         classification_revision=1,
         service_industries=["ind_0022", "ind_0021"],
     )
-    added = await client.post(
-        url, params={"name": "report.txt", **fields}, content=b"original"
-    )
-    assert added.status_code == 201, added.text
-    entry = added.json()["material"]
-    resource = f"{url}/{entry['material_id']}"
+    added = await _create(client, "report.txt", b"original", description=fields)
+    assert added.status_code == 200, added.text
+    resource = f"{url}/{added.json()['material_id']}"
     before = (await client.get(resource)).json()["material"]["description"]
     assert before["industry"] == "ind_0019"
     assert before["classification_revision"] == 1
@@ -1477,7 +1499,7 @@ async def test_published_codes_reject_unversioned_or_outdated_edits(api):
         changed = await client.put(resource + "/description", json={**fields, **extra})
         assert changed.status_code == status, changed.text
     assert (await client.get(resource)).json()["material"]["description"] == before
-    assert list(objects.values()) == [b"original"]
+    assert [b for k, b in objects.items() if "/parts/" not in k] == [b"original"]
 
 
 async def test_cross_industry_filters_use_one_assignment_before_pagination(api, db):
@@ -1642,7 +1664,7 @@ async def test_shelf_filters_closed_and_open_attributes_on_the_same_release(api)
             "research.csv",
             doc_type="research_company",
             classification_revision=1,
-            attributes=json.dumps(attrs),
+            attributes=attrs,
         )
 
         async def select(values, *, cls="research", revision=1, status=200):
@@ -1732,17 +1754,14 @@ async def test_release_controls_new_descriptions_and_filters_without_restarting(
             )
             assert result.status_code == 200, result.text
 
-    async def upload(rev, status=201, **attrs):
-        r = await c.post(
-            f"{WEB}/materials",
-            params=dict(
-                name="新增维度.csv",
-                doc_type="research_company",
-                classification_revision=rev,
-                attributes=json.dumps(attrs),
-                confirm=True,
-            ),
-            content=CSV,
+    async def upload(rev, status=200, **attrs):
+        r = await _create(
+            c,
+            "新增维度.csv",
+            doc_type="research_company",
+            classification_revision=rev,
+            attributes=attrs,
+            confirm=True,
         )
         assert r.status_code == status, r.text
 

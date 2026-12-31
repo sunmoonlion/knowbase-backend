@@ -37,7 +37,7 @@ RETURN_FIELDS = {
         "days",
     ),
     "subscriptions": ("subscription", "revision"),
-    "upload": ("from", "ref"),
+    "upload": ("from", "ref", "batch", "folder"),
     "resume": ("ref",),
     "settings": ("preferenceOperation",),
     "supply": (),
@@ -72,8 +72,12 @@ def web_return(value: str, fallback: str) -> str:
     if page == "resume" and not UUID_PATH.fullmatch(loc.get("ref", "")):
         return parsed.path
     if page == "upload" and (
-        not APP.fullmatch(loc.get("from", ""))
-        or ("ref" in loc and not REF.fullmatch(loc["ref"]))
+        ("from" in loc and not APP.fullmatch(loc["from"]))
+        or ("ref" in loc and ("from" not in loc or not REF.fullmatch(loc["ref"])))
+        or any(
+            k in loc and not UUID_PATH.fullmatch(loc[k]) for k in ("batch", "folder")
+        )
+        or ("folder" in loc and "from" in loc)
     ):
         return parsed.path
     if page == "library":

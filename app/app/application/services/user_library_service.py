@@ -22,7 +22,7 @@ from typing import Any
 
 from app.application.ports.user_data import FirstPageReader, UserObjects
 from app.application.ports.user_library import UserLibraryRepository
-from app.domain.classification import Catalog
+from app.application.upload_preparation import UploadPreparation
 from app.domain.display import (
     DisplayDecision,
     DisplayPreference,
@@ -34,10 +34,8 @@ from app.domain.display import (
 from app.domain.library_reader import ReadingPage, ReadingPin, ReadWindow, reading_page
 from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.personal_table import TablePage, TableWindow
-from app.domain.recognition import Recognition, recognize
 from app.domain.table_format import TableFormat, table_formats
 from app.domain.user_data import (
-    MAX_ITEM_BYTES,
     QUOTA_BYTES,
     Owner,
     UserDataError,
@@ -57,7 +55,6 @@ from app.domain.user_library import (
     Holding,
     HoldingMatch,
     License,
-    LogEntry,
     Material,
     PreparationMaterial,
     PurchaseLine,
@@ -71,7 +68,6 @@ from app.domain.user_library import (
     platform_use,
     processing_use,
     subscription_use,
-    version_object_key,
 )
 from app.domain.user_readings import Page, TextReading
 from app.domain.vocabulary import (
@@ -114,7 +110,7 @@ class UserLibraryService:
         self.prefix = prefix
         self.now = clock
         self.new_id = new_id
-        self.first_page = first_page
+        self.uploads = UploadPreparation(objects, prefix, clock, new_id, first_page)
 
     # —— 上传与版本 ——
 
@@ -139,32 +135,6 @@ class UserLibraryService:
             ],
         }
 
-    async def recognize(
-        self, name: str | None, content: bytes, *, catalog: Catalog | None = None
-    ) -> Recognition:
-        """选文件后先识别描述（文件名、首页文字、表头），交本人确认或改
-        （0044 第 2.3 节）。
-
-        只读不存：文件不落盘，读出来的字不留。
-        """
-        filename = clean_name(name)
-        media_type = kind_of(filename, content)
-        if not content:
-            raise refused("empty", "file is empty")
-        if len(content) > MAX_ITEM_BYTES:
-            raise UserDataError(413, "too_large", "file is larger than 50 MB")
-        text = (
-            await asyncio.to_thread(self.first_page, media_type, content)
-            if self.first_page
-            else ""
-        )
-        return recognize(
-            filename,
-            text,
-            format_of_media(media_type),
-            catalog=catalog or await self.repo.classification(),
-        )
-
     async def usage(self, subject: str) -> tuple[int, int]:
         """空间用量：已用多少、上限多少（1 GB，0044 第 2.1 节）。"""
         return await self.repo.bytes_used(subject), QUOTA_BYTES
@@ -188,55 +158,19 @@ class UserLibraryService:
         2.3 节）。上传时按文件名与首页识别一次，把用的规则版本与认出的值记进留痕
         （0049 第六节）。`process`：本人按页面说明采用加工，就是这一版的加工依据。
         """
-        filename = clean_name(name)
-        media_type = kind_of(filename, content)
         check_size(len(content), await self.repo.bytes_used(subject))
-        license_value = check_license(license_)
-        if license_rank(license_value) > license_rank("self") and not attest:
-            raise refused("attest_required", "raising the license needs an attestation")
-        checked = self._description(description, media_type, confirm)
-        catalog = await self.repo.classification()
-        checked.affiliations(catalog)
-        recognition = await self.recognize(filename, content, catalog=catalog)
-        material_id = self.new_id()
-        now = self.now()
-        version = await self._store(subject, material_id, 1, media_type, content, now)
-        material = Material(
-            id=material_id,
-            owner=subject,
-            name=filename,
-            content_origin="upload",
-            license=license_value,
-            description=checked,
-            current_version=1,
-            created_at=now,
+        material, version, holding, uses, logs = await self.uploads.prepare_upload(
+            subject,
+            name,
+            content,
+            description,
+            confirm,
+            license_,
+            attest,
+            process,
+            await self.repo.classification(),
         )
-        holding = Holding(
-            id=self.new_id(),
-            subject=subject,
-            material_id=material_id,
-            basis="upload",
-            license=license_value,
-            created_at=now,
-        )
-        logs = [
-            LogEntry(
-                "recognized",
-                {},
-                {**recognition.as_log(), "confirmed": confirm},
-            )
-        ]
-        if license_rank(license_value) > license_rank("self"):
-            logs.append(
-                LogEntry(
-                    "license",
-                    {"license": None},
-                    {"license": license_value, "attested": attest, "at": "upload"},
-                )
-            )
-        uses = []
-        if process:
-            uses.append(self._processing_basis(subject, version))
+        await self.objects.put(version.object_key, content, version.media_type)
         try:
             saved = await self.repo.add_material(
                 material, version, holding, uses=uses, logs=logs
@@ -289,7 +223,7 @@ class UserLibraryService:
         )
         uses = []
         if process and material.content_origin == "upload":
-            uses.append(self._processing_basis(subject, version))
+            uses.append(self.uploads.processing_basis(subject, version))
         saved = await self._register_version(version, uses=uses)
         return saved, version
 
@@ -307,7 +241,7 @@ class UserLibraryService:
         material = await self._owned(subject, material_id)
         current = await self.repo.version(material.id, material.current_version)
         media_type = current.media_type if current else ""
-        updated = self._description(description, media_type, confirm)
+        updated = self.uploads.description(description, media_type, confirm)
         return await self.repo.set_description(
             material.id, updated, subject, self.now()
         )
@@ -875,7 +809,7 @@ class UserLibraryService:
         version = await self.repo.version(material.id, version_no)
         if version is None:
             raise not_found("version")
-        return await self.repo.add_use(self._processing_basis(subject, version))
+        return await self.repo.add_use(self.uploads.processing_basis(subject, version))
 
     # —— 账号设置 ——
 
@@ -1505,17 +1439,6 @@ class UserLibraryService:
             )
         )
 
-    def _processing_basis(self, subject: str, version: ContentVersion) -> Use:
-        return Use(
-            id=self.new_id(),
-            subject=subject,
-            use=processing_use(version.id),
-            created_at=self.now(),
-            created_via="user",
-            material_id=version.material_id,
-            version_no=version.version_no,
-        )
-
     async def _register_version(
         self, version: ContentVersion, *, uses: Sequence[Use] = ()
     ) -> Material:
@@ -1535,36 +1458,11 @@ class UserLibraryService:
         content: bytes,
         now: datetime,
     ) -> ContentVersion:
-        key = version_object_key(self.prefix, subject, material_id, version_no)
-        version_id = self.new_id()
-        if version_no > 1:
-            # 两个写者可竞争同一版号，但只能各自写入和回收自己的对象。
-            key = f"{key}/{version_id}"
-        await self.objects.put(key, content, media_type)
-        return ContentVersion(
-            id=version_id,
-            material_id=material_id,
-            version_no=version_no,
-            sha256=hashlib.sha256(content).hexdigest(),
-            size_bytes=len(content),
-            media_type=media_type,
-            object_key=key,
-            created_at=now,
-            created_by=subject,
+        version = self.uploads.content_version(
+            subject, material_id, version_no, media_type, content, now
         )
-
-    @staticmethod
-    def _description(
-        given: Description | None, media_type: str, confirm: bool
-    ) -> Description:
-        base = given or Description()
-        filled = replace(
-            base,
-            data_format=base.data_format or format_of_media(media_type),
-            status="confirmed" if confirm else "unconfirmed",
-            vocab_version=VOCAB_VERSION,
-        )
-        return filled.checked()
+        await self.objects.put(version.object_key, content, media_type)
+        return version
 
     async def _owned(self, subject: str, material_id: str) -> Material:
         material = await self.repo.get_material(material_id)
