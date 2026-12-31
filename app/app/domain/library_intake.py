@@ -72,7 +72,9 @@ class IntakeReceipt(BaseModel):
 class Transfer(Manifest):
     item: UUID
     batch: UUID
-    state: Literal["transferring", "ready", "removed", "expired", "saved"]
+    state: Literal[
+        "transferring", "unconfirmed", "invalid", "ready", "removed", "expired", "saved"
+    ]
     part_size: int = PART
     received: int
     missing: list[int]

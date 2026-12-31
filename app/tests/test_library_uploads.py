@@ -3,10 +3,122 @@
 import asyncio
 from datetime import timedelta
 
+import pytest
 from test_durable_delivery_db import db as db
+from test_durable_delivery_db import sql
 from test_library_web_http import api as api
 from test_user_data import CSV
 from web_transfer import WEB, address, details, review, save, stage
+
+from app.domain.library_intake import PART
+from app.domain.user_data import UserDataError
+
+
+@pytest.mark.parametrize("lost", [0, 1])
+async def test_lost_part_receipt_is_observed_without_another_storage_write(
+    api, db, monkeypatch, lost
+):
+    client, who, services = api
+    store = services.library.objects
+    original = store.put
+    writes = []
+
+    async def interrupted(key, content, media):
+        writes.append(key)
+        await original(key, content, media)
+        if key.endswith(f"/parts/{lost}"):
+            raise UserDataError(503, "storage_failed", "lost acknowledgement")
+
+    monkeypatch.setattr(store, "put", interrupted)
+    url = address()
+    batch = url.rsplit("/", 1)[0]
+    data = b"a,b\n" * (PART // 4) + CSV
+    assert (await client.post(url, json=details(data))).status_code == 200
+    for index in range(lost + 1):
+        part = await client.put(
+            f"{url}/parts/{index}", content=data[index * PART : (index + 1) * PART]
+        )
+        assert part.status_code == (503 if index == lost else 200)
+    who["user"] = "bob"
+    assert (await client.get(batch)).status_code == 404
+    who["user"] = "alice"
+
+    async def unavailable(key):
+        raise UserDataError(503, "storage_failed", "no evidence")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(store, "get", unavailable)
+        recovery = await client.get(batch)
+        assert recovery.status_code == 200
+        pending = recovery.json()[0]
+        assert pending["state"] == "unconfirmed" and pending["missing"] == []
+    assert len(writes) == lost + 1
+    checked = (await client.get(batch)).json()[0]
+    assert checked["missing"] == ([] if lost else [1])
+    assert checked["received"] == (len(data) if lost else PART)
+    assert await sql(db, "SELECT state FROM library_upload") == "transferring"
+    assert await sql(db, "SELECT count(*) FROM user_data_item") == 0
+    assert await sql(db, "SELECT count(*) FROM reading_attempt") == 0
+    if not lost:
+        last = await client.put(url + "/parts/1", content=data[PART:])
+        assert last.json()["state"] == "ready"
+    else:
+        assert checked["state"] == "ready"
+    receipt = await save(client, url)
+    assert receipt["version_no"] == 1 and not receipt["process"]
+    assert (await client.get(batch)).json()[0]["receipt"] == receipt
+    assert len([k for k in writes if "/parts/" in k]) == 2
+    assert await sql(db, "SELECT count(*) FROM user_data_item") == 1
+
+
+async def test_unknown_part_never_overwrites_a_different_staged_value(api, monkeypatch):
+    client, _, services = api
+    url = address()
+    assert (await client.post(url, json=details())).status_code == 200
+    store = services.library.objects
+
+    async def fail(key, content, media):
+        store.data[key] = content
+        raise UserDataError(503, "storage_failed", "lost")
+
+    monkeypatch.setattr(store, "put", fail)
+    assert (await client.put(url + "/parts/0", content=CSV)).status_code == 503
+    assert (await client.get(url.rsplit("/", 1)[0])).json()[0]["state"] == "ready"
+    assert (
+        await client.put(url + "/parts/0", content=b"x" * len(CSV))
+    ).status_code == 409
+    assert list(store.data.values()) == [CSV]
+
+
+async def test_uncertain_or_invalid_part_never_hides_another_receipt(api, monkeypatch):
+    client, _, services = api
+    url = address()
+    batch = url.rsplit("/", 1)[0]
+    saved = await save(client, await stage(client, url=url))
+    other = batch + "/" + address().rsplit("/", 1)[1]
+    assert (await client.post(other, json=details(path="other.csv"))).status_code == 200
+    store = services.library.objects
+    with monkeypatch.context() as failure:
+
+        async def unavailable(key):
+            raise UserDataError(503, "storage_failed", "no evidence")
+
+        failure.setattr(store, "get", unavailable)
+        snapshot = await client.get(batch)
+        assert snapshot.status_code == 200
+        original, blocked = sorted(snapshot.json(), key=lambda x: x["receipt"] is None)
+        assert original["receipt"] == saved
+        assert blocked["state"] == "unconfirmed" and not blocked["missing"]
+    assert (
+        await client.put(other + "/parts/0", content=b"x" * len(CSV))
+    ).status_code == 409
+    original, invalid = sorted(
+        (await client.get(batch)).json(), key=lambda x: x["receipt"] is None
+    )
+    assert original["receipt"] == saved and invalid["state"] == "invalid"
+    assert not invalid["missing"] and not invalid["receipt"]
+    assert (await client.get(other + "/review")).status_code == 409
+    assert (await client.delete(other)).json()["state"] == "removed"
 
 
 async def test_transfer_withdraw_and_owner(api):

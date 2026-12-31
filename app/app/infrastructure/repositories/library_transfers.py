@@ -8,8 +8,16 @@ from sqlalchemy import Integer, cast, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.user_data import UserObjects
+from app.application.upload_preparation import UploadPreparation
 from app.domain.library_intake import BATCH_LIMIT, PART, RETENTION, Manifest, Transfer
-from app.domain.user_data import check_size, conflict, kind_of, not_found, refused
+from app.domain.user_data import (
+    UserDataError,
+    check_size,
+    conflict,
+    kind_of,
+    not_found,
+    refused,
+)
 from app.domain.user_library import version_object_key
 from app.infrastructure.models.library_intake import UploadItem as Row
 
@@ -18,18 +26,21 @@ def _expired(row: Row, now: datetime) -> bool:
     return row.state in ("transferring", "ready") and row.expires_at <= now
 
 
-def progress(row: Row, now: datetime) -> Transfer:
+def progress(
+    row: Row, now: datetime, observed: dict[str, str] | None = None
+) -> Transfer:
+    parts = row.parts if observed is None else observed
     file = Manifest.model_validate(row.manifest)
     state = "expired" if _expired(row, now) else row.state
+    if state == "transferring" and len(parts) == file.count:
+        state = "ready"
     missing = (
-        [i for i in range(file.count) if str(i) not in row.parts]
+        [i for i in range(file.count) if str(i) not in parts]
         if state == "transferring"
         else []
     )
     received = sum(
-        min(PART, file.size - i * PART)
-        for i in range(file.count)
-        if str(i) in row.parts
+        min(PART, file.size - i * PART) for i in range(file.count) if str(i) in parts
     )
     return Transfer.model_validate(
         {
@@ -67,7 +78,7 @@ async def recent(db: AsyncSession, subject: str) -> list[UUID]:
 
 
 async def read_batch(
-    db: AsyncSession, subject: str, batch: UUID, now: datetime
+    db: AsyncSession, subject: str, batch: UUID, service: UploadPreparation
 ) -> list[Transfer]:
     result = await db.scalars(
         select(Row)
@@ -75,10 +86,38 @@ async def read_batch(
         .order_by(Row.created_at, Row.id)
         .with_for_update(read=True)
     )
-    files = [progress(row, now) for row in result]
+    files = [await _check(row, service) for row in result]
     if not files:
         raise not_found("upload")
     return files
+
+
+async def _check(row: Row, service: UploadPreparation) -> Transfer:
+    now = service.now()
+    result = progress(row, now)
+    if result.state != "transferring":
+        return result
+    try:
+        parts = await observed_parts(row, service)
+        checked = progress(row, now, parts)
+        if checked.state == "ready":
+            await assembled(row, service, parts)
+        return checked
+    except UserDataError as exc:
+        if exc.code in ("storage_failed", "storage_missing"):
+            result.state = "unconfirmed"
+        elif exc.code in (
+            "part_changed",
+            "upload_mismatch",
+            "content_mismatch",
+            "not_utf8",
+            "type_not_allowed",
+        ):
+            result.state = "invalid"
+        else:
+            raise
+        result.missing = []
+        return result
 
 
 async def reserve(
@@ -153,12 +192,43 @@ async def withdraw(
         return progress(row, now)
 
 
-async def assembled(row: Row, store: UserObjects, prefix: str) -> bytes:
+async def observed_parts(
+    row: Row, service: UploadPreparation, incoming: int | None = None
+) -> dict[str, str]:
+    """Check the original keys under the item lock. A failed GET is not absence."""
     file = Manifest.model_validate(row.manifest)
+    parts = dict(row.parts)
+    gap = False
+    for i in range(file.count):
+        if str(i) in parts or (gap and i != incoming):
+            continue
+        try:
+            content = await service.objects.get(
+                f"{root(service.prefix, row)}/parts/{i}"
+            )
+        except UserDataError as exc:
+            if exc.code != "storage_missing":
+                raise
+            # The web client sends consecutive parts. Also check any specifically
+            # requested part before allowing a PUT out of order.
+            gap = True
+            continue
+        if len(content) != min(PART, file.size - i * PART):
+            raise conflict("part_changed", "check the staged part")
+        parts[str(i)] = hashlib.sha256(content).hexdigest()
+    return parts
+
+
+async def assembled(
+    row: Row, service: UploadPreparation, parts: dict[str, str]
+) -> bytes:
+    file = Manifest.model_validate(row.manifest)
+    if len(parts) != file.count:
+        raise conflict("upload_incomplete", "read the missing ranges")
     chunks = []
     for index in range(file.count):
-        part = await store.get(f"{root(prefix, row)}/parts/{index}")
-        if hashlib.sha256(part).hexdigest() != row.parts.get(str(index)):
+        part = await service.objects.get(f"{root(service.prefix, row)}/parts/{index}")
+        if hashlib.sha256(part).hexdigest() != parts.get(str(index)):
             raise conflict("part_changed", "stop and verify the staged file")
         chunks.append(part)
     content = b"".join(chunks)
@@ -175,10 +245,9 @@ async def receive(
     item: UUID,
     index: int,
     content: bytes,
-    now: datetime,
-    store: UserObjects,
-    prefix: str,
+    service: UploadPreparation,
 ) -> Transfer:
+    now = service.now()
     async with db.begin():
         row = await lookup(db, subject, batch, item)
         require_open(row, now)
@@ -188,18 +257,22 @@ async def receive(
         ):
             raise refused("part_invalid", "incorrect range")
         sha = hashlib.sha256(content).hexdigest()
-        if prior := row.parts.get(str(index)):
+        parts = await observed_parts(row, service, index)
+        if prior := parts.get(str(index)):
             if prior != sha:
                 raise conflict(
                     "part_changed", "choose the original file or start a separate item"
                 )
-            return progress(row, now)
-        await store.put(
-            f"{root(prefix, row)}/parts/{index}", content, "application/octet-stream"
-        )
-        row.parts = {**row.parts, str(index): sha}
-        if len(row.parts) == file.count:
-            await assembled(row, store, prefix)
+        else:
+            await service.objects.put(
+                f"{root(service.prefix, row)}/parts/{index}",
+                content,
+                "application/octet-stream",
+            )
+            parts[str(index)] = sha
+        row.parts = parts
+        if len(parts) == file.count:
+            await assembled(row, service, parts)
             row.state = "ready"
         return progress(row, now)
 

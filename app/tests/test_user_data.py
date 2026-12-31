@@ -52,6 +52,8 @@ class MemoryObjects:
         self.data[key] = content
 
     async def get(self, key: str) -> bytes:
+        if key not in self.data:
+            raise UserDataError(503, "storage_missing", "stored object is missing")
         return self.data[key]
 
     async def delete(self, key: str) -> None:
@@ -209,8 +211,8 @@ async def test_object_store_puts_gets_and_deletes_in_its_bucket():
         return httpx.Response(200, content=b"body" if request.method == "GET" else b"")
 
     store = S3UserObjects(
-        Settings(
-            **{
+        Settings.model_validate(
+            {
                 "user_data_s3_endpoint": "http://minio:9000",
                 "user_data_s3_access_key_id": "k",
                 "user_data_s3_secret_access_key": "s",
@@ -241,8 +243,8 @@ def test_object_store_does_not_borrow_the_knowledge_source_credentials():
     """S3_* 是知识源只读身份（只读 knowfeed 的桶）：只配它，用户资料照样未配置。"""
     with pytest.raises(UserDataError) as caught:
         S3UserObjects(
-            Settings(
-                **{
+            Settings.model_validate(
+                {
                     "S3_ENDPOINT": "http://minio:9000",
                     "S3_ACCESS_KEY_ID": "k",
                     "S3_SECRET_ACCESS_KEY": "s",
@@ -262,9 +264,9 @@ def test_object_store_checks_tls_with_the_object_storage_ca(tmp_path):
     }
     missing = str(tmp_path / "missing.crt")
     with pytest.raises(UserDataError) as caught:
-        S3UserObjects(Settings(**settings, AWS_CA_BUNDLE=missing))
+        S3UserObjects(Settings.model_validate(settings | {"AWS_CA_BUNDLE": missing}))
     assert caught.value.code == "storage_unconfigured"
-    assert S3UserObjects(Settings(**settings))._verify is True
+    assert S3UserObjects(Settings.model_validate(settings))._verify is True
 
 
 # —— 收文件的检查与读格式 ——

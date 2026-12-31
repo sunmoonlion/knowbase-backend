@@ -48,7 +48,7 @@ async def recent(user: User, db: DB) -> list[UUID]:
 @router.get("/{batch}")
 async def status(batch: UUID, user: User, db: DB, service: Library) -> list[Transfer]:
     return await call(
-        lambda: transfers.read_batch(db, user.subject, batch, service.now())
+        lambda: transfers.read_batch(db, user.subject, batch, service.uploads)
     )
 
 
@@ -80,9 +80,7 @@ async def transfer(
             item,
             index,
             content,
-            service.now(),
-            service.objects,
-            service.prefix,
+            service.uploads,
         )
     )
 
@@ -141,7 +139,7 @@ async def review(
     page: int = Query(ge=0, le=100000, default=0),
 ) -> Review:
     row = await call(lambda: transfers.lookup(db, user.subject, batch, item))
-    content = await call(lambda: intake.ready(service.uploads, row))
+    content, _ = await call(lambda: intake.ready(service.uploads, row))
     stamp, choices, more = await call(lambda: intake.compare(db, row, page))
     current = await call(lambda: catalog(db))
     found = await call(

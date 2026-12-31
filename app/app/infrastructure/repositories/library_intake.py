@@ -96,11 +96,12 @@ async def compare(
     return stamp, choices, len(rows) > 50
 
 
-async def ready(service: UploadPreparation, row: UploadItem) -> bytes:
+async def ready(
+    service: UploadPreparation, row: UploadItem
+) -> tuple[bytes, dict[str, str]]:
     transfers.require_open(row, service.now())
-    if row.state != "ready":
-        raise conflict("upload_incomplete", "read the missing ranges")
-    return await transfers.assembled(row, service.objects, service.prefix)
+    parts = await transfers.observed_parts(row, service)
+    return await transfers.assembled(row, service, parts), parts
 
 
 async def _destination(db: AsyncSession, subject: str, request: IntakeDecision) -> None:
@@ -200,7 +201,7 @@ async def save(
             if row.decision != decision:
                 raise conflict("upload_saved", "read the original receipt")
             return IntakeReceipt.model_validate(row.receipt)
-        content = await ready(service, row)
+        content, row.parts = await ready(service, row)
         await _destination(db, subject, request)
         await _target(db, row, request)
         mid, version = await _write(
