@@ -9,7 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.user_data import UserObjects
 from app.application.upload_preparation import UploadPreparation
-from app.domain.library_intake import BATCH_LIMIT, PART, RETENTION, Manifest, Transfer
+from app.domain.library_intake import (
+    BATCH_LIMIT,
+    PART,
+    RETENTION,
+    Manifest,
+    RecentBatch,
+    Transfer,
+    UploadRequest,
+)
 from app.domain.user_data import (
     UserDataError,
     check_size,
@@ -65,16 +73,23 @@ async def lookup(db: AsyncSession, subject: str, batch: UUID, item: UUID) -> Row
     return row
 
 
-async def recent(db: AsyncSession, subject: str) -> list[UUID]:
-    return list(
-        await db.scalars(
-            select(Row.batch)
-            .where(Row.subject == subject)
-            .group_by(Row.batch)
-            .order_by(func.max(Row.created_at).desc(), Row.batch)
-            .limit(30)
+async def recent(db: AsyncSession, subject: str) -> list[RecentBatch]:
+    rows = await db.execute(
+        text("""
+        WITH batches AS (
+           SELECT f.batch,count(r.operation) AS pending,max(f.created_at) AS latest
+             FROM library_upload f
+             LEFT JOIN open_upload_return r ON r.upload=f.id
+            WHERE f.subject=:subject GROUP BY f.batch
+        ), ordered AS (
+           SELECT *,row_number() OVER (ORDER BY latest DESC,batch) AS rank FROM batches
         )
+        SELECT batch,pending FROM ordered WHERE rank<=30 OR pending>0
+          ORDER BY (pending>0) DESC,rank
+    """),
+        dict(subject=subject),
     )
+    return [RecentBatch.model_validate(row) for row in rows.mappings()]
 
 
 async def read_batch(
@@ -89,6 +104,25 @@ async def read_batch(
     files = [await _check(row, service) for row in result]
     if not files:
         raise not_found("upload")
+    requests = await db.execute(
+        text("""
+        SELECT f.item,b.operation,b.source,a.kind,e.reason,
+               o.operation IS NOT NULL AS pending,
+            CASE WHEN s.operation IS NOT NULL THEN
+                jsonb_build_object('operation',s.operation,'answer',s.reason)
+            END AS reply
+          FROM library_upload f JOIN reading_return b ON b.upload=f.id
+          JOIN reading_attempt a ON a.operation=b.source
+          JOIN data_case_event e ON e.operation=b.operation
+          LEFT JOIN data_case_event s ON s.operation=b.reply
+          LEFT JOIN open_upload_return o ON o.operation=b.operation
+         WHERE f.subject=:subject AND f.batch=:batch ORDER BY b.sequence
+    """),
+        dict(subject=subject, batch=batch),
+    )
+    by_id = {r.item: r for r in files}
+    for entry in requests.mappings():
+        by_id[entry["item"]].returns.append(UploadRequest.model_validate(entry))
     return files
 
 

@@ -49,6 +49,8 @@ from app.infrastructure.repositories.reading_decision import (
     Result,
     Retry,
     RetryReceipt,
+    Return,
+    Returned,
     decide,
     decision_receipt,
 )
@@ -430,6 +432,12 @@ async def quality_retry(case: UUID, request: Retry, user: Viewer, db: DB) -> Res
 @router.post("/quality/cases/{case}/accept", response_model=Acceptance)
 async def quality_accept(case: UUID, request: Accept, user: Viewer, db: DB) -> Result:
     """当前领办人从原异常核验后续合格读法，只办结本项。"""
+    return await _call(lambda: decide(Assigned(db, user), case, request))
+
+
+@router.post("/quality/cases/{case}/return", response_model=Returned)
+async def quality_return(case: UUID, request: Return, user: Viewer, db: DB) -> Result:
+    """入库岗退回原批次项或原交接，保留收件责任并等候补证。"""
     return await _call(lambda: decide(Assigned(db, user), case, request))
 
 

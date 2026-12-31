@@ -46,6 +46,7 @@ from app.domain.processing_order import (
     HandoffResult,
     ProcessingOrder,
     ProcessingProgress,
+    SourceReturn,
 )
 from app.domain.user_data import UserDataError, check_size, conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact
@@ -101,6 +102,7 @@ from app.infrastructure.repositories import (
     platform_consent,
     reading_content,
     reading_orders,
+    reading_returns,
     returned_facts,
     statement_tables,
 )
@@ -274,6 +276,10 @@ class SqlUserRunRepository:
     ) -> ProcessingProgress:
         async with self._sessions()() as session, session.begin():
             return await reading_orders.withdraw_delivery(session, order, at)
+
+    async def source_returns(self, after: int, limit: int) -> list[SourceReturn]:
+        async with self._sessions()() as session:
+            return await reading_returns.source_returns(session, after, limit)
 
     async def handoff_readings(self, item: HandoffItem) -> HandoffResult:
         async with self._sessions()() as session, session.begin():

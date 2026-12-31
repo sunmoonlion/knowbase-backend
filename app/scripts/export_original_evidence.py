@@ -15,6 +15,7 @@ from app.domain.processing_order import (
     ProcessingProgress,
     PublicOriginalRead,
     ReferencesRead,
+    SourceReturn,
 )
 
 APP = Path(__file__).resolve().parents[1]
@@ -43,6 +44,7 @@ def exports() -> Iterator[tuple[Path, str]]:
                 ProcessingProgress,
                 HandoffItem,
                 HandoffResult,
+                SourceReturn,
             )
         }
     )

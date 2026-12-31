@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.processing_order import SourceReturn
+
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -81,7 +83,7 @@ class Entry(Strict):
     id: UUID
     duty: str
     label: str
-    kind: Literal["job", "origin", "quality"]
+    kind: Literal["job", "origin", "quality", "return"]
     revision: int
     received_at: datetime
     due_at: datetime | None
@@ -101,6 +103,17 @@ class Candidate(Strict):
     label: str
 
 
+class SourceReview(Strict):
+    request: SourceReturn
+    delivery: UUID
+    job: UUID
+    attempt: UUID
+    channel: str
+    document: str
+    started: datetime
+    finished: datetime
+
+
 class DeskResult(Strict):
     app: Literal["knowfeed", "knowbase"]
     policy: str
@@ -113,6 +126,7 @@ class DeskResult(Strict):
     count: int | None = None
     more: bool = False
     source_id: UUID | None = None
+    source_review: SourceReview | None = None
     history: list[Record] = Field(default_factory=list)
     candidates: list[Candidate] = Field(default_factory=list)
     receipt: UUID | None = None

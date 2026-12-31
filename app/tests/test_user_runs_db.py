@@ -32,7 +32,7 @@ from app.domain.processing_order import FACTS_VERSION
 from app.domain.user_data import UserDataError
 from app.domain.user_library import Description
 from app.domain.user_readings import Page, TextReading, pages_digest, text_digest
-from app.domain.user_runs import GrantRequestItem, InputPin, output_basis
+from app.domain.user_runs import GrantRequestItem, InputPin, RunGrant, output_basis
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
 from app.infrastructure.repositories.user_runs import SqlUserRunRepository
 from app.infrastructure.storage.postgres import make_session_factory
@@ -1801,7 +1801,7 @@ async def test_processing_concurrent_claim_and_duplicate_receipt(world):
         return await world.runs.issue_processing("knowfeed", order)
 
     got = await asyncio.gather(take(), take(), return_exceptions=True)
-    [grant] = [g for g in got if not isinstance(g, Exception)]
+    [grant] = [g for g in got if isinstance(g, RunGrant)]
     [error] = [g for g in got if isinstance(g, UserDataError)]
     assert error.status == 409
     assert await sql(world.db, "SELECT count(*) FROM user_data_run_grant") == 1
@@ -1904,10 +1904,7 @@ async def test_legacy_processing_upgrade_leaves_unknown_grant_out_of_queue(world
 
     target = next((ROOT / "alembic/versions").glob("*_0050_reading_attempt.py"))
 
-    chain = [target] + [
-        next((ROOT / "alembic/versions").glob(f"*_{number:04d}_*.py"))
-        for number in (51, 52, 53)
-    ]
+    chain = sorted(path for path in target.parent.glob("20*.py") if path >= target)
 
     async def migrate(direction):
         async with world.db() as session, session.begin():

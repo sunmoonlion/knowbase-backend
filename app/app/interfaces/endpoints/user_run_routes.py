@@ -32,6 +32,7 @@ from app.domain.processing_order import (
     HandoffResult,
     ProcessingOrder,
     ProcessingProgress,
+    SourceReturn,
 )
 from app.domain.user_data import Owner
 from app.domain.user_library import Rendition
@@ -715,6 +716,19 @@ async def pending_processing(
     service: UserRunService = Depends(get_user_run_service),
 ):
     return await _call(lambda: service.pending_processing(caller.caller, limit))
+
+
+@router.get("/processing/returns")
+async def source_returns(
+    response: Response,
+    after: int = Query(ge=0, le=9223372036854775807),
+    limit: int = Query(default=50, ge=1, le=200),
+    caller: ServiceCaller = Depends(require_supply_service),
+    service: UserRunService = Depends(get_user_run_service),
+) -> list[SourceReturn]:
+    """KnowFeed 核对退回的本渠道交接，本人上传不进入供给队列。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await _call(lambda: service.source_returns(caller.caller, after, limit))
 
 
 @router.get("/processing/handoffs/{handoff}")

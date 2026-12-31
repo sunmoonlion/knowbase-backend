@@ -19,6 +19,7 @@ from app.domain.processing_order import (
     HandoffResult,
     ProcessingOrder,
     ProcessingProgress,
+    SourceReturn,
 )
 from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
@@ -54,6 +55,8 @@ class UserRunRepository(Protocol):
     async def withdraw_delivery(
         self, order: ProcessingOrder, at: datetime
     ) -> ProcessingProgress: ...
+
+    async def source_returns(self, after: int, limit: int) -> list[SourceReturn]: ...
 
     async def handoff_readings(self, item: HandoffItem) -> HandoffResult: ...
 

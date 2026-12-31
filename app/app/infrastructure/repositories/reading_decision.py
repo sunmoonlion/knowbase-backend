@@ -9,11 +9,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.application.errors.exceptions import AppException, NotFoundError
-from app.domain.processing_order import Kind
+from app.domain.processing_order import Kind, Problem
 from app.domain.semantic_catalog import fingerprint
 from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.reading_corrections import corrected
 from app.infrastructure.repositories.reading_orders import progress
-from app.infrastructure.repositories.reading_review import reading_review
+from app.infrastructure.repositories.reading_review import Target, reading_review
 from app.infrastructure.repositories.statement_tables import lock_policy
 
 
@@ -32,11 +33,18 @@ class Retry(Decision):
     rule: str = Field(min_length=1, max_length=40)
 
 
-class Accept(Decision):
+class Inspection(Decision):
     source: UUID
-    candidate: UUID
     field: str = Field(min_length=1, max_length=128)
     snapshot: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class Accept(Inspection):
+    candidate: UUID
+
+
+class Return(Inspection):
+    problem: Problem
 
 
 class Receipt(BaseModel):
@@ -63,7 +71,16 @@ class Acceptance(Receipt):
     rendition: int
 
 
-Result = RetryReceipt | Acceptance
+class Returned(Receipt):
+    source: UUID
+    target: Target
+    handoff: UUID | None
+    problem: Problem
+    field: str
+    location: str
+
+
+Result = RetryReceipt | Acceptance | Returned
 
 
 async def decision_receipt(
@@ -74,15 +91,20 @@ async def decision_receipt(
             await assignment.db.execute(
                 text("""
         SELECT c.id AS "case", e.revision, e.operation, e.created_at AS at,
-               a.operation AS queued, a.kind, a.rule, v.version_no AS version,
-               a.quote, previous.operation AS failed, e.inspection
+               a.operation AS queued, coalesce(a.kind,previous.kind) AS kind,
+               coalesce(a.rule,previous.rule) AS rule, v.version_no AS version,
+               a.quote, previous.operation AS failed, e.inspection,
+               b.source,b.signature,b.problem,b.field,b.location,h.handoff
           FROM data_case_event e JOIN data_case c ON c.id=e.case_id
           JOIN auth_user u ON u.id=c.assignee
           LEFT JOIN reading_attempt previous ON previous.rendition_id=c.source_id
           LEFT JOIN reading_attempt a ON a.review=e.operation
-          LEFT JOIN user_data_version v ON v.id=a.version_id
+          LEFT JOIN user_data_version v ON v.id=previous.version_id
+          LEFT JOIN reading_return b ON b.operation=e.operation
+            AND b.source=previous.operation
+          LEFT JOIN knowledge_arrival h ON h.id=b.arrival
          WHERE e.operation=:op AND e.actor=:actor AND c.assignee=:actor
-           AND c.source_state='reading_quality' AND e.kind='resolved'
+           AND c.source_state='reading_quality' AND e.kind IN ('resolved','returned')
            AND c.assigned_epoch=:epoch AND u.session_epoch=:epoch AND u.active
            AND u.issuer=:issuer AND u.subject=:subject AND u.surface='admin'
            AND u.organization='sunmoon-staff'
@@ -95,6 +117,12 @@ async def decision_receipt(
     )
     if not row:
         raise NotFoundError()
+    if row["source"]:
+        if signature and signature != row["signature"]:
+            raise AppException("operation_conflict", 409)
+        return Returned.model_validate(
+            {**row, "target": "knowfeed" if row["handoff"] else "upload"}
+        )
     if proof := row["inspection"]:
         if signature and signature != proof["signature"]:
             raise AppException("operation_conflict", 409)
@@ -107,7 +135,9 @@ async def decision_receipt(
     return RetryReceipt.model_validate({**row, "status": latest.status})
 
 
-async def decide(assignment: Assigned, case: UUID, request: Retry | Accept) -> Result:
+async def decide(
+    assignment: Assigned, case: UUID, request: Retry | Accept | Return
+) -> Result:
     db = assignment.db
     actor = assignment.actor_scope()
     signature = fingerprint([str(case), request.model_dump(mode="json")])
@@ -120,7 +150,7 @@ async def decide(assignment: Assigned, case: UUID, request: Retry | Accept) -> R
         dict(op=request.operation),
     ):
         return await decision_receipt(assignment, request.operation, signature)
-    if isinstance(request, Accept):
+    if isinstance(request, Inspection):
         await lock_policy(db)
     source = await assignment.source(case, request.revision, "reading_quality")
     # Serialize with an owner's retry, withdrawal, version replacement and writeback.
@@ -151,15 +181,21 @@ async def decide(assignment: Assigned, case: UUID, request: Retry | Accept) -> R
             view.rule,
         ) != (request.failed, request.kind, request.version, request.rule):
             raise AppException("reading_changed", 409)
+    elif (
+        request.snapshot != view.snapshot
+        or request.source != view.operation
+        or request.field not in view.fields
+    ):
+        raise AppException("reading_changed", 409)
+    elif isinstance(request, Return):
+        if not view.return_to:
+            raise AppException("reading_changed", 409)
     else:
         candidate = view.candidate
         if (
             not candidate
             or not candidate.verified
-            or request.snapshot != view.snapshot
-            or request.source != view.operation
             or request.candidate != candidate.operation
-            or request.field not in view.fields
         ):
             raise AppException("reading_changed", 409)
         inspection = json.dumps(
@@ -180,15 +216,16 @@ async def decide(assignment: Assigned, case: UUID, request: Retry | Accept) -> R
         at = await db.scalar(
             text("""
             WITH done AS (
-              UPDATE data_case SET revision=revision+1,closed_at=clock_timestamp()
+              UPDATE data_case SET revision=revision+1,
+                  closed_at=CASE WHEN :event='resolved' THEN clock_timestamp() END
               WHERE id=:case AND revision=:revision AND assignee=:actor
                 AND closed_at IS NULL
               RETURNING id,revision,duty,closed_at
             )
             INSERT INTO data_case_event
                 (case_id,revision,duty,kind,actor,reason,operation,created_at,inspection)
-              SELECT id,revision,duty,'resolved',:actor,:reason,:operation,
-                     closed_at,CAST(:proof AS jsonb)
+              SELECT id,revision,duty,:event,:actor,:reason,:operation,
+                     coalesce(closed_at,clock_timestamp()),CAST(:proof AS jsonb)
                 FROM done
               RETURNING created_at
         """),
@@ -199,6 +236,7 @@ async def decide(assignment: Assigned, case: UUID, request: Retry | Accept) -> R
                 actor=actor["actor"],
                 reason=request.reason,
                 proof=inspection,
+                event="returned" if isinstance(request, Return) else "resolved",
             ),
         )
         if not at:
@@ -226,6 +264,44 @@ async def decide(assignment: Assigned, case: UUID, request: Retry | Accept) -> R
             )
             if not queued:
                 raise AppException("reading_changed", 409)
+        elif isinstance(request, Return):
+            # Channel readers advance a cursor. Allocate their numbers in commit order.
+            if view.return_to == "knowfeed":
+                await db.execute(text("SELECT pg_advisory_xact_lock(4911,0)"))
+            saved = await db.scalar(
+                text("""
+              INSERT INTO reading_return
+                (operation,source,upload,arrival,problem,field,location,signature,snapshot)
+              SELECT :operation,a.operation,f.id,a.arrival,:problem,
+                     :field,:location,:signature,:snapshot
+                FROM reading_attempt a JOIN user_data_version v ON a.version_id=v.id
+                JOIN user_data_item i ON i.id=v.item_id
+                LEFT JOIN library_upload f ON f.subject=i.owner_subject
+                  AND f.batch=:batch AND f.item=:item AND f.state='saved'
+               WHERE a.operation=:source AND a.rendition_id=:result
+                 AND (a.arrival IS NOT NULL OR f.id IS NOT NULL)
+              RETURNING operation
+            """),
+                dict(
+                    **request.model_dump(),
+                    batch=view.batch,
+                    item=view.upload_item,
+                    signature=signature,
+                    result=source,
+                ),
+            )
+            if not saved:
+                raise AppException("reading_changed", 409)
+            # Retain every historic result and notify only its actual readers.
+            prior = await db.scalar(
+                text("""
+             UPDATE approved_reading SET current=false
+              WHERE rendition_id=:source AND current RETURNING version_id
+            """),
+                dict(source=source),
+            )
+            if prior:
+                await corrected(db, request.operation, prior, source, None)
         receipt = await decision_receipt(assignment, request.operation, signature)
         await db.commit()
         return receipt

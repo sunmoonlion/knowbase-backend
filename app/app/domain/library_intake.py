@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.domain.processing_order import Kind
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES, UserDataError, clean_name
 
 PART = 2 * 1024 * 1024
@@ -69,6 +70,26 @@ class IntakeReceipt(BaseModel):
     process: bool
 
 
+class RecentBatch(BaseModel):
+    batch: UUID
+    pending: int
+
+
+class Supplement(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    operation: UUID
+    answer: str = Field(min_length=1, max_length=240)
+
+
+class UploadRequest(BaseModel):
+    operation: UUID
+    source: UUID
+    kind: Kind
+    reason: str
+    pending: bool
+    reply: Supplement | None
+
+
 class Transfer(Manifest):
     item: UUID
     batch: UUID
@@ -80,6 +101,7 @@ class Transfer(Manifest):
     missing: list[int]
     expires_at: datetime
     receipt: IntakeReceipt | None
+    returns: list[UploadRequest] = Field(default_factory=list)
 
 
 class IntakeDecision(BaseModel):

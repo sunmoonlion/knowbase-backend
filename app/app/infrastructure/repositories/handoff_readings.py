@@ -100,15 +100,30 @@ async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
 async def _missing(
     db: AsyncSession, item: Item, version: Version, kind: Kind
 ) -> ReadingResult:
-    operation: UUID | None = await db.scalar(
-        text("""
-        SELECT operation FROM reading_attempt WHERE version_id=:v AND kind=:k
-        ORDER BY sequence DESC LIMIT 1
+    row = (
+        await db.execute(
+            text("""
+        SELECT a.operation,r.rendition_no AS returned FROM reading_attempt a
+        LEFT JOIN reading_return b ON b.source=a.operation
+        LEFT JOIN user_data_rendition r ON r.id=a.rendition_id
+          AND b.operation IS NOT NULL AND r.version_id=a.version_id
+          AND r.kind=a.kind AND r.processor_version=a.rule
+        WHERE a.version_id=:v AND a.kind=:k ORDER BY a.sequence DESC LIMIT 1
     """),
-        dict(v=version.id, k=kind),
-    )
-    if operation:
+            dict(v=version.id, k=kind),
+        )
+    ).one_or_none()
+    if row:
+        operation: UUID = row.operation
         latest = await reading_orders.progress(db, operation, version=None)
+        if row.returned and latest.status != "withdrawn":
+            return ReadingResult(
+                state="review",
+                reason="source",
+                operation=operation,
+                rule=latest.rule,
+                rendition_no=row.returned,
+            )
         return ReadingResult(
             state=latest.status
             if latest.status in ("withdrawn", "failed")

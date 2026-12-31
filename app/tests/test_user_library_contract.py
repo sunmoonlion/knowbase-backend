@@ -34,6 +34,7 @@ from app.domain.processing_order import (
     ProcessingProgress,
     PublicOriginalRead,
     ReferencesRead,
+    SourceReturn,
 )
 from app.domain.reading_reference import ReadingReference
 from app.interfaces.schemas import user_facts as facts
@@ -122,6 +123,7 @@ MODELS: tuple[type[BaseModel], ...] = (
     ProcessingProgress,
     HandoffItem,
     HandoffResult,
+    SourceReturn,
     resolution.PeriodRuleIn,
     resolution.DataRequest,  # 要哪份资料
     resolution.FactRequest,  # 要哪些数（SDD 0051）

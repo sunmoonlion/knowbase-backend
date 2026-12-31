@@ -45,6 +45,7 @@ from app.domain.processing_order import (
     HandoffResult,
     ProcessingOrder,
     ProcessingProgress,
+    SourceReturn,
 )
 from app.domain.public_access import PublicGate
 from app.domain.semantic_catalog import fingerprint
@@ -1031,6 +1032,12 @@ class UserRunService:
     ) -> ProcessingProgress:
         self._processor(caller)
         return await self.runs.withdraw_delivery(order, self.now())
+
+    async def source_returns(
+        self, caller: str, after: int, limit: int
+    ) -> list[SourceReturn]:
+        self._processor(caller)
+        return await self.runs.source_returns(after, limit)
 
     async def handoff_readings(self, caller: str, item: HandoffItem) -> HandoffResult:
         self._processor(caller)

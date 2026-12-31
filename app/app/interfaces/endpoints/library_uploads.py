@@ -15,6 +15,8 @@ from app.domain.library_intake import (
     IntakeDecision,
     IntakeReceipt,
     Manifest,
+    RecentBatch,
+    Supplement,
     Transfer,
 )
 from app.domain.recognition import Recognition
@@ -23,6 +25,7 @@ from app.domain.vocabulary import class_of
 from app.infrastructure.repositories import library_intake as intake
 from app.infrastructure.repositories import library_transfers as transfers
 from app.infrastructure.repositories.classification import catalog
+from app.infrastructure.repositories.reading_returns import supplement
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.user_data_errors import call
 from app.interfaces.endpoints.user_library_routes import (
@@ -41,7 +44,7 @@ Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
 
 
 @router.get("")
-async def recent(user: User, db: DB) -> list[UUID]:
+async def recent(user: User, db: DB) -> list[RecentBatch]:
     return await transfers.recent(db, user.subject)
 
 
@@ -49,6 +52,16 @@ async def recent(user: User, db: DB) -> list[UUID]:
 async def status(batch: UUID, user: User, db: DB, service: Library) -> list[Transfer]:
     return await call(
         lambda: transfers.read_batch(db, user.subject, batch, service.uploads)
+    )
+
+
+@router.post("/{batch}/{item}/returns/{request}")
+async def answer(
+    batch: UUID, item: UUID, request: UUID, user: User, db: DB, payload: Supplement
+) -> Supplement:
+    """本人从原批次补交该项的说明，在同一行查回，不派工。"""
+    return await call(
+        lambda: supplement(db, user.subject, batch, item, request, payload)
     )
 
 

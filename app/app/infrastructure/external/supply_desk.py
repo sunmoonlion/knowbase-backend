@@ -7,10 +7,32 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import ValidationError
 
-from app.application.dto.data_desk import Command, DeskResult
+from app.application.dto.data_desk import Command, DeskResult, Inspect
 from app.application.errors.exceptions import AppException, ServiceUnavailableError
 from app.domain.security import Principal
 from core.config import get_settings
+
+
+def _matches(command: Command, result: DeskResult) -> bool:
+    if result.app != "knowfeed":
+        return False
+    if not isinstance(command, Inspect):
+        return result.source_review is None
+    if len(result.items) != 1 or result.policy != command.policy:
+        return False
+    row = result.items[0]
+    if row.id != command.case_id or row.revision != command.revision:
+        return False
+    expected = row.kind == "return" and row.action == "detail"
+    if not expected:
+        return result.source_review is None
+    return (
+        result.source_review is not None
+        and result.source_id is not None
+        and row.assigned
+        and row.duty == result.current == "knowfeed.collect_ops"
+        and row.duty in result.assigned
+    )
 
 
 async def supply_request(
@@ -52,7 +74,7 @@ async def supply_request(
             raise AppException("supply_request_rejected", answer.status_code)
         if answer.status_code == 200 and command is not None:
             result = DeskResult.model_validate_json(answer.content)
-            if result.app == "knowfeed":
+            if _matches(command, result):
                 return result
     except (httpx.HTTPError, OSError, ValidationError):
         pass

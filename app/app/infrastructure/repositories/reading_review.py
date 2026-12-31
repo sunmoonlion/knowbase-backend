@@ -1,5 +1,6 @@
 """Assigned intake cases grant no private data access."""
 
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -7,7 +8,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import NotFoundError
-from app.domain.processing_order import processing_rules
+from app.domain.processing_order import Problem, processing_rules
 from app.domain.semantic_catalog import fingerprint
 from app.domain.statement_quality import Check, delivery_review, recorded_checks
 from app.domain.user_data import UserDataError
@@ -51,6 +52,19 @@ class Candidate(BaseModel):
     evidence: list[Evidence]
 
 
+class ReturnRecord(BaseModel):
+    operation: UUID
+    problem: Problem
+    field: str
+    location: str
+    reason: str
+    reply: UUID | None
+    answer: str | None
+
+
+Target = Literal["upload", "knowfeed"]
+
+
 class ReadingReview(BaseModel):
     case: UUID
     revision: int
@@ -64,6 +78,10 @@ class ReadingReview(BaseModel):
     public: bool
     failed: bool
     retryable: bool
+    batch: UUID | None
+    upload_item: UUID | None
+    return_to: Target | None
+    returned: ReturnRecord | None
     demands: list[UUID]
     candidate: Candidate | None
     snapshot: str
@@ -85,7 +103,8 @@ async def reading_review(
                r.processor_version,
                r.rendition_no, r.status, r.detail, a.operation, h.handoff,
                v.media_type,
-               (r.status='failed' AND i.current_version=v.version_no
+               f.batch,f.item AS upload_item,
+               (i.current_version=v.version_no AND a.grant_id IS NOT NULL
                 AND a.version_id=v.id AND a.kind=r.kind AND a.rule=r.processor_version
                 AND a.withdrawn_at IS NULL AND r.processor='knowfeed'
                 AND (g.revoked_at IS NULL OR g.revoke_reason='released')
@@ -101,17 +120,27 @@ async def reading_review(
                   WHERE newer.version_id=v.id
                   AND newer.kind=r.kind AND newer.sequence>a.sequence)
                 AND NOT EXISTS (SELECT FROM user_data_rendition newer
-                  WHERE newer.version_id=v.id
+                  WHERE newer.version_id=v.id AND newer.id<>r.id
                   AND newer.kind=r.kind AND (newer.status IN ('ready','pending')
                     OR NOT EXISTS (SELECT FROM reading_attempt proof
                       WHERE proof.rendition_id=newer.id AND proof.version_id=v.id
                         AND proof.kind=r.kind AND proof.rule=newer.processor_version)))
-               ) AS retryable
+               ) AS current_order
           FROM user_data_rendition r
           JOIN user_data_version v ON v.id=r.version_id
           JOIN user_data_item i ON i.id=v.item_id
           LEFT JOIN reading_attempt a ON a.rendition_id=r.id
           LEFT JOIN knowledge_arrival h ON h.id=a.arrival
+          LEFT JOIN LATERAL (
+            SELECT (array_agg(batch))[1] AS batch,(array_agg(item))[1] AS item
+              FROM library_upload
+             WHERE subject=i.owner_subject AND state='saved'
+               AND receipt->>'action' IN ('new','append')
+               AND receipt->>'material_id'=i.id::text
+               AND receipt->>'version_no'=v.version_no::text
+               AND manifest->>'sha256'=v.sha256
+            HAVING count(*)=1
+          ) f ON i.content_origin='upload'
           LEFT JOIN user_data_use u ON u.id=a.basis
           LEFT JOIN user_data_run_grant g ON g.id=a.grant_id
          WHERE r.id=:r AND i.deleted_at IS NULL AND i.disabled_at IS NULL
@@ -140,12 +169,43 @@ async def reading_review(
         if receipt.operation
         else (None, None)
     )
+    record = (
+        (
+            await db.execute(
+                text("""
+       SELECT b.operation,b.problem,b.field,b.location,e.reason,
+              b.reply,s.reason AS answer
+         FROM reading_return b JOIN data_case_event e ON e.operation=b.operation
+         LEFT JOIN data_case_event s ON s.operation=b.reply
+        WHERE b.source=:source AND e.case_id=:case
+    """),
+                dict(source=receipt.operation, case=case),
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    returned = ReturnRecord.model_validate(record) if record else None
+    eligible = bool(receipt.current_order) and (
+        processing_rules(receipt.media_type).get(receipt.kind)
+        == receipt.processor_version
+    )
+    target: Target | None = None
+    if eligible and not returned and not candidate:
+        if receipt.batch:
+            target = "upload"
+        elif receipt.handoff:
+            target = "knowfeed"
     snapshot = fingerprint(
         [
             str(case),
             revision,
             str(receipt.operation),
             receipt.original,
+            str(receipt.batch),
+            str(receipt.upload_item),
+            str(receipt.handoff),
+            returned.model_dump(mode="json") if returned else None,
             receipt.rendition_no,
             receipt.processor_version,
             receipt.status,
@@ -173,9 +233,13 @@ async def reading_review(
         handoff=receipt.handoff,
         public=public,
         failed=receipt.status == "failed",
-        retryable=bool(receipt.retryable)
-        and processing_rules(receipt.media_type).get(receipt.kind)
-        == receipt.processor_version,
+        batch=receipt.batch,
+        upload_item=receipt.upload_item,
+        returned=returned,
+        return_to=target,
+        retryable=eligible
+        and receipt.status == "failed"
+        and (returned is None or returned.reply is not None),
         checks=checks,
         evidence=evidence,
     )

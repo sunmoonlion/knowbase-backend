@@ -99,7 +99,9 @@ async def preview(
         text("""
        SELECT DISTINCT ON (a.kind) a.*,u.withdrawn_at AS revoked,
               r.id,r.detail,r.rendition_no,r.status,r.processor_version,
-              r.created_at AS recorded
+              r.created_at AS recorded,
+              EXISTS(SELECT FROM reading_return b WHERE b.source=a.operation
+                     AND b.reply IS NULL) AS returned
          FROM reading_attempt a JOIN user_data_use u ON u.id=a.basis
          LEFT JOIN user_data_rendition r ON r.id=a.rendition_id
            AND r.version_id=a.version_id AND r.kind=a.kind
@@ -148,6 +150,9 @@ async def preview(
                 if item.can_withdraw
                 else "withdrawn"
             )
+        elif a and a.returned:
+            item.status = "unconfirmed"
+            item.reason = "source_return"
         elif r:
             item.rendition_no = r.rendition_no
             item.updated_at = r.created_at

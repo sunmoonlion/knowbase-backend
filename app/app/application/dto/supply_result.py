@@ -34,7 +34,7 @@ class SuppliedReading(BaseModel):
     ]
     rule: str | None
     rendition_no: int | None = Field(strict=True, ge=1)
-    reason: Literal["evidence", "balance", "mapping", "fields"] | None
+    reason: Literal["evidence", "balance", "mapping", "fields", "source"] | None
     missing: list[str]
 
     @model_validator(mode="after")

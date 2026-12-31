@@ -11,6 +11,29 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 Kind = Literal["text", "pages", "table"]
 
 
+Problem = Literal["damaged", "content", "format"]
+
+
+class SourceReturn(BaseModel):
+    """Locate a KnowFeed handoff without authorizing another fetch."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    sequence: int = Field(gt=0, strict=True)
+    operation: UUID
+    source: UUID
+    handoff: UUID
+    material_id: UUID
+    version_no: int = Field(gt=0, strict=True)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    kind: Kind
+    rule: str = Field(min_length=1, max_length=40)
+    field: str = Field(min_length=1, max_length=128)
+    problem: Problem
+    location: str = Field(min_length=1, max_length=240)
+    reason: str = Field(min_length=1, max_length=240)
+
+
 class ProcessingOrder(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -100,7 +123,7 @@ class ReadingResult(BaseModel):
     rule: str | None = Field(default=None, min_length=1, max_length=80)
     rendition_no: int | None = Field(default=None, ge=1, strict=True)
     sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    reason: Literal["evidence", "balance", "mapping", "fields"] | None = None
+    reason: Literal["evidence", "balance", "mapping", "fields", "source"] | None = None
     missing: tuple[str, ...] = ()
 
     @model_validator(mode="after")
