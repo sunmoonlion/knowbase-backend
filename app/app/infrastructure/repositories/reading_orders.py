@@ -58,13 +58,20 @@ async def pending(db: AsyncSession, limit: int) -> list[ProcessingOrder]:
     rows = await db.execute(
         text("""
         SELECT i.owner_subject AS owner, v.item_id::text AS material_id,
-               v.version_no, a.operation, a.kind, a.rule
-          FROM reading_attempt a JOIN user_data_use u ON u.id=a.basis
+               v.version_no, a.operation, a.kind, a.rule, h.handoff
+          FROM reading_attempt a
           JOIN user_data_version v ON v.id=a.version_id
           JOIN user_data_item i ON i.id=v.item_id
-         WHERE a.grant_id IS NULL AND a.withdrawn_at IS NULL AND u.withdrawn_at IS NULL
-           AND i.content_origin='upload' AND i.owner_subject=u.subject
-           AND u.item_id=v.item_id AND u.version_no=v.version_no
+          LEFT JOIN user_data_use u ON u.id=a.basis
+          LEFT JOIN knowledge_arrival h ON h.id=a.arrival
+         WHERE a.grant_id IS NULL AND a.withdrawn_at IS NULL
+           AND ((i.content_origin='upload' AND a.arrival IS NULL)
+             OR (a.review IS NOT NULL AND i.content_origin IN ('disclosure','collected')
+              AND h.owner=i.owner_subject AND h.version_id=v.id AND h.sha256=v.sha256
+              AND h.decision <> 'review'))
+           AND ((i.content_origin='disclosure' AND a.basis IS NULL)
+             OR (u.subject=i.owner_subject AND u.item_id=v.item_id
+              AND u.version_no=v.version_no AND u.withdrawn_at IS NULL))
            AND i.deleted_at IS NULL AND i.disabled_at IS NULL AND i.purged_at IS NULL
          ORDER BY a.created_at,a.operation LIMIT :n
     """),
@@ -358,6 +365,23 @@ async def _record_arrival(
     )
     if not arrival:
         raise denied("outside_consent", "check the delivery receipt")
+    # A reviewer may queue a new operation only on a proven failure. A handoff
+    # on its own never authorizes a second order.
+    if await db.scalar(
+        text("""
+        SELECT 1 FROM reading_attempt
+         WHERE operation=:op AND arrival=:arrival AND review IS NOT NULL
+           AND version_id=:v AND kind=:kind AND rule=:rule
+    """),
+        dict(
+            op=order.operation,
+            arrival=arrival,
+            v=version.id,
+            kind=order.kind,
+            rule=order.rule,
+        ),
+    ):
+        return
     basis = None
     if material.content_origin == "collected":
         basis = await db.scalar(

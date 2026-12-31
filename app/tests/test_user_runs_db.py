@@ -1903,13 +1903,16 @@ async def test_legacy_processing_upgrade_leaves_unknown_grant_out_of_queue(world
 
     target = next((ROOT / "alembic/versions").glob("*_0050_reading_attempt.py"))
 
-    arrival = next((ROOT / "alembic/versions").glob("*_0051_arrival_readings.py"))
+    chain = [target] + [
+        next((ROOT / "alembic/versions").glob(f"*_{number:04d}_*.py"))
+        for number in (51, 52, 53)
+    ]
 
     async def migrate(direction):
         async with world.db() as session, session.begin():
             await (await session.connection()).run_sync(
                 _run,
-                [target, arrival] if direction == "upgrade" else [arrival, target],
+                chain if direction == "upgrade" else chain[::-1],
                 direction,
             )
 

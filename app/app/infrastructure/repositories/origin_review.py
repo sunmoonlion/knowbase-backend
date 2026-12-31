@@ -118,7 +118,7 @@ class Assigned:
     db: AsyncSession
     operator: Principal
 
-    def _actor(self) -> dict[str, object]:
+    def actor_scope(self) -> dict[str, object]:
         user = self.operator
         if (
             user.app != "knowbase"
@@ -147,7 +147,7 @@ class Assigned:
             AND u.issuer=:issuer AND u.subject=:subject
           FOR UPDATE OF c FOR SHARE OF u
         """),
-                {**self._actor(), "case": case, "state": state},
+                {**self.actor_scope(), "case": case, "state": state},
             )
         ).one_or_none()
         if not row:
@@ -200,7 +200,7 @@ class Assigned:
              AND u.issuer=:issuer AND u.subject=:subject AND u.surface='admin'
              AND u.organization='sunmoon-staff'
         """),
-                {**self._actor(), "op": operation},
+                {**self.actor_scope(), "op": operation},
             )
         ).one_or_none()
         if not row:

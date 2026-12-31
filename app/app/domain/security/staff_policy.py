@@ -49,6 +49,12 @@ ACTIONS = {
     "quality_case": [
         "knowbase.intake"
     ],
+    "quality_retry": [
+        "knowbase.intake"
+    ],
+    "quality_receipt": [
+        "knowbase.intake"
+    ],
     "origin_case": [
         "knowbase.intake"
     ],
@@ -156,4 +162,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "f07e792ac24b2cd9680bc86e33ef1173c1277d55873432e0048696f478e4a79a"
+VERSION = "59d6c94440a9cee3c98f9e9e20ab558371effe9f8eb2985c97722a5f13b8f309"
