@@ -43,11 +43,14 @@ from app.infrastructure.repositories.classification_admin import (
     Publication,
 )
 from app.infrastructure.repositories.origin_review import Assigned, OriginReview
-from app.infrastructure.repositories.reading_retry import (
+from app.infrastructure.repositories.reading_decision import (
+    Accept,
+    Acceptance,
+    Result,
     Retry,
     RetryReceipt,
-    retry_reading,
-    retry_receipt,
+    decide,
+    decision_receipt,
 )
 from app.infrastructure.repositories.reading_review import ReadingReview, reading_review
 from app.infrastructure.storage.postgres import get_db_session
@@ -418,18 +421,22 @@ async def quality_case(
     return await _call(lambda: reading_review(Assigned(db, user), case, revision))
 
 
-@router.post("/quality/cases/{case}/retry")
-async def quality_retry(
-    case: UUID, request: Retry, user: Viewer, db: DB
-) -> RetryReceipt:
+@router.post("/quality/cases/{case}/retry", response_model=RetryReceipt)
+async def quality_retry(case: UUID, request: Retry, user: Viewer, db: DB) -> Result:
     """当前领办人从质检详情仅补做原来明确失败的一种读法。"""
-    return await _call(lambda: retry_reading(Assigned(db, user), case, request))
+    return await _call(lambda: decide(Assigned(db, user), case, request))
 
 
-@router.get("/quality/retries/{operation}")
-async def quality_receipt(operation: UUID, user: Viewer, db: DB) -> RetryReceipt:
-    """经办人在入库工作台按原决定号查回补做受理凭据。"""
-    return await _call(lambda: retry_receipt(Assigned(db, user), operation))
+@router.post("/quality/cases/{case}/accept", response_model=Acceptance)
+async def quality_accept(case: UUID, request: Accept, user: Viewer, db: DB) -> Result:
+    """当前领办人从原异常核验后续合格读法，只办结本项。"""
+    return await _call(lambda: decide(Assigned(db, user), case, request))
+
+
+@router.get("/quality/decisions/{operation}")
+async def quality_receipt(operation: UUID, user: Viewer, db: DB) -> Result:
+    """经办人在入库工作台按原决定号查回质检凭据。"""
+    return await _call(lambda: decision_receipt(Assigned(db, user), operation))
 
 
 # Only the current assignee in the intake desk can compare source evidence.

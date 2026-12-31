@@ -3,13 +3,29 @@
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import NotFoundError
 from app.domain.processing_order import processing_rules
-from app.domain.statement_quality import Check, recorded_checks
-from app.domain.user_library import PUBLIC_OWNER
+from app.domain.semantic_catalog import fingerprint
+from app.domain.statement_quality import Check, delivery_review, recorded_checks
+from app.domain.user_data import UserDataError
+from app.domain.user_facts import batch_digest
+from app.domain.user_library import PUBLIC_OWNER, processing_use
+from app.infrastructure.models.user_data import ApprovedReading
+from app.infrastructure.repositories import reading_content
 from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.standard_fields import (
+    Item,
+    Table,
+    Version,
+    stored_rows,
+    stored_values,
+)
+from app.infrastructure.repositories.standard_recalculation import valid_source
+from app.infrastructure.repositories.statement_tables import for_item
+from app.infrastructure.repositories.user_library import item_description
 
 
 class Evidence(BaseModel):
@@ -26,6 +42,15 @@ class Evidence(BaseModel):
     line: int | None
 
 
+class Candidate(BaseModel):
+    operation: UUID
+    rendition: int
+    rule: str
+    verified: bool
+    checks: list[Check]
+    evidence: list[Evidence]
+
+
 class ReadingReview(BaseModel):
     case: UUID
     revision: int
@@ -39,6 +64,10 @@ class ReadingReview(BaseModel):
     public: bool
     failed: bool
     retryable: bool
+    demands: list[UUID]
+    candidate: Candidate | None
+    snapshot: str
+    fields: list[str]
     checks: list[Check]
     evidence: list[Evidence]
 
@@ -52,6 +81,7 @@ async def reading_review(
         await db.execute(
             text("""
         SELECT i.owner_subject, i.content_origin, v.version_no, r.kind,
+               v.id AS version_id, i.id AS item_id, v.sha256 AS original,
                r.processor_version,
                r.rendition_no, r.status, r.detail, a.operation, h.handoff,
                v.media_type,
@@ -96,7 +126,65 @@ async def reading_review(
     public = (
         receipt.content_origin == "disclosure" and receipt.owner_subject == PUBLIC_OWNER
     )
-    checks = recorded_checks(receipt.detail) if public else []
+    checks, evidence = await _evidence(db, key, receipt.detail, public)
+    fields = sorted(
+        {code for c in checks if c.passed is not True for code in [*c.rows, *c.missing]}
+    ) or [receipt.kind]
+    demands, impact = await _impact(
+        db, receipt.item_id, receipt.version_id, receipt.version_no
+    )
+    candidate, digest = (
+        await _candidate(
+            db, receipt.version_id, receipt.kind, receipt.rendition_no, public
+        )
+        if receipt.operation
+        else (None, None)
+    )
+    snapshot = fingerprint(
+        [
+            str(case),
+            revision,
+            str(receipt.operation),
+            receipt.original,
+            receipt.rendition_no,
+            receipt.processor_version,
+            receipt.status,
+            receipt.detail,
+            [row.model_dump(mode="json") for row in evidence],
+            fields,
+            impact,
+            digest,
+            candidate.model_dump(mode="json") if candidate else None,
+        ]
+    )
+    return ReadingReview(
+        case=case,
+        fields=fields,
+        demands=demands,
+        candidate=candidate,
+        snapshot=snapshot,
+        revision=revision,
+        origin=receipt.content_origin,
+        version=receipt.version_no,
+        kind=receipt.kind,
+        rule=receipt.processor_version,
+        rendition=receipt.rendition_no,
+        operation=receipt.operation,
+        handoff=receipt.handoff,
+        public=public,
+        failed=receipt.status == "failed",
+        retryable=bool(receipt.retryable)
+        and processing_rules(receipt.media_type).get(receipt.kind)
+        == receipt.processor_version,
+        checks=checks,
+        evidence=evidence,
+    )
+
+
+async def _evidence(
+    db: AsyncSession, key: UUID, detail: dict[str, object], public: bool
+) -> tuple[list[Check], list[Evidence]]:
+    checks = recorded_checks(detail) if public else []
     evidence: list[Evidence] = []
     if checks:
         indices = {
@@ -116,21 +204,127 @@ async def reading_review(
             dict(r=key, indices=sorted(indices)),
         )
         evidence = [Evidence.model_validate(r) for r in rows.mappings()]
-    return ReadingReview(
-        case=case,
-        revision=revision,
-        origin=receipt.content_origin,
-        version=receipt.version_no,
-        kind=receipt.kind,
-        rule=receipt.processor_version,
-        rendition=receipt.rendition_no,
-        operation=receipt.operation,
-        handoff=receipt.handoff,
-        public=public,
-        failed=receipt.status == "failed",
-        retryable=bool(receipt.retryable)
-        and processing_rules(receipt.media_type).get(receipt.kind)
-        == receipt.processor_version,
+    return checks, evidence
+
+
+async def _impact(
+    db: AsyncSession, item: UUID, version: UUID, number: int
+) -> tuple[list[UUID], str]:
+    # Show only original demand IDs. Keep the beneficiary and confirmation item private.
+    refs = await db.scalars(
+        text("""
+        SELECT ref FROM user_data_holding WHERE item_id=:item AND version_no=:number
+         AND basis='reference' AND ended_at IS NULL AND ref LIKE 'demand:%'
+        UNION
+        SELECT evidence#>>'{provenance,item_ref}' FROM knowledge_arrival
+          WHERE version_id=:version AND decision<>'review'
+          AND evidence#>>'{provenance,item_ref}' LIKE 'demand:%'
+        ORDER BY 1
+    """),
+        dict(item=item, version=version, number=number),
+    )
+    retained = list(refs)
+    demands = set()
+    for ref in retained:
+        key, _, part = ref.removeprefix("demand:").partition(":")
+        if part:
+            try:
+                demands.add(UUID(key))
+            except ValueError:
+                continue
+    return sorted(demands), fingerprint(retained)
+
+
+async def _candidate(
+    db: AsyncSession, vid: UUID, kind: str, prior: int, public: bool
+) -> tuple[Candidate | None, str | None]:
+    row = (
+        await db.execute(
+            select(Item, Version, Table, ApprovedReading.operation)
+            .select_from(Version)
+            .join(Item, Item.id == Version.item_id)
+            .join(Table, Table.version_id == Version.id)
+            .join(ApprovedReading, ApprovedReading.rendition_id == Table.id)
+            .where(
+                Version.id == vid,
+                Item.current_version == Version.version_no,
+                Table.kind == kind,
+                Table.status == "ready",
+                Table.rendition_no > prior,
+                ApprovedReading.current,
+            )
+            .with_for_update(read=True)
+        )
+    ).one_or_none()
+    if not row:
+        return None, None
+    item, version, result, operation = row
+    if public:
+        live = await valid_source(db, version, item, result)
+    else:
+        live = await db.scalar(
+            text("""
+            SELECT 1 FROM reading_attempt a
+            JOIN user_data_use u ON u.id=a.basis AND u.item_id=:item
+              AND u.subject=:owner AND u.version_no=:number
+              AND u.use=:purpose AND u.withdrawn_at IS NULL
+            JOIN user_data_run_grant g ON g.id=a.grant_id
+            WHERE a.operation=:operation AND a.rendition_id=:result
+                AND a.version_id=:version
+                AND a.kind=:kind AND a.rule=:rule AND a.withdrawn_at IS NULL
+                AND (g.revoked_at IS NULL OR g.revoke_reason='released')
+            FOR SHARE OF a,u,g
+        """),
+            dict(
+                item=item.id,
+                owner=item.owner_subject,
+                number=version.version_no,
+                purpose=processing_use(str(vid)),
+                operation=operation,
+                result=result.id,
+                version=vid,
+                kind=kind,
+                rule=result.processor_version,
+            ),
+        )
+    if not live:
+        return None, None
+    digest = await _verified(db, item, version, result)
+    checks, evidence = await _evidence(db, result.id, result.detail, public)
+    return Candidate(
+        operation=operation,
+        rendition=result.rendition_no,
+        rule=result.processor_version,
+        verified=digest is not None,
         checks=checks,
         evidence=evidence,
-    )
+    ), digest
+
+
+async def _verified(
+    db: AsyncSession, item: Item, version: Version, result: Table
+) -> str | None:
+    if result.kind != "table":
+        reason, _ = await reading_content.review(db, item, version, result)
+        return result.sha256 if reason is None else None
+    if not result.sha256:
+        return None
+    raw, issues = await stored_rows(db, result, item, version)
+    values = await stored_values(db, result, item, version)
+    reason, _ = delivery_review(result.detail, raw, values, issues, None)
+    if reason:
+        return None
+    # Balance checks alone cannot detect a changed income field. Reapply the
+    # applicable rules and pin every observation, including private evidence.
+    policy = await for_item(db, item)
+    try:
+        mapped = policy.map(raw, item_description(item))
+    except UserDataError:
+        return None
+    if (
+        mapped.issues != issues
+        or len(values) != len(mapped.facts)
+        or set(values) != set(mapped.facts)
+    ):
+        return None
+    return fingerprint([result.sha256, result.detail, batch_digest(raw, mapped.facts)])

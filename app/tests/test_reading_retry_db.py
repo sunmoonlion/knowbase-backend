@@ -17,10 +17,11 @@ from test_user_facts_db import world as world
 from app.application.errors.exceptions import AppException, NotFoundError
 from app.domain.user_data import UserDataError
 from app.infrastructure.repositories.origin_review import Assigned
-from app.infrastructure.repositories.reading_retry import (
+from app.infrastructure.repositories.reading_decision import (
     Retry,
-    retry_reading,
-    retry_receipt,
+    RetryReceipt,
+    decide,
+    decision_receipt,
 )
 from app.infrastructure.repositories.reading_review import reading_review
 
@@ -93,7 +94,9 @@ def request(order):
 
 async def submit(db, actor, case, decision):
     async with db() as session:
-        return await retry_reading(Assigned(session, actor), case, decision)
+        receipt = await decide(Assigned(session, actor), case, decision)
+        assert isinstance(receipt, RetryReceipt)
+        return receipt
 
 
 @pytest.mark.parametrize("origin", ["upload", "disclosure", "collected"])
@@ -124,11 +127,12 @@ async def test_simultaneous_approval_keeps_the_handoff_and_queues_one_kind(
     assert conflict.value.status_code == 409
     async with db() as session:
         assert (
-            await retry_receipt(Assigned(session, actor), decision.operation) == first
+            await decision_receipt(Assigned(session, actor), decision.operation)
+            == first
         )
         other = actor.model_copy(update=dict(subject="other"))
         with pytest.raises(NotFoundError):
-            await retry_receipt(Assigned(session, other), decision.operation)
+            await decision_receipt(Assigned(session, other), decision.operation)
     [queued] = await world.runs.pending_processing("knowfeed")
     assert queued == order.model_copy(update=dict(operation=first.queued))
     assert queued.operation != order.operation
@@ -254,7 +258,8 @@ async def test_reviewed_retry_round_trip_and_withdrawal(db, world, monkeypatch):
     with pytest.raises(DBAPIError, match="cannot discard reading retry evidence"):
         await migrate("downgrade")
     async with db() as session:
-        saved = await retry_receipt(Assigned(session, actor), decision.operation)
+        saved = await decision_receipt(Assigned(session, actor), decision.operation)
+    assert isinstance(saved, RetryReceipt)
     assert saved.queued == queued.operation and saved.status == "withdrawn"
     assert await sql(db, "SELECT count(*) FROM user_data_rendition") == 1
     assert await sql(db, "SELECT count(*) FROM reading_attempt") == 2

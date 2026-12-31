@@ -62,7 +62,7 @@ async def valid_source(
           ON h.id=a.arrival AND h.version_id=a.version_id
         JOIN user_data_run_grant g ON g.id=a.grant_id
         WHERE a.version_id=:v AND a.rendition_id::text=:root
-          AND a.kind='table' AND a.withdrawn_at IS NULL
+          AND a.kind=:kind AND a.withdrawn_at IS NULL
           AND h.owner=:owner AND h.decision<>'review' AND h.sha256=:original
           AND (g.revoked_at IS NULL OR g.revoke_reason='released')
         FOR SHARE OF a,h,g
@@ -70,6 +70,7 @@ async def valid_source(
             dict(
                 v=version.id,
                 root=root,
+                kind=table.kind,
                 owner=item.owner_subject,
                 original=version.sha256,
             ),

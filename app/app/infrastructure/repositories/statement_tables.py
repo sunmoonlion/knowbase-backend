@@ -11,10 +11,11 @@ from app.domain.standard_rule import Rule
 from app.domain.statement_mapping import RULE, Mapped
 from app.domain.user_data import not_found
 from app.domain.user_facts import RawFact
-from app.domain.user_library import Rendition
+from app.domain.user_library import PUBLIC_OWNER, Rendition
 from app.infrastructure.models.user_data import (
     UserDataFact,
     UserDataFactRaw,
+    UserDataItem,
     UserDataRendition,
     UserDataVersion,
 )
@@ -47,6 +48,12 @@ async def policy(db: AsyncSession) -> Policy:
     )
     entries = tuple(Effective(r.operation, Rule.model_validate(r.rule)) for r in rows)
     return Policy(await current_rule(db), entries)
+
+
+async def for_item(db: AsyncSession, item: UserDataItem) -> Policy:
+    if item.owner_subject == PUBLIC_OWNER and item.content_origin == "disclosure":
+        return await policy(db)
+    return Policy()
 
 
 async def lock_policy(db: AsyncSession) -> None:

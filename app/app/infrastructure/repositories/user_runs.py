@@ -458,13 +458,7 @@ class SqlUserRunRepository:
             )
             if not item or item.disabled_at or item.purged_at or item.deleted_at:
                 raise not_found()
-            # The published scope covers public disclosure tables only.
-            policy = (
-                await statement_tables.policy(session)
-                if item.owner_subject == PUBLIC_OWNER
-                and item.content_origin == "disclosure"
-                else statement_tables.Policy()
-            )
+            policy = await statement_tables.for_item(session, item)
             rendition, mapped = policy.render(rendition, raw, item_description(item))
             row, created, selected = await self._record_result(
                 session, grant_id, rendition
