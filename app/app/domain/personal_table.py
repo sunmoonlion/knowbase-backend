@@ -6,6 +6,8 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.statement_quality import Check
+
 
 class TableWindow(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -62,6 +64,7 @@ class TablePage(BaseModel):
     table_sha256: str
     processor_version: str
     quality_passed: bool | None
+    checks: list[Check]
     layer: Literal["raw", "standard"]
     source_of: UUID | None
     rows: list[TableRow]

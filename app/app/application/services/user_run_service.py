@@ -42,6 +42,7 @@ from app.domain.method_reads import (
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.processing_order import ProcessingOrder, ProcessingProgress
 from app.domain.public_access import PublicGate
+from app.domain.statement_quality import assessment
 from app.domain.user_data import (
     FormatView,
     UserDataError,
@@ -64,7 +65,6 @@ from app.domain.user_facts import (
     check_batch,
     compute_metric,
     previous_year,
-    quality,
 )
 from app.domain.user_library import (
     PLATFORM_KINDS,
@@ -1172,7 +1172,6 @@ class UserRunService:
             raise not_found()
         raw, standard = check_batch(raw, standard)
         now = self.now()
-        checks = quality(standard)
         return await self.runs.add_fact_batch(
             Rendition(
                 id=self.new_id(),
@@ -1188,10 +1187,7 @@ class UserRunService:
                     "chart_version": CHART_VERSION,
                     "raw_rows": len(raw),
                     "standard_rows": len(standard),
-                    "quality": checks,
-                    "quality_passed": all(c["passed"] for c in checks)
-                    if checks
-                    else None,
+                    **assessment(raw, standard),
                 },
                 ready_at=now,
             ),

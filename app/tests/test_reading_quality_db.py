@@ -1,0 +1,195 @@
+"""Real statement checks, visible receipts, and intake assignment boundaries."""
+
+from dataclasses import replace
+from decimal import Decimal
+
+import pytest
+import test_user_facts_db as facts
+from sqlalchemy.exc import DBAPIError
+from test_drop_legacy_data_db import _run
+from test_durable_delivery_db import ROOT, sql
+from test_durable_delivery_db import db as db
+from test_origin_review_db import assigned
+from test_user_facts_db import world as world
+
+from app.application.errors.exceptions import (
+    AppException,
+    ForbiddenError,
+    NotFoundError,
+)
+from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.reading_review import reading_review
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["currency", "missing", "failed", "unit", "source", "period", "scope", "complete"],
+)
+async def test_assessment(world, db, monkeypatch, case):
+    source = facts.statements
+
+    def rows(*args, **kw):
+        raw, standard = source(*args, **kw)
+        raw.append(replace(raw[3], label="负债和所有者权益总计", page=85))
+        standard.append(
+            replace(standard[3], code="BS.TOTAL_LIABILITIES_EQUITY", derived_from=(6,))
+        )
+        if case == "currency":
+            raw[5] = replace(raw[5], currency="USD")
+            standard[5] = replace(standard[5], currency="USD")
+        elif case == "missing":
+            standard.pop(5)
+        elif case == "unit":
+            raw[5] = replace(raw[5], unit="股")
+        elif case == "source":
+            raw[5] = replace(raw[5], value=None)
+        elif case == "period":
+            raw[5] = replace(raw[5], period_end=facts.Y2024)
+        elif case == "scope":
+            raw[5] = replace(raw[5], consolidation="parent")
+        return raw, standard
+
+    monkeypatch.setattr(facts, "statements", rows)
+    _, _, table = await world.publish("600519.SH", 1500, 300, 1300, ok=case != "failed")
+    count = await sql(
+        db,
+        "SELECT count(*) FROM data_case WHERE source_id=:r AND closed_at IS NULL",
+        r=table.id,
+    )
+    check, total = table.detail["quality"]
+    assert total["passed"] is True and Decimal(total["diff"]) == 0
+    if case == "complete":
+        assert table.detail["quality_passed"] is True and check["passed"] is True
+        assert count == 0
+        return
+    assert count == 1
+    assert table.detail["quality_passed"] is (False if case == "failed" else None)
+    if case == "failed":
+        assert Decimal(check["diff"]) == 1_000_000
+    else:
+        assert check["diff"] is None and check["passed"] is None
+        if case == "missing":
+            assert check["missing"] == ["BS.TOTAL_EQUITY"]
+        else:
+            assert check["issues"] == [case]
+
+
+async def test_assigned_quality_is_pinned_and_checked_on_each_open(
+    db, world, monkeypatch
+):
+    m, _, _ = await world.publish("600519.SH", 1500, 300, 1300, ok=False)
+    case, actor = await assigned(db, monkeypatch, "reading_quality")
+
+    async def open_as(operator, rev=2):
+        async with db() as session, session.begin():
+            return await reading_review(Assigned(session, operator), case, rev)
+
+    with pytest.raises(ForbiddenError):
+        await open_as(actor.model_copy(update={"roles": ("knowbase.supervisor",)}))
+    with pytest.raises(AppException) as stale:
+        await open_as(actor, 1)
+    assert stale.value.status_code == 409
+    with pytest.raises(NotFoundError):
+        await open_as(actor.model_copy(update={"subject": "other"}))
+    detail = await open_as(actor)
+    assert detail.public and detail.version == 1 and detail.rendition == 1
+    assert detail.operation and detail.handoff
+    assert detail.checks[0].passed is False
+    assert len(detail.evidence) == 3
+    assert detail.evidence[0].label == "资产总计" and detail.evidence[0].page == 84
+    assert Decimal(detail.evidence[0].raw) == 1000
+    assert Decimal(detail.evidence[0].value) == 10000000
+    await sql(db, "UPDATE user_data_item SET disabled_at=now() WHERE id=:id", id=m.id)
+    with pytest.raises(NotFoundError):
+        await open_as(actor)
+    await sql(
+        db,
+        "UPDATE auth_user SET session_epoch=session_epoch+1 WHERE id=:id",
+        id=actor.actor_id,
+    )
+    with pytest.raises(NotFoundError):
+        await open_as(actor)
+    assert await sql(db, "SELECT count(*) FROM data_case_event") == 1
+
+
+async def test_review_upgrade_preserves_prior_receipts_and_refuses_loss(db, world):
+    target = next((ROOT / "alembic/versions").glob("*_0052_reading_quality.py"))
+
+    async def migrate(direction):
+        async with db() as session, session.begin():
+            await (await session.connection()).run_sync(_run, [target], direction)
+
+    await migrate("downgrade")
+    await migrate("upgrade")
+    await migrate("downgrade")
+    _, _, table = await world.publish("600519.SH", 1500, 300, 1300, ok=False)
+    assert await sql(db, "SELECT count(*) FROM data_case") == 0
+    await migrate("upgrade")
+    assert (
+        await sql(db, "SELECT count(*) FROM data_case WHERE source_id=:id", id=table.id)
+        == 1
+    )
+    with pytest.raises(DBAPIError, match="cannot discard reading review evidence"):
+        await migrate("downgrade")
+    assert (
+        await sql(
+            db, "SELECT sha256 FROM user_data_rendition WHERE id=:id", id=table.id
+        )
+        == table.sha256
+    )
+    assert await sql(db, "SELECT count(*) FROM data_case_event") == 1
+
+
+async def test_private_assignment_does_not_disclose_values_or_raw_positions(
+    db, world, monkeypatch
+):
+    from reading_support import choose, claim
+
+    item, _ = await world.lib.upload("alice", "private.pdf", b"%PDF-1.7\nprivate")
+    await world.lib.consent_processing(
+        "alice", item.id, 1, await choose(world.lib, "alice", item.id, 1, "table")
+    )
+    grant = await claim(world.runs, item.id, "table")
+    raw, standard = facts.statements(1500, 300, 1300, ok=False)
+
+    async def write():
+        return await world.runs.write_facts(
+            "knowfeed", grant.id, "periodic-statements-4", raw, standard
+        )
+
+    receipt = await write()
+    assert (await write()).id == receipt.id
+    case, actor = await assigned(db, monkeypatch, "reading_quality")
+    async with db() as session, session.begin():
+        detail = await reading_review(Assigned(session, actor), case, 2)
+    assert detail.operation and detail.kind == "table" and detail.version == 1
+    assert not detail.public and not detail.evidence and not detail.checks
+    assert "private.pdf" not in detail.model_dump_json()
+    assert await sql(db, "SELECT count(*) FROM data_case") == 1
+    assert await sql(db, "SELECT count(*) FROM user_data_read") == 0
+
+
+def test_supply_membership_routes_the_desk_without_granting_a_knowbase_job():
+    from app.infrastructure.security.staff import active_roles
+
+    org = "sunmoon-staff"
+    role = dict(owner=org, isEnabled=True, roles=[], groups=[])
+    user = dict(
+        owner=org,
+        name="examiner",
+        id="subject",
+        isAdmin=False,
+        isForbidden=False,
+        roles=[
+            dict(role, name="knowbase.intake"),
+            dict(role, name="knowfeed.collect_ops"),
+            dict(role, name="knowfeed.supervisor", groups=["indirect"]),
+            dict(role, name="knowbase.supervisor", isEnabled=False),
+        ],
+    )
+    args = dict(organization=org, subject=user["id"], name=user["name"])
+    assert active_roles(user, **args) == ("knowbase.intake",)
+    assert active_roles(user, **args, desk=True) == (
+        "knowbase.intake",
+        "knowfeed.collect_ops",
+    )

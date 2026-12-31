@@ -28,7 +28,7 @@ from app.infrastructure.repositories import auth_user
 from app.infrastructure.repositories.origin_review import OriginReview
 
 
-async def assigned(db, monkeypatch):
+async def assigned(db, monkeypatch, state="origin_review"):
     monkeypatch.setattr(
         auth_user, "get_postgres", lambda: SimpleNamespace(session_factory=db)
     )
@@ -62,7 +62,8 @@ async def assigned(db, monkeypatch):
     case = await sql(
         db,
         """UPDATE data_case SET assignee=:actor,assigned_epoch=:epoch,
-              revision=revision+1 WHERE source_state='origin_review' RETURNING id""",
+              revision=revision+1 WHERE source_state=:state RETURNING id""",
+        state=state,
         actor=actor.actor_id,
         epoch=actor.session_epoch,
     )

@@ -6,10 +6,11 @@ from fastapi import APIRouter, Cookie, Depends, Header, Request, Response
 
 from app.application.audit_context import get_context, set_actor
 from app.application.dto.data_desk import Command, DeskResult
-from app.application.errors.exceptions import UnauthorizedError
+from app.application.errors.exceptions import ForbiddenError, UnauthorizedError
 from app.domain.security import BrowserSession
 from app.infrastructure.external.supply_desk import supply_request
-from app.infrastructure.security.staff import live_staff, selected_staff
+from app.infrastructure.repositories.data_desk import release_revoked
+from app.infrastructure.security.staff import SUPPLY_JOBS, live_staff, selected_staff
 from app.infrastructure.storage.staff_session import store_selection
 from app.interfaces.http.data_handler import operate
 from app.interfaces.http.middleware.auth import admin_auth_service as auth
@@ -38,15 +39,28 @@ async def entry(
     )
     if not login.principal.actor_id:
         raise UnauthorizedError()
+    memberships = await live_staff(
+        login, get_settings(), authority=auth, session_id=sid, desk=True
+    )
+    local = tuple(role for role in memberships if role not in SUPPLY_JOBS)
+    await release_revoked(login.principal, local)
+    if login.selected_job and login.selected_job not in local:
+        login = await store_selection(sid, login, None)
+    request.state.desk_areas = (["governance"] if local else []) + (
+        ["supply"] if SUPPLY_JOBS.intersection(memberships) else []
+    )
     set_actor(str(login.principal.actor_id))
     request.state.audit_context = get_context()
     return login
 
 
 @router.get("/entry")
-async def desk_entry(login: Annotated[BrowserSession, Depends(entry)]):
+async def desk_entry(
+    request: Request, login: Annotated[BrowserSession, Depends(entry)]
+):
     return {
         "actor": login.principal.actor_id,
+        "areas": request.state.desk_areas,
         "name": login.staff_name,
         "csrf": login.csrf_token,
     }
@@ -54,10 +68,15 @@ async def desk_entry(login: Annotated[BrowserSession, Depends(entry)]):
 
 @router.post("/supply")
 async def supply_desk(
-    command: Command, login: Annotated[BrowserSession, Depends(entry)], sid: SID = None
+    request: Request,
+    command: Command,
+    login: Annotated[BrowserSession, Depends(entry)],
+    sid: SID = None,
 ) -> DeskResult:
     if not sid:
         raise UnauthorizedError()
+    if "supply" not in request.state.desk_areas:
+        raise ForbiddenError()
     result = await supply_request(
         command, login.principal, sid, await auth.supply_desk_token(sid)
     )

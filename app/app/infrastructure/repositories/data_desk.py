@@ -14,6 +14,7 @@ from app.application.dto.data_desk import (
     Entry,
     Inspect,
     Queue,
+    Receipt,
     Record,
 )
 from app.application.errors.exceptions import (
@@ -58,11 +59,12 @@ async def release_revoked(principal: Principal, assigned: tuple[str, ...]) -> No
 
 def _entry(row, role: str) -> Entry:
     origin = row.source_state == "origin_review"
+    quality = row.source_state == "reading_quality"
     return Entry(
         id=row.id,
         duty=row.duty,
-        label="核对资料出处" if origin else LABEL,
-        kind="origin" if origin else "job",
+        label="核对资料出处" if origin else ("读法质检异常" if quality else LABEL),
+        kind="origin" if origin else ("quality" if quality else "job"),
         revision=row.revision,
         received_at=row.received_at,
         due_at=row.due_at,
@@ -109,6 +111,7 @@ async def _list(
             AND (NOT :soon OR due_at <= CAST(:at AS timestamptz) + interval '24 hours')
             AND (:term='' OR strpos(id::text,:term)>0
                  OR strpos(CASE WHEN source_state='origin_review' THEN '核对资料出处'
+                                WHEN source_state='reading_quality' THEN '读法质检异常'
                                 ELSE CAST(:label AS text) END,:term)>0)
         ), page AS (
           SELECT * FROM permitted WHERE :initial OR
@@ -233,7 +236,7 @@ async def _change(
 
 async def process(
     result: DeskResult,
-    command: Queue | Inspect | Change,
+    command: Queue | Inspect | Change | Receipt,
     verify: Callable[[UUID], Awaitable[Principal]],
 ) -> DeskResult:
     role = result.current
@@ -241,6 +244,28 @@ async def process(
         raise ForbiddenError()
     try:
         async with get_postgres().session_factory() as db, db.begin():
+            if isinstance(command, Receipt):
+                # A missing receipt is inconclusive. Never enter the mutation path.
+                revision = await db.scalar(
+                    text("""
+                    SELECT revision FROM data_case_event
+                     WHERE operation=:op AND actor=:actor AND duty=:duty
+                       AND case_id=:case AND revision=:revision
+                       AND kind IN ('claim','assign')
+                    """),
+                    dict(
+                        op=command.operation,
+                        actor=result.operator,
+                        duty=role,
+                        case=command.case_id,
+                        revision=command.revision + 1,
+                    ),
+                )
+                if not revision:
+                    raise NotFoundError()
+                return result.model_copy(
+                    update={"receipt": command.operation, "revision": revision}
+                )
             if isinstance(command, Queue):
                 return await _list(db, result, command, role)
             row = (

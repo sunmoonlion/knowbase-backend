@@ -181,9 +181,13 @@ async def refused(work, status: int, code: str) -> None:
 async def test_facts_are_a_table_reading_with_quality_recorded(world):
     material, version, table = await world.publish("600519.SH", 1500, 300, 1300)
     assert (table.kind, table.status, table.rendition_no) == ("table", "ready", 1)
-    assert table.detail["quality_passed"] is True
+    # The split equation passes. The separately reported total is missing.
+    assert table.detail["quality_passed"] is None
+    assert table.detail["quality"][0]["passed"] is True
+    assert table.detail["quality"][1]["missing"] == ["BS.TOTAL_LIABILITIES_EQUITY"]
     assert {c["check"] for c in table.detail["quality"]} == {
-        "assets_equal_liabilities_plus_equity"
+        "assets_equal_liabilities_plus_equity",
+        "assets_equal_liabilities_and_equity",
     }
     # 恒等式对不上：照实记，不改数
     _, _, broken = await world.publish("000858.SZ", 900, 400, 800, ok=False)

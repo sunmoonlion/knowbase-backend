@@ -47,6 +47,13 @@ class Inspect(Protected):
     revision: int = Field(ge=1)
 
 
+class Receipt(Protected):
+    action: Literal["receipt"]
+    operation: UUID
+    case_id: UUID
+    revision: int = Field(ge=1)
+
+
 class Change(Protected):
     action: Literal["claim", "assign"]
     case_id: UUID
@@ -65,7 +72,8 @@ class Change(Protected):
 
 
 Command = Annotated[
-    Context | Choose | Queue | Inspect | Change, Field(discriminator="action")
+    Context | Choose | Queue | Inspect | Change | Receipt,
+    Field(discriminator="action"),
 ]
 
 
@@ -73,7 +81,7 @@ class Entry(Strict):
     id: UUID
     duty: str
     label: str
-    kind: Literal["job", "origin"]
+    kind: Literal["job", "origin", "quality"]
     revision: int
     received_at: datetime
     due_at: datetime | None

@@ -18,7 +18,25 @@ from app.domain.security.staff_policy import ACTIONS, APP, PAGES, ROLES, VERSION
 log = logging.getLogger(__name__)
 
 
-def active_roles(user, *, organization, subject, name):
+SUPPLY_JOBS = frozenset(
+    [
+        "knowfeed.audit",
+        "knowfeed.collect_ops",
+        "knowfeed.connect",
+        "knowfeed.operations",
+        "knowfeed.order",
+        "knowfeed.publish",
+        "knowfeed.receipt_review",
+        "knowfeed.register",
+        "knowfeed.source_review",
+        "knowfeed.supervisor",
+        "knowfeed.system",
+        "knowfeed.trial",
+    ]
+)
+
+
+def active_roles(user, *, organization, subject, name, desk: bool = False):
     """Only direct, enabled assignments from the verified organization."""
     if (
         not isinstance(user, dict)
@@ -43,7 +61,7 @@ def active_roles(user, *, organization, subject, name):
         and row.get("owner") == organization
         and row.get("isEnabled") is True
         and isinstance(row.get("name"), str)
-        and row["name"] in ROLES
+        and (row["name"] in ROLES or (desk and row["name"] in SUPPLY_JOBS))
         and row.get("roles") == []
         and row.get("groups") == []
         and not row.get("sourceGroups")
@@ -51,7 +69,9 @@ def active_roles(user, *, organization, subject, name):
     return tuple(sorted(active))
 
 
-async def live_staff(session, settings, *, authority, session_id, transport=None):
+async def live_staff(
+    session, settings, *, authority, session_id, transport=None, desk: bool = False
+) -> tuple[str, ...]:
     principal = session.principal
     org = settings.casdoor_organization
     if (
@@ -99,7 +119,11 @@ async def live_staff(session, settings, *, authority, session_id, transport=None
     except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
         raise ServiceUnavailableError("Unable to verify current staff access") from None
     roles = active_roles(
-        user, organization=org, subject=principal.subject, name=session.staff_name
+        user,
+        organization=org,
+        subject=principal.subject,
+        name=session.staff_name,
+        desk=desk,
     )
     return roles
 

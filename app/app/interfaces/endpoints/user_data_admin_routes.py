@@ -32,6 +32,7 @@ from app.infrastructure.repositories.classification_admin import (
     Publication,
 )
 from app.infrastructure.repositories.origin_review import Assigned, OriginReview
+from app.infrastructure.repositories.reading_review import ReadingReview, reading_review
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import get_user_library_service
@@ -279,6 +280,14 @@ async def classification_preview(operation: UUID, user: Viewer, db: DB) -> Previ
 async def classification_publish(request: Publish, user: Viewer, db: DB) -> Publication:
     editor = await _call(lambda: Editor.open(db, user, write=True))
     return await _call(lambda: editor.publish(request))
+
+
+@router.get("/quality/cases/{case}")
+async def quality_case(
+    case: UUID, revision: int, user: Viewer, db: DB
+) -> ReadingReview:
+    """入库岗从本人领取的读法异常查看本次检查，原文权限独立。"""
+    return await _call(lambda: reading_review(Assigned(db, user), case, revision))
 
 
 # Only the current assignee in the intake desk can compare source evidence.

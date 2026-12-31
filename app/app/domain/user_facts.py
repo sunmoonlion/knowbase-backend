@@ -36,8 +36,6 @@ UNIT_FACTORS: dict[str, Decimal] = {
 }
 OTHER_UNITS = ("元/股", "股", "%")
 MAX_ROWS = 20_000
-# 恒等式允许的误差：报表四舍五入到元，合计常差几块钱
-IDENTITY_TOLERANCE = Decimal(10)
 
 
 @dataclass(frozen=True)
@@ -155,46 +153,6 @@ def check_batch(
     if len(keys) != len(set(keys)):
         raise refused("facts_duplicate", "one value per code, period and caliber")
     return checked_raw, checked
-
-
-def quality(standard: list[StandardFact]) -> list[dict[str, object]]:
-    """恒等式质检（结果照实记在读法上，不改数）：资产总计 = 负债和所有者权益总计；
-    资产总计 = 负债合计 + 所有者权益合计。缺项的不判。"""
-    by_key: dict[tuple[date, str], dict[str, Decimal]] = {}
-    for s in standard:
-        if s.duration == "instant":
-            by_key.setdefault((s.period_end, s.consolidation), {})[s.code] = s.value
-    results: list[dict[str, object]] = []
-    for (period_end, consolidation), values in sorted(by_key.items()):
-        checks = [
-            (
-                "assets_equal_liabilities_and_equity",
-                "BS.TOTAL_ASSETS",
-                ("BS.TOTAL_LIABILITIES_EQUITY",),
-            ),
-            (
-                "assets_equal_liabilities_plus_equity",
-                "BS.TOTAL_ASSETS",
-                (
-                    "BS.TOTAL_LIABILITIES",
-                    "BS.TOTAL_EQUITY",
-                ),
-            ),
-        ]
-        for name, left, right in checks:
-            if left not in values or any(r not in values for r in right):
-                continue
-            diff = values[left] - sum((values[r] for r in right), Decimal(0))
-            results.append(
-                {
-                    "check": name,
-                    "period_end": period_end.isoformat(),
-                    "consolidation": consolidation,
-                    "passed": abs(diff) <= IDENTITY_TOLERANCE,
-                    "diff": str(diff),
-                }
-            )
-    return results
 
 
 @dataclass(frozen=True)

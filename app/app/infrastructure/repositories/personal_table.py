@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
 from app.domain.library_search import ListedEntry
 from app.domain.personal_table import TablePage, TableRow, TableWindow
+from app.domain.statement_quality import recorded_checks
 from app.domain.user_data import conflict, not_found
 from app.infrastructure.models.user_data import UserDataFact as Standard
 from app.infrastructure.models.user_data import UserDataFactRaw as Raw
@@ -142,6 +143,7 @@ async def query(db: AsyncSession, entry: ListedEntry, q: TableWindow) -> TablePa
         .offset(offset)
         .limit(q.limit)
     )
+    checks = recorded_checks(pin.detail)
     return TablePage(
         holding_id=UUID(holding),
         version_no=version.version_no,
@@ -149,9 +151,8 @@ async def query(db: AsyncSession, entry: ListedEntry, q: TableWindow) -> TablePa
         rendition_no=pin.rendition_no,
         table_sha256=q.table_sha256,
         processor_version=pin.processor_version,
-        quality_passed=pin.detail.get("quality_passed")
-        if pin.detail.get("quality")
-        else None,
+        quality_passed=pin.detail.get("quality_passed") if checks else None,
+        checks=checks,
         source_of=q.source_of,
         layer=q.layer,
         rows=[_view(row, n) for row, n in rows],

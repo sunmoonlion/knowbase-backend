@@ -545,10 +545,16 @@ async def require_live(
             raise denied("outside_consent", "this reading or rule was not authorized")
         if a.rendition_id:
             saved = await db.get(UserDataRendition, a.rendition_id)
-            if not saved or (saved.sha256, saved.status, saved.detail) != (
-                rendition.sha256,
-                rendition.status,
-                rendition.detail,
+            # The table digest covers all submitted rows, including lineage.
+            # A newer assessment cannot invalidate a previous write receipt.
+            if (
+                not saved
+                or saved.sha256 != rendition.sha256
+                or saved.status != rendition.status
+                or (
+                    not (saved.kind == "table" and saved.status == "ready")
+                    and saved.detail != rendition.detail
+                )
             ):
                 raise conflict(
                     "processing_changed", "a different result was already recorded"

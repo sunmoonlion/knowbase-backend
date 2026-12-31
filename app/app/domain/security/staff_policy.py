@@ -46,6 +46,9 @@ ACTIONS = {
     "get_ingestion": [
         "knowbase.intake"
     ],
+    "quality_case": [
+        "knowbase.intake"
+    ],
     "origin_case": [
         "knowbase.intake"
     ],
@@ -153,4 +156,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "db75f32652dfe0bf4df128c5a4461424d78f023fbd9f138cfb3c72dbe1a67bdb"
+VERSION = "f07e792ac24b2cd9680bc86e33ef1173c1277d55873432e0048696f478e4a79a"

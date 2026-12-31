@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from app.application.dto.data_desk import Change, DeskResult, Inspect, Queue
+from app.application.dto.data_desk import Change, DeskResult, Inspect, Queue, Receipt
 from app.application.errors.exceptions import (
     AppException,
     ForbiddenError,
@@ -101,6 +101,16 @@ async def test_assignment_race_replay_and_revocation(db, monkeypatch):
         one, two = two, one
     assert results[0].receipt == one.operation
     assert isinstance(results[1], NotFoundError)
+    lookup = Receipt(
+        action="receipt", operation=one.operation, case_id=case, revision=1, **CURRENT
+    )
+    assert (await desk.process(desk_login(first), lookup, verify)).revision == 2
+    with pytest.raises(NotFoundError):
+        await desk.process(desk_login(other), lookup, verify)
+    with pytest.raises(NotFoundError):
+        await desk.process(
+            desk_login(first), lookup.model_copy(update={"operation": uuid4()}), verify
+        )
     again = await desk.process(desk_login(first), one, verify)
     assert again.receipt == one.operation and again.revision == 2
     with pytest.raises(AppException, match="Request rejected") as conflict:
@@ -149,6 +159,9 @@ async def test_assignment_race_replay_and_revocation(db, monkeypatch):
     assert (await desk.process(desk_login(supervisor), change, verify)).revision == 3
     with pytest.raises(NotFoundError):
         await desk.process(desk_login(first), inspect, verify)
+    # Reassignment withholds details, but the original operator can trace the receipt.
+    original = await desk.process(desk_login(first), lookup, verify)
+    assert original.receipt == one.operation and original.source_id is None
     await desk.release_revoked(other, other.roles)
     await desk.release_revoked(other, ())
     await desk.release_revoked(other, ())
