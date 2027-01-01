@@ -287,3 +287,103 @@ async def test_filing_checks_selected_directory_and_rollback(db, api):
     )
     assert receipt["folder"] == str(target)
     assert (await client.get(f"{WEB}/materials?folder={target}")).json()["total"] == 1
+
+
+@pytest.mark.parametrize("target", ["internal", "internal-version", "web-version"])
+async def test_whole_file_writes_cannot_bypass_transfer(api, db, target: str) -> None:
+    from app.domain.user_data import Owner
+    from app.interfaces.endpoints import user_library_routes
+
+    client, _, services = api
+    overrides = services.api.dependency_overrides
+    overrides[user_library_routes.require_user_owner] = lambda: Owner(
+        "alice", "knowbench"
+    )
+    old = await save(client, await stage(client))
+    mid = old["material_id"]
+    base = WEB if target == "web-version" else "/api/internal/v2/user-data"
+    url = base + "/materials"
+    params = {"name": "new.csv", "process": "true"}
+    if target != "internal":
+        url += f"/{mid}/versions"
+        params["expected_version"] = "1"
+
+    def store_keys() -> set[str]:
+        return set(services.library.objects.data)
+
+    async def effects() -> dict[str, int]:
+        counts = {}
+        for table in (
+            "library_upload",
+            "user_data_item",
+            "user_data_version",
+            "user_data_holding",
+            "user_data_use",
+            "user_data_material_log",
+            "reading_attempt",
+            "outbox_message",
+        ):
+            value = await sql(db, f"SELECT count(*) FROM {table}")
+            assert isinstance(value, int)
+            counts[table] = value
+        return counts
+
+    before, keys = await effects(), store_keys()
+    result = await client.post(url, params=params, content=CSV + b"5,5\n")
+    assert (result.status_code, await effects(), store_keys() == keys) == (
+        404 if target == "internal" else 405,
+        before,
+        True,
+    )
+
+
+async def test_detail_target_cannot_be_changed_or_borrowed(api, db) -> None:
+    client, state, services = api
+    first = await save(client, await stage(client, CSV, "old.csv"))
+    second = await save(client, await stage(client, CSV, "other.csv"))
+    base = {"material_id": first["material_id"], "version_no": 1}
+    other = {**base, "material_id": second["material_id"]}
+    content = CSV + b"77,22\n"
+    meta = {**details(content, "other.csv"), "base": base}
+    state["user"] = "bob"
+    keys = set(services.library.objects.data)
+    denied = await client.post(address(), json=meta)
+    assert denied.status_code == 404
+    state["user"] = "alice"
+    assert (
+        await client.post(address(), json={**meta, "base": {**base, "version_no": 2}})
+    ).status_code == 404
+    assert await sql(db, "select count(*) from library_upload") == 2
+    assert set(services.library.objects.data) == keys
+
+    url = address()
+    reserved = await client.post(url, json=meta)
+    assert reserved.status_code == 200 and reserved.json()["base"] == base
+    for replacement in (other, None):
+        changed = await client.post(url, json={**meta, "base": replacement})
+        assert changed.status_code == 409
+    assert (await client.put(url + "/parts/0", content=content)).status_code == 200
+    stamp = await review(client, url)
+    assert [r["material_id"] for r in stamp["candidates"] if r["append"]] == [
+        first["material_id"]
+    ]
+    stolen = await client.post(
+        url + "/save",
+        json={
+            "review": stamp["review"],
+            "action": "append",
+            "material_id": second["material_id"],
+            "expected_version": 1,
+            "process": True,
+        },
+    )
+    assert stolen.status_code == 422
+    state["user"] = "bob"
+    assert (await client.get(url + "/review")).status_code == 404
+    assert (await client.get(url.rsplit("/", 1)[0])).status_code == 404
+    state["user"] = "alice"
+    assert await sql(db, "select count(*) from user_data_version") == 2
+    assert await sql(db, "select count(*) from reading_attempt") == 0
+    assert (await client.get(url.rsplit("/", 1)[0])).json()[0]["base"] == base
+    separate = await save(client, url)
+    assert separate["material_id"] not in {base["material_id"], other["material_id"]}

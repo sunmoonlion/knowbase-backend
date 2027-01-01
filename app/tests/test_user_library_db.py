@@ -11,6 +11,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from display_support import choose_display, set_display
+from intake_support import place_file
 from reading_support import choose
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -50,7 +51,9 @@ async def refused(work, status: int, code: str) -> None:
 
 async def test_upload_records_material_first_version_and_owner_holding(db):
     lib = library(db)
-    material, version = await lib.upload(
+    material, version = await place_file(
+        db,
+        lib,
         ALICE,
         "maotai-2024.pdf",
         PDF,
@@ -86,23 +89,29 @@ async def test_upload_records_material_first_version_and_owner_holding(db):
 
 async def test_unconfirmed_or_unknown_descriptions(db):
     lib = library(db)
-    material, _ = await lib.upload(
-        ALICE, "notes.csv", CSV, description=Description(subject="600519.SH")
+    material, _ = await place_file(
+        db, lib, ALICE, "notes.csv", CSV, description=Description(subject="600519.SH")
     )
     assert material.description.status == "unconfirmed"
     assert not material.description.resolvable
     await refused(
-        lib.upload(ALICE, "x.csv", CSV, description=Description(subject="maotai")),
+        place_file(
+            db, lib, ALICE, "x.csv", CSV, description=Description(subject="maotai")
+        ),
         422,
         "subject_invalid",
     )
     await refused(
-        lib.upload(ALICE, "x.csv", CSV, description=Description(doc_type="novel")),
+        place_file(
+            db, lib, ALICE, "x.csv", CSV, description=Description(doc_type="novel")
+        ),
         422,
         "doc_type_invalid",
     )
     await refused(
-        lib.upload(
+        place_file(
+            db,
+            lib,
             ALICE,
             "x.csv",
             CSV,
@@ -118,9 +127,9 @@ async def test_unconfirmed_or_unknown_descriptions(db):
 async def test_new_versions_keep_old_ones_and_move_the_cache(db):
     objects = MemoryObjects()
     lib = library(db, objects)
-    material, first = await lib.upload(ALICE, "table.csv", CSV)
-    updated, second = await lib.add_version(
-        ALICE, material.id, None, CSV + b"3,4\n", expected_version=1
+    material, first = await place_file(db, lib, ALICE, "table.csv", CSV)
+    updated, second = await place_file(
+        db, lib, ALICE, None, CSV + b"3,4\n", base=(material.id, 1)
     )
     assert (second.version_no, updated.current_version) == (2, 2)
     assert [v.version_no for v in await lib.versions(ALICE, material.id)] == [1, 2]
@@ -148,7 +157,7 @@ async def test_new_versions_keep_old_ones_and_move_the_cache(db):
     )
     # 别人不能传新版本
     await refused(
-        lib.add_version(BOB, material.id, None, CSV, expected_version=1),
+        place_file(db, lib, BOB, None, CSV, base=(material.id, 1)),
         404,
         "item_not_found",
     )
@@ -156,7 +165,7 @@ async def test_new_versions_keep_old_ones_and_move_the_cache(db):
 
 async def test_license_rules(db):
     lib = library(db)
-    material, _ = await lib.upload(ALICE, "table.csv", CSV)
+    material, _ = await place_file(db, lib, ALICE, "table.csv", CSV)
     await refused(
         lib.set_license(ALICE, material.id, "sale", attest=False),
         422,
@@ -187,7 +196,7 @@ async def test_license_rules(db):
 async def test_remove_is_logical_and_keeps_buyers(db):
     objects = MemoryObjects()
     lib = library(db, objects)
-    material, version = await lib.upload(ALICE, "table.csv", CSV)
+    material, version = await place_file(db, lib, ALICE, "table.csv", CSV)
     # 一条买家的使用权（块 8 由 knowmart 建；这里直接写），只到第 1 版
     await sql(
         db,
@@ -198,7 +207,7 @@ async def test_remove_is_logical_and_keeps_buyers(db):
         bob=BOB,
         item=uuid.UUID(material.id),
     )
-    await lib.add_version(ALICE, material.id, None, CSV + b"9,9\n", expected_version=1)
+    await place_file(db, lib, ALICE, None, CSV + b"9,9\n", base=(material.id, 1))
     assert [v.version_no for v in await lib.versions(BOB, material.id)] == [1]
     await refused(lib.download(BOB, None, material.id, 2), 404, "version_not_found")
     await lib.remove(ALICE, material.id)
@@ -214,11 +223,11 @@ async def test_remove_is_logical_and_keeps_buyers(db):
 
 async def test_space_counts_all_versions_and_what_buyers_still_hold(db):
     lib = library(db)
-    material, _ = await lib.upload(ALICE, "table.csv", CSV)
-    await lib.add_version(ALICE, material.id, None, CSV + b"1\n", expected_version=1)
+    material, _ = await place_file(db, lib, ALICE, "table.csv", CSV)
+    await place_file(db, lib, ALICE, None, CSV + b"1\n", base=(material.id, 1))
     used = await lib.repo.bytes_used(ALICE)
     assert used == len(CSV) * 2 + 2
-    other, _ = await lib.upload(ALICE, "other.csv", CSV)
+    other, _ = await place_file(db, lib, ALICE, "other.csv", CSV)
     await lib.remove(ALICE, other.id)
     assert await lib.repo.bytes_used(ALICE) == used
     await sql(
@@ -356,7 +365,7 @@ async def test_migration_backfills_old_rows():
 
 async def test_columns_follow_the_display_buttons(db):
     lib = library(db)
-    material, _ = await lib.upload(ALICE, "table.csv", CSV)
+    material, _ = await place_file(db, lib, ALICE, "table.csv", CSV)
     assert await lib.column(ALICE, "knowbench") == []
     await set_display(lib, ALICE, material.id, "knowbench")
     await set_display(lib, ALICE, material.id, "knowbench")  # 再点一次不多出一条
@@ -374,25 +383,25 @@ async def test_columns_follow_the_display_buttons(db):
 
 async def test_default_display_needs_the_owner_to_have_seen_it(db):
     lib = library(db)
-    first, _ = await lib.upload(ALICE, "a.csv", CSV)
+    first, _ = await place_file(db, lib, ALICE, "a.csv", CSV)
     assert not (await lib.display_preference(ALICE, None)).upload
     assert await lib.uses(ALICE, first.id) == []
     seen = await choose_display(lib, ALICE)
     assert set(seen.upload) == {"knowbench", "knowlab"}
-    second, _ = await lib.upload(ALICE, "b.csv", CSV)
+    second, _ = await place_file(db, lib, ALICE, "b.csv", CSV)
     assert sorted(u.use for u in await lib.uses(ALICE, second.id)) == [
         "app:knowbench",
         "app:knowlab",
     ]
     await choose_display(lib, ALICE, upload=(), revision=1)
-    third, _ = await lib.upload(ALICE, "c.csv", CSV)
+    third, _ = await place_file(db, lib, ALICE, "c.csv", CSV)
     assert await lib.uses(ALICE, third.id) == []
 
 
 async def test_market_is_for_owners_and_experts_must_be_pushed_first(db):
     lib = library(db)
-    material, _ = await lib.upload(
-        ALICE, "table.csv", CSV, license_="sale", attest=True
+    material, _ = await place_file(
+        db, lib, ALICE, "table.csv", CSV, license_="sale", attest=True
     )
     await refused(lib.show(ALICE, material.id, "expert:fa-1"), 404, "expert_not_found")
     await lib.upsert_expert("fa-1", ALICE, "财务分析与预测", "2")
@@ -410,9 +419,11 @@ async def test_market_is_for_owners_and_experts_must_be_pushed_first(db):
 
 async def test_purchase_is_one_holding_per_transaction_and_needs_sale(db):
     lib = library(db)
-    private, _ = await lib.upload(ALICE, "mine.csv", CSV)
+    private, _ = await place_file(db, lib, ALICE, "mine.csv", CSV)
     await refused(lib.purchase(ALICE, private.id, BOB, "tx-1"), 422, "not_for_sale")
-    selling, _ = await lib.upload(ALICE, "sale.csv", CSV, license_="sale", attest=True)
+    selling, _ = await place_file(
+        db, lib, ALICE, "sale.csv", CSV, license_="sale", attest=True
+    )
     first = await lib.purchase(ALICE, selling.id, BOB, "tx-2", resale_allowed=True)
     again = await lib.purchase(ALICE, selling.id, BOB, "tx-2", resale_allowed=True)
     assert first.id == again.id and first.license == "sale"
@@ -432,11 +443,13 @@ async def test_purchase_is_one_holding_per_transaction_and_needs_sale(db):
 
 async def test_platform_consent_is_per_process_and_pins_versions(db):
     lib = library(db)
-    mine, _ = await lib.upload(ALICE, "mine.csv", CSV)
-    await lib.add_version(ALICE, mine.id, None, CSV + b"5,6\n", expected_version=1)
-    selling, _ = await lib.upload(ALICE, "sale.csv", CSV, license_="sale", attest=True)
+    mine, _ = await place_file(db, lib, ALICE, "mine.csv", CSV)
+    await place_file(db, lib, ALICE, None, CSV + b"5,6\n", base=(mine.id, 1))
+    selling, _ = await place_file(
+        db, lib, ALICE, "sale.csv", CSV, license_="sale", attest=True
+    )
     await lib.purchase(ALICE, selling.id, BOB, "tx-1")
-    await lib.add_version(ALICE, selling.id, None, CSV + b"7,8\n", expected_version=1)
+    await place_file(db, lib, ALICE, None, CSV + b"7,8\n", base=(selling.id, 1))
 
     made = await lib.consent_platform(
         BOB, "knowlab", "test", "t-1", [(selling.id, None)]
@@ -559,12 +572,12 @@ async def test_subscription_revisions_are_fixed_and_bounded(db):
 
 async def test_processing_consent_is_one_version_of_an_upload(db):
     lib = library(db)
-    material, first = await lib.upload(ALICE, "scan.pdf", PDF, process=True)
+    material, first = await place_file(db, lib, ALICE, "scan.pdf", PDF, process=True)
     assert [(u.use, u.version_no) for u in await lib.uses(ALICE, material.id)] == [
         (f"processing:{first.id}", 1)
     ]
-    _, second = await lib.add_version(
-        ALICE, material.id, None, PDF + b"y", expected_version=1
+    _, second = await place_file(
+        db, lib, ALICE, None, PDF + b"y", base=(material.id, 1)
     )
     assert len(await lib.uses(ALICE, material.id)) == 1  # 新版没勾不加工
     request = await choose(lib, ALICE, material.id, 2, "text")
@@ -585,12 +598,14 @@ async def test_processing_consent_is_one_version_of_an_upload(db):
 async def test_preparation_deduplicates_versions_without_combining_holdings(db):
     lib = library(db)
     owner = Owner(BOB, "knowbench")
-    item, _ = await lib.upload(ALICE, "sale.csv", CSV, license_="sale", attest=True)
+    item, _ = await place_file(
+        db, lib, ALICE, "sale.csv", CSV, license_="sale", attest=True
+    )
     await lib.purchase(ALICE, item.id, BOB, "tx-a")
     await lib.purchase(ALICE, item.id, BOB, "tx-b")
     assert [e.version_no for e in await lib.preparation_materials(owner)] == [1]
     assert len(await lib.repo.shelf(BOB)) == 2
-    await lib.add_version(ALICE, item.id, None, CSV + b"7,8\n", expected_version=1)
+    await place_file(db, lib, ALICE, None, CSV + b"7,8\n", base=(item.id, 1))
     assert [e.version_no for e in await lib.preparation_materials(owner)] == [1]
     await lib.purchase(ALICE, item.id, BOB, "tx-c")
     assert sorted(e.version_no for e in await lib.preparation_materials(owner)) == [

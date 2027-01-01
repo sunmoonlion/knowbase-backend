@@ -14,6 +14,7 @@ import jsonschema
 import pytest
 from display_support import set_display
 from fastapi import FastAPI
+from intake_support import place_file
 from joserfc import jwt
 from joserfc.jwk import ECKey
 from original_sample import report_origin
@@ -62,6 +63,7 @@ def token(sub="alice", aud="knowbase-function", azp="knowbench", exp=None) -> st
 
 class World:
     def __init__(self, db, gate: PublicGate | None = None) -> None:
+        self.db = db
         clock = Clock()
         objects = MemoryObjects()
         library = SqlUserLibraryRepository(lambda: db)
@@ -369,7 +371,9 @@ async def test_registered_input_list_is_scoped_to_each_task_or_session(world):
     assert schema.is_valid({"scope": "run", "session": "s"})
 
     async def grant_input(filename, task):
-        material, version = await world.lib.upload("alice", filename, filename.encode())
+        material, version = await place_file(
+            world.db, world.lib, "alice", filename, filename.encode()
+        )
         await set_display(world.lib, "alice", material.id, "knowbench")
         grant = await world.runs.grant_by_user(
             "alice",
@@ -560,8 +564,8 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
     )
     from app.domain.user_data import UserDataError
 
-    material, version = await world.lib.upload(
-        "alice", "example.txt", b"one pinned text"
+    material, version = await place_file(
+        db, world.lib, "alice", "example.txt", b"one pinned text"
     )
     await set_display(world.lib, "alice", material.id, "knowbench")
     task_id = str(uuid4())
@@ -714,7 +718,9 @@ async def test_exact_method_parent_is_idempotent_and_stays_revoked(world):
     from app.domain.method_reads import MethodParentRequest
     from app.domain.user_data import UserDataError
 
-    material, version = await world.lib.upload("alice", "report.txt", b"approved")
+    material, version = await place_file(
+        world.db, world.lib, "alice", "report.txt", b"approved"
+    )
     await set_display(world.lib, "alice", material.id, "knowbench")
     request = MethodParentRequest.model_validate(
         {
@@ -877,8 +883,12 @@ async def test_material_read_requires_live_scoped_grant_for_approved_reread(worl
 async def test_original_continuation(world):
     from app.application.services.data_functions import MAX_TEXT_CHARS
 
-    material, _ = await world.lib.upload(
-        "alice", "附注.txt", ("甲" * MAX_TEXT_CHARS + "乙").encode()
+    material, _ = await place_file(
+        world.db,
+        world.lib,
+        "alice",
+        "附注.txt",
+        ("甲" * MAX_TEXT_CHARS + "乙").encode(),
     )
     await set_display(world.lib, "alice", material.id, "knowbench")
     session = await world.runs.register_session("alice", "knowbench")

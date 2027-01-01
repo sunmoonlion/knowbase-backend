@@ -3,6 +3,7 @@
 import asyncio
 from uuid import uuid4
 
+from intake_support import place_file
 from test_durable_delivery_db import db as db
 from test_library_web_http import WEB
 from test_library_web_http import api as api
@@ -14,7 +15,7 @@ URL = WEB + "/display-preference"
 async def test_owner_decides_per_source_and_app(api):
     client, state, s = api
     async with client:
-        old = await s.library.upload("alice", "a.csv", CSV)
+        old = await place_file(s.db, s.library, "alice", "a.csv", CSV)
         initial = await client.get(URL)
         assert initial.status_code == 200
         assert initial.json() == {
@@ -41,9 +42,9 @@ async def test_owner_decides_per_source_and_app(api):
         receipt = saved.json()
         assert receipt["decided_at"] and receipt["revision"] == 1
         assert receipt["operation_id"] == decision["operation_id"]
-        mat, _ = await s.library.upload("alice", "b.csv", CSV)
-        await s.library.add_version(
-            "alice", mat.id, None, CSV + b"2024,11\n", expected_version=1
+        mat, _ = await place_file(s.db, s.library, "alice", "b.csv", CSV)
+        await place_file(
+            s.db, s.library, "alice", None, CSV + b"2024,11\n", base=(mat.id, 1)
         )
         assert await s.library.uses("alice", old[0].id) == []
         uses = await s.library.uses("alice", mat.id)
@@ -59,7 +60,7 @@ async def test_owner_decides_per_source_and_app(api):
         responses = await asyncio.gather(*(client.put(URL, json=a) for a in actions))
         assert sorted(r.status_code for r in responses) == [200, 409]
         assert (await client.put(URL, json=decision)).json() == receipt
-        item, _ = await s.library.upload("alice", "c.csv", CSV)
+        item, _ = await place_file(s.db, s.library, "alice", "c.csv", CSV)
         assert not await s.library.uses("alice", item.id)
         assert len(await s.library.uses("alice", mat.id)) == 1
         query = {"operation_id": decision["operation_id"]}

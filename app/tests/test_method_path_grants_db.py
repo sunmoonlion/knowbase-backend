@@ -1,10 +1,11 @@
 """Owner-signed method reads remain tied to one path and one material version."""
 
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from display_support import set_display
+from intake_support import place_file
 from test_durable_delivery_db import db as db
 from test_registered_data_functions import world as world
 
@@ -25,7 +26,9 @@ def withdraw(receipt):
 
 
 async def siblings(world):
-    material, version = await world.lib.upload("alice", "scope.txt", b"approved-v1")
+    material, version = await place_file(
+        world.db, world.lib, "alice", "scope.txt", b"approved-v1"
+    )
     await set_display(world.lib, "alice", material.id, "knowbench")
     root = MethodNode(
         call_id=uuid4(), method_id=uuid4(), definition_digest="sha256:" + "a" * 64
@@ -39,7 +42,7 @@ async def siblings(world):
     read = MethodRead(
         task_id=uuid4(),
         path=(root, node),
-        material_id=material.id,
+        material_id=UUID(material.id),
         version_no=1,
         purpose="核验同一版来源",
     )
@@ -112,8 +115,8 @@ async def test_hiding_candidates_preserves_signed_paths_but_grants_no_new_ones(w
     parent, first, second = await siblings(world)
     material_id = str(first.read.material_id)
     await set_display(world.lib, "alice", material_id, "knowbench", visible=False)
-    await world.lib.add_version(
-        "alice", material_id, "scope.txt", b"unshared-v2", expected_version=1
+    await place_file(
+        world.db, world.lib, "alice", "scope.txt", b"unshared-v2", base=(material_id, 1)
     )
     assert (await read(world, first)).get("text") == "approved-v1"
     assert (await read(world, second)).get("text") == "approved-v1"
@@ -185,12 +188,13 @@ async def test_general_delegation_cannot_be_rebound_to_a_method(world):
 
 async def test_version_limited_display_cannot_issue_a_different_version(world):
     _, first, _ = await siblings(world)
-    _, version = await world.lib.add_version(
+    _, version = await place_file(
+        world.db,
+        world.lib,
         "alice",
-        str(first.read.material_id),
         "scope.txt",
         b"unshared-v2",
-        expected_version=1,
+        base=(str(first.read.material_id), 1),
     )
     second = first.model_copy(
         update={

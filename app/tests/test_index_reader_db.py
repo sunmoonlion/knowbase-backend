@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from intake_support import place_file
 from reading_support import claim as claim_reading
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
@@ -22,8 +23,13 @@ from core.config import Settings
 
 async def text_source(api):
     client, _, services = api
-    item, version = await services.library.upload(
-        "alice", "document.txt", b"price A\nprice B", process=True
+    item, version = await place_file(
+        services.db,
+        services.library,
+        "alice",
+        "document.txt",
+        b"price A\nprice B",
+        process=True,
     )
     reading = await deliver_text(services, b"price A\nprice B")
     return (
@@ -247,8 +253,8 @@ async def test_page_search_requires_coverage_and_returns_sparse_page_numbers(
     api, db, engine
 ):
     client, _, services = api
-    item, v = await services.library.upload(
-        "alice", "notes.pdf", b"%PDF-1.4\n%fixture", process=True
+    item, v = await place_file(
+        db, services.library, "alice", "notes.pdf", b"%PDF-1.4\n%fixture", process=True
     )
 
     async def write(kind, data):

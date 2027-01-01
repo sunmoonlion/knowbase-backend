@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 import pytest
 from display_support import set_display
+from intake_support import place_file
 from test_user_resolution_db import ALICE, BOB, CSV, annual
 from test_user_resolution_db import db as db
 from test_user_resolution_db import world as world
@@ -38,8 +39,13 @@ async def test_two_purchases_keep_both_frozen_versions_selectable(world):
     material, first = await world.report(ALICE, 2025)
     await world.lib.set_license(ALICE, material.id, "sale", attest=True)
     await world.lib.purchase(ALICE, material.id, BOB, "trade-one")
-    _, second = await world.lib.add_version(
-        ALICE, material.id, "revision.csv", CSV + b"version2", expected_version=1
+    _, second = await place_file(
+        world.db,
+        world.lib,
+        ALICE,
+        "revision.csv",
+        CSV + b"version2",
+        base=(material.id, 1),
     )
     await world.lib.purchase(ALICE, material.id, BOB, "trade-two")
     key = DescriptionKey(
@@ -53,18 +59,51 @@ async def test_two_purchases_keep_both_frozen_versions_selectable(world):
 
 
 async def test_failed_upload_leaves_no_unreferenced_bytes(world):
-    before = dict(world.lib.objects.data)
-    with pytest.raises(UserDataError):
-        await world.lib.upload(
-            ALICE, "report.csv", CSV, description=Description(doc_type="typo")
+    from intake_support import stage_file
+
+    from app.domain.library_intake import IntakeDecision
+    from app.infrastructure.repositories import library_intake, library_transfers
+
+    lib = world.lib
+    before = dict(lib.objects.data)
+    batch, item, stamp = await stage_file(world.db, lib, ALICE, "report.csv", CSV)
+    staged = dict(lib.objects.data)
+    async with world.db() as session:
+        with pytest.raises(UserDataError):
+            await library_intake.save(
+                session,
+                lib.uploads,
+                ALICE,
+                batch,
+                item,
+                IntakeDecision(action="new", review=stamp),
+                Description(doc_type="typo"),
+                False,
+            )
+        assert lib.objects.data == staged
+        async with session.begin():
+            [row] = await library_transfers.read_batch(
+                session, ALICE, batch, lib.uploads
+            )
+            assert row.state == "ready" and not row.receipt
+        await library_transfers.withdraw(session, ALICE, batch, item, lib.now())
+        assert (
+            await library_transfers.clean(session, lib.now(), lib.objects, lib.prefix)
+            == 1
         )
-    assert world.lib.objects.data == before
+    assert lib.objects.data == before
+    assert await lib.repo.shelf(ALICE) == []
 
 
 async def test_revised_format_matches_selected_payload(world):
     material, original = await world.report(ALICE, 2025)
-    _, version = await world.lib.add_version(
-        ALICE, material.id, "correction.pdf", b"%PDF-1.4\nexample", expected_version=1
+    _, version = await place_file(
+        world.db,
+        world.lib,
+        ALICE,
+        "correction.pdf",
+        b"%PDF-1.4\nexample",
+        base=(material.id, 1),
     )
     assert version.media_type == "application/pdf"
     only_csv = replace(annual(count=1), formats=("csv",))
@@ -97,8 +136,8 @@ async def test_purchased_versions_remain_downloadable(world):
     material, first = await world.report(ALICE, 2025)
     await world.lib.set_license(ALICE, material.id, "sale", attest=True)
     await world.lib.purchase(ALICE, material.id, BOB, "trade-one")
-    _, second = await world.lib.add_version(
-        ALICE, material.id, "report.csv", CSV + b"2", expected_version=1
+    _, second = await place_file(
+        world.db, world.lib, ALICE, "report.csv", CSV + b"2", base=(material.id, 1)
     )
     await world.lib.purchase(ALICE, material.id, BOB, "trade-two")
     versions = await world.lib.versions(BOB, material.id)

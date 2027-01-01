@@ -28,7 +28,6 @@ from app.domain.user_library import (
     Expert,
     Holding,
     HoldingMatch,
-    LogEntry,
     Material,
     PreparationMaterial,
     PurchaseLine,
@@ -51,24 +50,6 @@ class UserLibraryRepository(Protocol):
         license_: str,
         at: datetime,
     ) -> Use | None: ...
-
-    async def add_material(
-        self,
-        material: Material,
-        version: ContentVersion,
-        holding: Holding,
-        *,
-        uses: Sequence[Use] = (),
-        logs: Sequence[LogEntry] = (),
-    ) -> Material:
-        """一个事务里记资料、第 1 版、所有者的使用权，连同上传时的同意依据与留痕。"""
-        ...
-
-    async def add_version(
-        self, version: ContentVersion, *, uses: Sequence[Use] = ()
-    ) -> Material:
-        """版本号必须正好是当前的下一个，否则 409 `version_conflict`。"""
-        ...
 
     async def receive_original(
         self,

@@ -14,9 +14,16 @@ RETENTION = timedelta(hours=24)
 BATCH_LIMIT = 100
 
 
+class UploadBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    material_id: UUID
+    version_no: int = Field(ge=1, le=2147483646, strict=True)
+
+
 class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     path: str = Field(min_length=1, max_length=1024)
+    base: UploadBase | None = None
     size: int = Field(gt=0, le=MAX_ITEM_BYTES, strict=True)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 

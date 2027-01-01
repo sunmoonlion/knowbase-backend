@@ -5,6 +5,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
+from intake_support import place_file
 from reading_support import choose, claim, historical_revision
 from test_durable_delivery_db import db as db
 from test_library_web_http import WEB
@@ -21,7 +22,9 @@ from app.infrastructure.repositories.statement_tables import save_rows
 
 
 async def sample(s, db):
-    item, v = await s.library.upload(
+    item, v = await place_file(
+        db,
+        s.library,
         "alice",
         "multi.pdf",
         b"%PDF-1.7\nexample",

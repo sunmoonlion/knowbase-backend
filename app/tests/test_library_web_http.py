@@ -14,11 +14,24 @@ import httpx
 import pytest
 from description_support import edit_description
 from fastapi import FastAPI
+from intake_support import place_file
 from reading_support import claim as claim_reading
 from reading_support import historical_revision
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
-from web_transfer import address, details, review, stage
+from web_transfer import (
+    address,
+    append_entry,
+    details,
+    review,
+    stage,
+)
+from web_transfer import (
+    create_file as _create,
+)
+from web_transfer import (
+    upload_entry as _upload,
+)
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
@@ -71,7 +84,7 @@ def api(db):
     ):
         app.include_router(module.router, prefix="/api")
     state = {"user": "alice", "admin": "ops-1", "service": "knowmart"}
-    services = SimpleNamespace(library=service, runs=runs, clock=clock, api=app)
+    services = SimpleNamespace(library=service, runs=runs, clock=clock, api=app, db=db)
 
     async def session():
         async with db() as s:
@@ -104,43 +117,6 @@ def api(db):
         transport=httpx.ASGITransport(app=app), base_url="http://knowbase"
     )
     return client, state, services
-
-
-async def _create(
-    client,
-    name,
-    data=CSV,
-    *,
-    license="self",
-    attest=False,
-    process=False,
-    description=None,
-    **fields,
-):
-    url = await stage(client, data, name)
-    verified = await review(client, url)
-    return await client.post(
-        url + "/save",
-        json=dict(
-            action="new",
-            review=verified["review"],
-            description=description if description is not None else fields,
-            license=license,
-            attest=attest,
-            process=process,
-        ),
-    )
-
-
-async def _upload(client, name="营收.csv", **params):
-    result = await _create(client, name, **params)
-    assert result.status_code == 200, result.text
-    receipt = result.json()
-    response = await client.get(
-        f"{WEB}/materials/{receipt['material_id']}?version_no={receipt['version_no']}"
-    )
-    assert response.status_code == 200, response.text
-    return response.json()
 
 
 async def test_recognize_then_upload_with_the_confirmed_description(api):
@@ -236,13 +212,12 @@ async def test_upload_navigation_cannot_grant_display(api):
         old = await client.post(
             path + "/versions", params={"from": source}, content=CSV
         )
-        assert old.status_code == 422
-    added = await client.post(
-        path + "/versions", content=CSV + b"2024,11\n", params={"expected_version": 1}
-    )
-    assert added.status_code == 201
-    assert added.json()["version"]["version_no"] == 2
-    assert entry["shown"] == added.json()["shown"] == []
+        assert old.status_code == 405
+    material = entry["material"]["material_id"]
+    added = await append_entry(client, material, CSV + b"2024,11\n")
+    assert added["version_no"] == 2
+    version = (await client.get(path, params={"version_no": 2})).json()
+    assert entry["shown"] == version["shown"] == []
     assert (await client.get(path + "/uses")).json() == []
     # 本人明确设置的展示偏好仍有效，不改为来源应用授予。
     from uuid import uuid4
@@ -288,12 +263,8 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     }
     versions = (await client.get(f"{WEB}/materials/{material_id}/versions")).json()
     assert [v["version_no"] for v in versions] == [1]
-    added = await client.post(
-        f"{WEB}/materials/{material_id}/versions",
-        content=CSV + b"2024,11\n",
-        params={"expected_version": 1},
-    )
-    assert added.json()["version"]["version_no"] == 2
+    added = await append_entry(client, material_id, CSV + b"2024,11\n")
+    assert added["version_no"] == 2
     got = await client.get(f"{WEB}/materials/{material_id}/versions/1/content")
     assert got.content == CSV and got.headers["Content-Disposition"] == "attachment"
     history = (await client.get(f"{WEB}/materials/{material_id}/reads")).json()
@@ -815,21 +786,20 @@ async def test_processing_consent_and_content_roll_back_together(api, append):
     from app.infrastructure.models.user_data import UserDataUse
 
     client, _, services = api
-    path, params = f"{WEB}/materials", {"name": "data.csv", "process": "true"}
+    base = None
     if append:
         mid = (await _upload(client))["material"]["material_id"]
-        path = f"{path}/{mid}/versions"
-        params["expected_version"] = "1"
-
-    else:
-        path = await stage(client, CSV + b"revision", "data.csv")
-        choice = dict(
-            action="new", review=(await review(client, path))["review"], process=True
+        base = {"material_id": mid, "version_no": 1}
+    path = await stage(client, CSV + b"revision", "data.csv", base=base)
+    choice: dict[str, str | bool | int] = dict(
+        action="new", review=(await review(client, path))["review"], process=True
+    )
+    if base:
+        choice.update(
+            action="append", material_id=base["material_id"], expected_version=1
         )
 
     async def submit():
-        if append:
-            return await client.post(path, params=params, content=CSV + b"revision")
         return await client.post(path + "/save", json=choice)
 
     def fail_once(mapper, connection, target):
@@ -842,16 +812,17 @@ async def test_processing_consent_and_content_roll_back_together(api, append):
             await submit()
     finally:
         event.remove(UserDataUse, "before_insert", fail_once)
-    if append:
-        assert len((await client.get(path)).json()) == 1
+    if base:
+        versions = f"{WEB}/materials/{base['material_id']}/versions"
+        assert len((await client.get(versions)).json()) == 1
     else:
         assert not await services.library.repo.shelf("alice")
-        status = (await client.get(path.rsplit("/", 1)[0])).json()[0]
-        assert status["state"] == "ready" and not status["receipt"]
+    status = (await client.get(path.rsplit("/", 1)[0])).json()[0]
+    assert status["state"] == "ready" and not status["receipt"]
     retried = await submit()
-    assert retried.status_code == (201 if append else 200), retried.text
-    if append:
-        assert len((await client.get(path)).json()) == 2
+    assert retried.status_code == 200, retried.text
+    if base:
+        assert len((await client.get(versions)).json()) == 2
     assert len(await services.library.repo.shelf("alice")) == 1
 
 
@@ -914,8 +885,8 @@ async def test_audit_pages_bind_equal_times_to_item_and_viewer(api, db):
 async def test_display_decision_by_version_no_batch_shortcut(api):
     client, state, services = api
     mid = (await _upload(client))["material"]["material_id"]
-    await services.library.add_version(
-        "alice", mid, None, CSV + b"1,3", expected_version=1
+    await place_file(
+        services.db, services.library, "alice", None, CSV + b"1,3", base=(mid, 1)
     )
     web = WEB + "/display"
     targets = [{"material_id": mid, "version_no": n} for n in (1, 2)]
@@ -971,16 +942,14 @@ async def test_display_decision_by_version_no_batch_shortcut(api):
     assert (await client.post(web + "/decisions", json=payload)).status_code == 404
 
 
-async def test_open_same_material_by_version_checks_holding_without_reading(api):
+async def test_open_same_material_by_version_checks_holding_without_reading(db, api):
     client, state, services = api
     lib = services.library
-    material, _ = await lib.upload(
-        "alice", "report.csv", CSV, license_="sale", attest=True
+    material, _ = await place_file(
+        db, lib, "alice", "report.csv", CSV, license_="sale", attest=True
     )
     await lib.purchase("alice", material.id, "bob", "tx-1")
-    await lib.add_version(
-        "alice", material.id, None, CSV + b"2024,11\n", expected_version=1
-    )
+    await place_file(db, lib, "alice", None, CSV + b"2024,11\n", base=(material.id, 1))
     path = f"{WEB}/materials/{material.id}"
     async with client:
         assert (await client.get(path)).json()["version"]["version_no"] == 2
@@ -998,10 +967,12 @@ async def test_open_same_material_by_version_checks_holding_without_reading(api)
         assert (await client.get(path + "/reads")).json()["items"] == []
 
 
-async def test_trade_link_cannot_borrow_equal_version_from_another_purchase(api):
+async def test_trade_link_cannot_borrow_equal_version_from_another_purchase(db, api):
     client, state, services = api
     lib = services.library
-    item, _ = await lib.upload("alice", "same.csv", CSV, license_="sale", attest=True)
+    item, _ = await place_file(
+        db, lib, "alice", "same.csv", CSV, license_="sale", attest=True
+    )
     old = await lib.purchase("alice", item.id, "bob", "tx-a")
     live = await lib.purchase("alice", item.id, "bob", "tx-b")
     path = f"{WEB}/materials/{item.id}?version_no=1&holding_id="
@@ -1020,15 +991,17 @@ async def test_trade_link_cannot_borrow_equal_version_from_another_purchase(api)
         ).status_code == 422
 
 
-async def test_buyer_counts_visible_versions_not_holds_or_seller_editions(api):
+async def test_buyer_counts_visible_versions_not_holds_or_seller_editions(db, api):
     client, state, services = api
     lib = services.library
-    m, _ = await lib.upload("alice", "regions.csv", CSV, license_="sale", attest=True)
+    m, _ = await place_file(
+        db, lib, "alice", "regions.csv", CSV, license_="sale", attest=True
+    )
     path = f"{WEB}/materials/{m.id}"
-    await lib.add_version("alice", m.id, None, CSV + b"2024,11\n", expected_version=1)
+    await place_file(db, lib, "alice", None, CSV + b"2024,11\n", base=(m.id, 1))
     for tx in ("two-a", "two-b"):
         await lib.purchase("alice", m.id, "bob", tx)
-    await lib.add_version("alice", m.id, None, CSV + b"2024,12\n", expected_version=2)
+    await place_file(db, lib, "alice", None, CSV + b"2024,12\n", base=(m.id, 2))
     async with client:
         state["user"] = "bob"
         detail = (await client.get(path + "?version_no=2")).json()
@@ -1057,17 +1030,19 @@ async def test_buyer_counts_visible_versions_not_holds_or_seller_editions(api):
         assert original["visible_version_count"] == 3
 
 
-async def test_web_shelf_pages_distinct_assets_and_invalidates_changed_access(api):
+async def test_web_shelf_pages_distinct_assets_and_invalidates_changed_access(db, api):
     client, state, services = api
     lib = services.library
     url = f"{WEB}/materials"
     for name, claims in [("A_%.csv", ["p1", "p2"]), ("BB.csv", ["p3"])]:
-        m, _ = await lib.upload("alice", name, CSV, license_="sale", attest=True)
+        m, _ = await place_file(
+            db, lib, "alice", name, CSV, license_="sale", attest=True
+        )
         for claim in claims:
             await lib.purchase("alice", m.id, "bob", claim)
         if len(claims) > 1:
             first_id = m.id
-    await lib.upload("alice", "private.csv", CSV)
+    await place_file(db, lib, "alice", "private.csv", CSV)
     state["user"] = "bob"
     async with client:
         params = {"limit": 1, "order": "name", "category": "purchased"}
@@ -1175,12 +1150,14 @@ async def test_read_exact_original_search_and_stable_order(api):
     client, state, _ = api
     entry = await _upload(client)
     base = f"{WEB}/materials/{entry['material']['material_id']}/versions"
-    second = await client.post(
-        base,
-        params={"expected_version": 1},
-        content=CSV + b"2024,2\n2024,\n2020,10\n2000,0\n",
+    await append_entry(
+        client,
+        entry["material"]["material_id"],
+        CSV + b"2024,2\n2024,\n2020,10\n2000,0\n",
     )
-    sha = second.json()["version"]["sha256"]
+    sha = next(
+        v["sha256"] for v in (await client.get(base)).json() if v["version_no"] == 2
+    )
 
     async def read(**opts):
         return await client.post(base + "/2/reader", json={"sha256": sha, **opts})
@@ -1223,12 +1200,12 @@ async def test_read_exact_original_search_and_stable_order(api):
 
 
 async def test_reader_rechecks_trade_and_redacts_positions_from_seller(
-    api, monkeypatch
+    db, api, monkeypatch
 ):
     client, state, services = api
     lib = services.library
-    item, ver = await lib.upload(
-        "alice", "prices.csv", CSV, license_="sale", attest=True
+    item, ver = await place_file(
+        db, lib, "alice", "prices.csv", CSV, license_="sale", attest=True
     )
     old = await lib.purchase("alice", item.id, "bob", "sales-a")
     live = await lib.purchase("alice", item.id, "bob", "sales-b")
@@ -1277,7 +1254,9 @@ async def test_reader_text_is_inert_and_sheet_values_keep_source_positions(api):
     client, _, services = api
 
     async def view(name, content, **q):
-        item, version = await services.library.upload("alice", name, content)
+        item, version = await place_file(
+            services.db, services.library, "alice", name, content
+        )
         return await client.post(
             f"{WEB}/materials/{item.id}/versions/1/reader",
             json={"sha256": version.sha256, **q},
@@ -1296,8 +1275,8 @@ async def test_reader_text_is_inert_and_sheet_values_keep_source_positions(api):
 
 async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api, db):
     client, state, services = api
-    material, version = await services.library.upload(
-        "alice", "notes.pdf", b"%PDF-1.4\n%fixture", process=True
+    material, version = await place_file(
+        db, services.library, "alice", "notes.pdf", b"%PDF-1.4\n%fixture", process=True
     )
     path = f"{WEB}/materials/{material.id}/versions/1/reader"
     runs = services.runs
@@ -1339,8 +1318,13 @@ async def test_reader_uses_selected_rendition_with_sparse_page_numbers(api, db):
         original["sha256"],
         pages["sha256"],
     }
-    await services.library.add_version(
-        "alice", material.id, None, b"%PDF-1.4\n%new version", expected_version=1
+    await place_file(
+        db,
+        services.library,
+        "alice",
+        None,
+        b"%PDF-1.4\n%new version",
+        base=(material.id, 1),
     )
     current = (await client.get(f"{WEB}/materials")).json()["items"][0]
     assert current["version"]["version_no"] == 2 and current["ready_readings"] == []
@@ -1833,18 +1817,38 @@ async def test_append_checks_the_version_the_person_reviewed(api):
     async with client:
         first = await _upload(client)
         url = f"{WEB}/materials/{first['material']['material_id']}/versions"
-        second = await client.post(
-            url, params={"expected_version": 1}, content=CSV + b"2025,12\n"
-        )
-        assert second.status_code == 201, second.text
+        key = first["material"]["material_id"]
+        source = dict(material_id=key, version_no=1)
+        pending = await stage(client, CSV + b"2026,15\n", "revision.csv", base=source)
+        prior = await review(client, pending)
+        assert [
+            (c["material_id"], c["version_no"], c["same_name"], c["append"])
+            for c in prior["candidates"]
+        ] == [(key, 1, False, True)]
+        second = await append_entry(client, key, CSV + b"2025,12\n")
+        assert second["version_no"] == 2
+        request = dict(action="append", material_id=key, review=prior["review"])
         stale = await client.post(
-            url, params={"expected_version": 1}, content=CSV + b"2026,15\n"
+            pending + "/save", json={**request, "expected_version": 1}
         )
-        assert stale.status_code == 409, stale.text
-        assert stale.json()["code"] == "version_conflict"
-        forgotten = await client.post(url, content=CSV + b"2026,15\n")
-        assert forgotten.status_code == 422
+        assert (
+            stale.status_code == 409 and stale.json()["code"] == "upload_review_changed"
+        )
+        assert (await client.post(pending + "/save", json=request)).status_code == 422
         assert len((await client.get(url)).json()) == 2
+        batch = pending.rsplit("/", 1)[0]
+        [original] = (await client.get(batch)).json()
+        assert original["state"] == "ready" and original["base"] == source
+        updated = await review(client, pending)
+        assert updated["candidates"][0]["version_no"] == 2
+        third = await client.post(
+            pending + "/save",
+            json={**request, "expected_version": 2, "review": updated["review"]},
+        )
+        assert third.status_code == 200 and third.json()["version_no"] == 3
+        assert (await client.get(batch)).json()[0]["receipt"] == third.json()
+        assert (await client.get(url + "/1/content")).content == CSV
+        assert (await client.get(url + "/3/content")).content == CSV + b"2026,15\n"
 
 
 async def test_damaged_publication_rules_stop_the_desk_and_delivery(api, db):

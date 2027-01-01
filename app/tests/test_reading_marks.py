@@ -3,6 +3,7 @@
 import asyncio
 from uuid import uuid4
 
+from intake_support import place_file
 from test_index_reader_db import deliver_text, published
 from test_index_reader_db import engine as engine
 from test_library_web_http import WEB
@@ -20,7 +21,9 @@ async def test_only_returned_text_and_original_holding_can_be_marked(api, db, en
     c, state, services = api
     lib = services.library
     content = "first\n涨📈价\nlast".encode()
-    item, ver = await lib.upload(
+    item, ver = await place_file(
+        db,
+        lib,
         "alice",
         "memo.txt",
         content,
@@ -79,7 +82,9 @@ async def test_revision_race_remove_and_pinned_position(api, db):
     from app.infrastructure.models.reading_mark import ReadingMarkRecord as Record
 
     c, _, services = api
-    item, ver = await services.library.upload("alice", "memo.txt", b"a\nb\nccc")
+    item, ver = await place_file(
+        db, services.library, "alice", "memo.txt", b"a\nb\nccc"
+    )
     base = f"{WEB}/materials/{item.id}/versions/"
     path = base + "1"
     page = (
@@ -118,8 +123,8 @@ async def test_revision_race_remove_and_pinned_position(api, db):
     assert next(m["note"] for m in current if m["mark_id"] == mark) == next(
         d["note"] for d, r in zip(edits, pair, strict=True) if r.status_code == 200
     )
-    await services.library.add_version(
-        "alice", item.id, "memo.txt", b"changed", expected_version=1
+    await place_file(
+        db, services.library, "alice", "memo.txt", b"changed", base=(item.id, 1)
     )
     assert (await c.get(base + "2/marks")).json() == []
     assert (

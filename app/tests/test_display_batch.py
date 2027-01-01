@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from display_support import set_display
+from intake_support import place_file
 from test_durable_delivery_db import db as db
 from test_library_web_http import WEB
 from test_library_web_http import api as api
@@ -15,9 +16,12 @@ from app.infrastructure.repositories import display
 URL = WEB + "/display/decisions"
 
 
-async def prepare(client, library):
+async def prepare(client, services):
     materials = [
-        (await library.upload("alice", f"{index}.csv", CSV))[0] for index in range(3)
+        (await place_file(services.db, services.library, "alice", f"{index}.csv", CSV))[
+            0
+        ]
+        for index in range(3)
     ]
     request = dict(
         app="knowbench",
@@ -38,7 +42,7 @@ async def prepare(client, library):
 async def test_revoked_item_does_not_block_siblings(api):
     client, state, s = api
     async with client:
-        (a, b, c), action = await prepare(client, s.library)
+        (a, b, c), action = await prepare(client, s)
         await s.library.remove("alice", b.id)
         confirmed = await client.post(URL, json=action)
         assert confirmed.status_code == 200, confirmed.text
@@ -65,7 +69,7 @@ async def test_revoked_item_does_not_block_siblings(api):
 async def test_interrupt_after_write_does_not_publish_uncommitted_row(api, monkeypatch):
     client, state, s = api
     async with client:
-        (a, b, c), action = await prepare(client, s.library)
+        (a, b, c), action = await prepare(client, s)
         lookup = f"{URL}/{action['operation_id']}"
         resume = lookup + "/continue"
         original = display._apply
@@ -110,7 +114,7 @@ async def test_interrupt_after_write_does_not_publish_uncommitted_row(api, monke
 async def test_stop_display_only_changes_previewed_versions(api):
     client, _, s = api
     async with client:
-        (a, b, c), action = await prepare(client, s.library)
+        (a, b, c), action = await prepare(client, s)
         await set_display(s.library, "alice", b.id, "knowbench")
         receipt = await client.post(URL, json=action)
         assert receipt.json()["outcomes"] == ["changed", "review", "changed"]

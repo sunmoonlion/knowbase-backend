@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
+from intake_support import place_file
 from sqlalchemy import func, select, update
 from test_durable_delivery_db import db as db
 from test_public_originals_db import World, ask
@@ -71,7 +72,7 @@ def decision(key: str, revision: int = 0, version: int = 1) -> dict[str, str | i
 async def test_market_cannot_confer_access_or_break_existing_task(setup, db):
     c, actor, w, _ = setup
     m, v, _ = await w.deliver()
-    private, _ = await w.lib.upload("alice", m.name, CSV)
+    private, _ = await place_file(db, w.lib, "alice", m.name, CSV)
     assert (await c.post(SAVE, json=decision(private.id))).status_code == 404
     assert (await c.get(PUBLIC, params={"q": "%"})).json()["items"] == []
     cards = await c.get(PUBLIC)

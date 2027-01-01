@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from intake_support import place_file
 from sqlalchemy import update
 from test_index_reader_db import deliver_text, published
 from test_index_reader_db import engine as engine
@@ -24,8 +25,15 @@ async def test_references_check_returned_range_and_individual_source(api, db, en
     c, state, services = api
     library = services.library
     content = "private\n甲📈乙".encode()
-    item, v = await library.upload(
-        "alice", "note.txt", content, process=True, license_="sale", attest=True
+    item, v = await place_file(
+        db,
+        library,
+        "alice",
+        "note.txt",
+        content,
+        process=True,
+        license_="sale",
+        attest=True,
     )
     await deliver_text(services, content)
     await published(db)
@@ -95,7 +103,9 @@ async def test_references_check_returned_range_and_individual_source(api, db, en
 
 async def test_withdrawal_expiration_and_replay_do_not_reissue(api, db):
     c, _, services = api
-    item, v = await services.library.upload("alice", "note.txt", b"first\nsecond")
+    item, v = await place_file(
+        db, services.library, "alice", "note.txt", b"first\nsecond"
+    )
     read = await c.post(
         f"{WEB}/materials/{item.id}/versions/1/reader", json={"sha256": v.sha256}
     )

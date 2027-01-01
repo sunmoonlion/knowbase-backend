@@ -4,7 +4,7 @@ import hashlib
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Integer, cast, func, or_, select, text
+from sqlalchemy import Integer, Select, cast, exists, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.user_data import UserObjects
@@ -28,6 +28,9 @@ from app.domain.user_data import (
 )
 from app.domain.user_library import version_object_key
 from app.infrastructure.models.library_intake import UploadItem as Row
+from app.infrastructure.models.user_data import UserDataHolding as Holding
+from app.infrastructure.models.user_data import UserDataItem as Item
+from app.infrastructure.models.user_data import UserDataVersion as Version
 
 
 def _expired(row: Row, now: datetime) -> bool:
@@ -154,6 +157,25 @@ async def _check(row: Row, service: UploadPreparation) -> Transfer:
         return result
 
 
+def visible_versions(subject: str) -> Select[tuple[Item, Version]]:
+    held = exists().where(
+        Holding.subject == subject,
+        Holding.item_id == Item.id,
+        Holding.ended_at.is_(None),
+        or_(Holding.version_no.is_(None), Holding.version_no == Version.version_no),
+    )
+    return (
+        select(Item, Version)
+        .join_from(Item, Version, Version.item_id == Item.id)
+        .where(
+            held,
+            Item.deleted_at.is_(None),
+            Item.disabled_at.is_(None),
+            Item.purged_at.is_(None),
+        )
+    )
+
+
 async def reserve(
     db: AsyncSession,
     subject: str,
@@ -168,10 +190,22 @@ async def reserve(
             {"owner": "kb-inbox:" + subject},
         )
         existing = await db.scalar(select(Row).filter_by(subject=subject, item=item))
+        manifest = file.model_dump(mode="json", exclude_none=True)
         if existing:
-            if existing.batch != batch or existing.manifest != file.model_dump():
+            if existing.batch != batch or existing.manifest != manifest:
                 raise conflict("upload_changed", "review the original transfer")
             return progress(existing, now)
+        if file.base:
+            source = visible_versions(subject).where(
+                Item.owner_subject == subject,
+                Item.id == file.base.material_id,
+                Version.version_no == file.base.version_no,
+            )
+            origin = await db.scalar(source.with_only_columns(Item.content_origin))
+            if origin == "output":
+                raise refused("output_immutable", "outputs are not revised")
+            if origin != "upload":
+                raise not_found()
         count, used, active = (
             await db.execute(
                 select(
@@ -194,7 +228,7 @@ async def reserve(
             subject=subject,
             batch=batch,
             item=item,
-            manifest=file.model_dump(),
+            manifest=manifest,
             parts={},
             state="transferring",
             created_at=now,

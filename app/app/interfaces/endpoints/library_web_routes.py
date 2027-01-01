@@ -45,7 +45,6 @@ from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints import library_uploads, organization
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
-    _body,
     _entry,
     _subscription,
     _use,
@@ -63,7 +62,6 @@ from app.interfaces.schemas.user_library import (
     VocabularyRead,
 )
 from app.interfaces.schemas.web_library import (
-    AddVersionQuery,
     ConfirmedConversion,
     ConversionStatus,
     ImpactRead,
@@ -347,32 +345,6 @@ async def versions(material_id: str, user: WebUser, service: Library):
         )
         for v in await _call(lambda: service.versions(user.subject, material_id))
     ]
-
-
-@router.post(
-    "/materials/{material_id}/versions",
-    response_model=WebEntryRead,
-    status_code=status.HTTP_201_CREATED,
-)
-async def add_version(
-    material_id: str,
-    request: Request,
-    user: WebUser,
-    service: Library,
-    query: Annotated[AddVersionQuery, Query()],
-):
-    content = await _body(request)
-    _, version = await _call(
-        lambda: service.add_version(
-            user.subject,
-            material_id,
-            query.name,
-            content,
-            expected_version=query.expected_version,
-            process=query.process,
-        )
-    )
-    return await _web_entry(service, user.subject, material_id, version.version_no)
 
 
 @router.post(

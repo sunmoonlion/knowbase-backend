@@ -8,6 +8,7 @@ from sqlalchemy import text
 from test_durable_delivery_db import db as db  # noqa: F401
 from test_user_library_http import BASE, CSV  # noqa: F401
 from test_user_library_http import api as api
+from web_transfer import upload_entry
 
 from app.domain.user_data import Owner
 
@@ -36,21 +37,17 @@ async def create_list(client):
 
 
 async def upload(client, year, content=CSV):
-    response = await client.post(
-        f"{BASE}/materials",
-        params={
-            "name": f"maotai-{year}.csv",
-            "subject": "600519.SH",
-            "doc_type": "annual_report",
-            "period_start": f"{year}-01-01",
-            "period_end": f"{year}-12-31",
-            "disclosed_on": f"{year + 1}-03-28",
-            "confirm": "true",
-        },
-        content=content,
+    return await upload_entry(
+        client,
+        f"maotai-{year}.csv",
+        data=content,
+        subject="600519.SH",
+        doc_type="annual_report",
+        period_start=f"{year}-01-01",
+        period_end=f"{year}-12-31",
+        disclosed_on=f"{year + 1}-03-28",
+        confirm=True,
     )
-    assert response.status_code == 201, response.text
-    return response.json()
 
 
 async def test_refresh_only_rechecks_gaps_and_preserves_selected_materials(api, db):

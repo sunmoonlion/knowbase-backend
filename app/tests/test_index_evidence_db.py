@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 from display_support import set_display
 from index_support import publish_indexes
+from intake_support import place_file
 from reading_support import claim
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
@@ -54,8 +55,8 @@ async def indexed_uploads(world, db, monkeypatch, *, count=2):
     grants = []
     for i in range(count):
         content = f"服务期限\n设备{i}维护期为三年".encode()
-        item, version = await world.lib.upload(
-            "alice", f"contract{i}.txt", content, process=True
+        item, version = await place_file(
+            db, world.lib, "alice", f"contract{i}.txt", content, process=True
         )
         grant = await claim(world.runs, item.id)
         await world.runs.write_rendition(

@@ -7,6 +7,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from intake_support import place_file
 from reading_support import choose, historical_revision
 from sqlalchemy.exc import DBAPIError
 from test_drop_legacy_data_db import _run
@@ -95,7 +96,9 @@ def test_source_parts_must_reproduce_label_and_amount_line():
 
 
 async def approved(world):
-    item, version = await world.lib.upload(ALICE, "release.pdf", b"%PDF-1.7\nrelease")
+    item, version = await place_file(
+        world.db, world.lib, ALICE, "release.pdf", b"%PDF-1.7\nrelease"
+    )
     choice = await choose(world.lib, ALICE, item.id, 1, "table")
     await world.lib.consent_processing(ALICE, item.id, 1, choice)
     [order] = await world.runs.pending_processing("knowfeed")
@@ -108,7 +111,7 @@ async def test_atomic_duplicate_and_changed_receipt(world, db):
         *(world.runs.issue_processing("knowfeed", order) for _ in range(2)),
         return_exceptions=True,
     )
-    [grant] = [r for r in results if not isinstance(r, Exception)]
+    [grant] = [r for r in results if not isinstance(r, BaseException)]
     [error] = [r for r in results if isinstance(r, UserDataError)]
     assert error.status == 409
     raw = statements(90_000, 1000, 50_000)
@@ -189,7 +192,9 @@ async def test_stale_order_remains_unconfirmed_and_does_not_requeue(world, db):
 async def test_migration_does_not_supply_missing_evidence_or_discard_new_rows(
     db, world
 ):
-    item, version = await world.lib.upload(ALICE, "prior.pdf", b"%PDF-1.7\nprior")
+    item, version = await place_file(
+        db, world.lib, ALICE, "prior.pdf", b"%PDF-1.7\nprior"
+    )
     prior = await historical_revision(
         db, version, "table", RawFact("原始值", Decimal(0), "元")
     )

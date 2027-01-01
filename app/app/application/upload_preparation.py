@@ -1,4 +1,4 @@
-"""Prepare new material and versions for both the API and the resumable upload flow."""
+"""Prepare personal uploads and the content versions shared with incoming deliveries."""
 
 from __future__ import annotations
 
@@ -81,9 +81,9 @@ class UploadPreparation:
         attest: bool,
         process: bool,
         catalog: Catalog,
-        object_key: str | None = None,
+        object_key: str,
     ) -> tuple[Material, ContentVersion, Holding, list[Use], list[LogEntry]]:
-        """Validate web and API upload decisions together."""
+        """Prepare the confirmed item with its reserved object key."""
         filename = clean_name(name)
         media_type = kind_of(filename, content)
         license_value = check_license(license_)
@@ -155,13 +155,16 @@ class UploadPreparation:
         media_type: str,
         content: bytes,
         now: datetime,
-        object_key: str | None = None,
+        object_key: str | None,
     ) -> ContentVersion:
-        key = version_object_key(self.prefix, subject, material_id, version_no)
         version_id = self.new_id()
-        if version_no > 1:
-            # 两个写者可竞争同一版号，但只能各自写入和回收自己的对象。
-            key = f"{key}/{version_id}"
+        if object_key is None:
+            # Direct deliveries have no staged item or reviewed object.
+            object_key = version_object_key(
+                self.prefix, subject, material_id, version_no
+            )
+            if version_no > 1:
+                object_key += "/" + version_id
         return ContentVersion(
             id=version_id,
             material_id=material_id,
@@ -169,7 +172,7 @@ class UploadPreparation:
             sha256=hashlib.sha256(content).hexdigest(),
             size_bytes=len(content),
             media_type=media_type,
-            object_key=object_key or key,
+            object_key=object_key,
             created_at=now,
             created_by=subject,
         )

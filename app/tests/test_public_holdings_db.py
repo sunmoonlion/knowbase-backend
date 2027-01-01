@@ -8,6 +8,7 @@ from dataclasses import replace
 import httpx
 import pytest
 from fastapi import FastAPI
+from intake_support import place_file
 from original_sample import report_origin
 from sqlalchemy import update
 from test_durable_delivery_db import db as db
@@ -58,8 +59,10 @@ async def test_period_is_exact_and_not_disclosure_year(open_world):
 
 
 @pytest.mark.parametrize("license_", ["self", "via_expert", "sale"])
-async def test_private_upload_never_counts_as_public_original(open_world, license_):
-    await open_world.lib.upload(
+async def test_private_upload_never_counts_as_public_original(db, open_world, license_):
+    await place_file(
+        db,
+        open_world.lib,
         "alice",
         "private.csv",
         CSV,

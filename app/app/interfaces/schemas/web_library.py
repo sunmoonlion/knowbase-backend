@@ -9,20 +9,12 @@ from __future__ import annotations
 from datetime import date, datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from app.domain.library_search import ReadingKind, ShelfWindow
 from app.domain.reading_index import IndexStatus, Purpose
 from app.interfaces.schemas.user_library import HistoryEntryRead, ShelfEntryRead
 from app.interfaces.schemas.user_runs import ConvertIn, ReadingEdition
-
-
-class AddVersionQuery(BaseModel):
-    expected_version: int = Field(ge=1, le=2147483646)
-    model_config = ConfigDict(extra="forbid")
-
-    name: str | None = Field(default=None, max_length=200)
-    process: bool = False
 
 
 class WebReadingEdition(ReadingEdition):

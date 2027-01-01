@@ -16,6 +16,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from display_support import set_display
+from intake_support import place_file, stage_file
 from reading_support import choose, claim, historical_revision
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -62,7 +63,9 @@ class World:
         )
 
     async def upload(self, subject, name="a.csv", content=CSV, **kw):
-        material, version = await self.lib.upload(subject, name, content, **kw)
+        material, version = await place_file(
+            self.db, self.lib, subject, name, content, **kw
+        )
         return material, version
 
 
@@ -265,8 +268,8 @@ async def test_frozen_binding_reads_the_authors_version_for_the_beneficiary(worl
     )
     assert own.items[0].content_owner == ALICE
     # 作者交付后传新版、取消绑定、改低许可：只影响下一版与新的销售
-    await world.lib.add_version(
-        ALICE, material.id, None, CSV + b"7,7\n", expected_version=1
+    await place_file(
+        world.db, world.lib, ALICE, None, CSV + b"7,7\n", base=(material.id, 1)
     )
     await world.lib.hide(ALICE, material.id, "expert:fa-1")
     await world.lib.set_license(ALICE, material.id, "self", attest=False)
@@ -422,8 +425,8 @@ async def test_knowlab_test_grants_are_fixed_sets(world):
 
 async def test_platform_grants_follow_the_consent_and_die_with_it(world):
     material, v1 = await world.upload(ALICE)
-    await world.lib.add_version(
-        ALICE, material.id, None, CSV + b"1,1\n", expected_version=1
+    await place_file(
+        world.db, world.lib, ALICE, None, CSV + b"1,1\n", base=(material.id, 1)
     )
     await world.lib.consent_platform(
         ALICE, "knowlab", "review", "d-1", [(material.id, 1)]
@@ -902,8 +905,8 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
     shelf = [e for e in await world.lib.repo.shelf(ALICE) if e.category == "output"]
     assert [e.material.id for e in shelf] == [material.id]
     await refused(
-        world.lib.add_version(
-            ALICE, material.id, None, b"# changed\n", expected_version=1
+        place_file(
+            world.db, world.lib, ALICE, None, b"# changed\n", base=(material.id, 1)
         ),
         422,
         "output_immutable",
@@ -1264,8 +1267,8 @@ async def test_freezing_again_returns_what_was_frozen_and_preview_writes_nothing
     assert await world.lib.repo.named(ALICE, "expert:fa-1@1") == []  # 预查不写
     [(first, sha1)] = await world.lib.freeze_binding(ALICE, "fa-1", "1")
     await world.lib.set_license(ALICE, material.id, "via_expert", attest=True)
-    await world.lib.add_version(
-        ALICE, material.id, None, CSV + b"7,7\n", expected_version=1
+    await place_file(
+        world.db, world.lib, ALICE, None, CSV + b"7,7\n", base=(material.id, 1)
     )
     [(again, sha2)] = await world.lib.freeze_binding(ALICE, "fa-1", "1")
     assert (again.version_no, again.scope["license"], sha2) == (1, "self", v1.sha256)
@@ -1375,8 +1378,8 @@ async def test_platform_consent_picks_the_holding_that_covers_the_version(world)
     )
     await world.lib.show(ALICE, material.id, "market")
     await world.lib.purchase(ALICE, material.id, BOB, "T-1")
-    await world.lib.add_version(
-        ALICE, material.id, None, CSV + b"8,8\n", expected_version=1
+    await place_file(
+        world.db, world.lib, ALICE, None, CSV + b"8,8\n", base=(material.id, 1)
     )
     await world.lib.purchase(ALICE, material.id, BOB, "T-2")
     holdings = await world.lib.repo.holdings_of(BOB, material.id)
@@ -1464,8 +1467,8 @@ async def test_an_undelivered_freeze_is_voided_but_not_one_others_used(world):
     assert await world.runs.void_frozen("knowlab", ALICE, "fa-1", "1") == 1
     assert await world.lib.repo.named(ALICE, "expert:fa-1@1") == []
     # 作废后传了新版：再冻冻的是现在那一版
-    await world.lib.add_version(
-        ALICE, material.id, None, CSV + b"7,7\n", expected_version=1
+    await place_file(
+        world.db, world.lib, ALICE, None, CSV + b"7,7\n", base=(material.id, 1)
     )
     [(again, _)] = await world.lib.freeze_binding(ALICE, "fa-1", "1")
     assert again.version_no == 2
@@ -1531,41 +1534,65 @@ async def test_purge_removes_research_authorship_fields(world):
     assert not stored.description.attributes
 
 
-async def test_competing_versions_keep_the_registered_object(world, monkeypatch):
+async def test_competing_versions_keep_the_registered_object(world):
     import asyncio
+    from uuid import UUID
+
+    from app.domain.library_intake import IntakeDecision, IntakeReceipt, UploadBase
+    from app.infrastructure.repositories import library_intake, library_transfers
 
     material, _ = await world.upload(ALICE)
     before = set(world.objects.data)
-    put = world.objects.put
-    barrier = asyncio.Barrier(2)
-
-    async def both_started(key, data, media):
-        await put(key, data, media)
-        await barrier.wait()
-
-    monkeypatch.setattr(world.objects, "put", both_started)
+    base = UploadBase(material_id=UUID(material.id), version_no=1)
     bodies = [CSV + b"first", CSV + b"second"]
-    outcomes = await asyncio.gather(
-        *(
-            world.lib.add_version(
-                ALICE, material.id, "sample.csv", body, expected_version=1
-            )
-            for body in bodies
-        ),
-        return_exceptions=True,
-    )
-    assert (
-        sum(
-            isinstance(outcome, UserDataError) and outcome.code == "version_conflict"
-            for outcome in outcomes
+    staged = [
+        await stage_file(world.db, world.lib, ALICE, "sample.csv", body, base)
+        for body in bodies
+    ]
+
+    async def confirm(index: int) -> IntakeReceipt:
+        batch, item, stamp = staged[index]
+        choice = IntakeDecision(
+            review=stamp,
+            action="append",
+            material_id=base.material_id,
+            expected_version=1,
+            process=True,
         )
-        == 1
-    )
+        async with world.db() as session:
+            return await library_intake.save(
+                session, world.lib.uploads, ALICE, batch, item, choice, None, False
+            )
+
+    outcomes = await asyncio.gather(confirm(0), confirm(1), return_exceptions=True)
     saved, body = await world.lib.download(ALICE, None, material.id, 2)
-    winner = outcomes[bodies.index(body)]
-    assert not isinstance(winner, BaseException)
-    assert winner[1].id == saved.id
+    winner = bodies.index(body)
+    receipt = outcomes[winner]
+    assert (
+        isinstance(receipt, IntakeReceipt)
+        and receipt.version_no == saved.version_no == 2
+    )
+    loser = outcomes[1 - winner]
+    assert isinstance(loser, UserDataError) and loser.status == 409
+    assert loser.code == "upload_review_changed"
+    async with world.db() as session:
+        batch, item, _ = staged[1 - winner]
+        async with session.begin():
+            [prior] = await library_transfers.read_batch(
+                session, ALICE, batch, world.lib.uploads
+            )
+            assert prior.state == "ready" and not prior.receipt
+        await library_transfers.withdraw(session, ALICE, batch, item, world.lib.now())
+        assert (
+            await library_transfers.clean(
+                session, world.lib.now(), world.objects, world.lib.prefix
+            )
+            == 2
+        )
     assert set(world.objects.data) - before == {saved.object_key}
+    assert world.objects.data[saved.object_key] == body
+    [order] = await world.runs.pending_processing("knowfeed")
+    assert (order.material_id, order.version_no) == (material.id, 2)
     await refused(
         world.lib.download(ALICE, None, material.id, 0), 404, "version_not_found"
     )
@@ -1575,13 +1602,26 @@ async def test_competing_versions_keep_the_registered_object(world, monkeypatch)
 async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes):
     material, first = await world.upload(ALICE)
     await set_display(world.lib, ALICE, material.id, "knowbench")
-    _, second = await world.lib.add_version(
+    # Returning to the original bytes after a change still needs a distinct grant.
+    if same_bytes:
+        await place_file(
+            world.db,
+            world.lib,
+            ALICE,
+            "report.csv",
+            CSV + b"changed",
+            base=(material.id, 1),
+        )
+    _, second = await place_file(
+        world.db,
+        world.lib,
         ALICE,
-        material.id,
         "report.csv",
         CSV if same_bytes else CSV + b"2",
-        expected_version=1,
+        base=(material.id, 2 if same_bytes else 1),
     )
+    assert (first.sha256 == second.sha256) is same_bytes
+    assert first.id != second.id
     await refused(
         world.runs.grant_by_user(
             ALICE,
@@ -1593,7 +1633,9 @@ async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes
         403,
         "not_shown",
     )
-    await set_display(world.lib, ALICE, material.id, "knowbench", version_no=2)
+    await set_display(
+        world.lib, ALICE, material.id, "knowbench", version_no=second.version_no
+    )
     grant = await world.runs.grant_by_user(
         ALICE,
         "knowbench",
@@ -1601,10 +1643,12 @@ async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes
         "version-evidence",
         [item(v, "display", "app:knowbench") for v in (first, second)],
     )
-    await world.runs.read("knowbench", "reader", grant.id, material.id, 2, "content")
+    await world.runs.read(
+        "knowbench", "reader", grant.id, material.id, second.version_no, "content"
+    )
     assert await world.runs.runs.items_read(
         ALICE, ref="version-evidence", session_window=None
-    ) == [(material.id, 2)]
+    ) == [(material.id, second.version_no)]
 
 
 @pytest.mark.parametrize("unversioned", [False, True])
@@ -1651,8 +1695,8 @@ async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(worl
     lib = world.lib
     material, v1 = await world.upload(ALICE)
     await set_display(world.lib, ALICE, material.id, "knowbench")
-    _, v2 = await lib.add_version(
-        ALICE, material.id, None, CSV + b"2026,3", expected_version=1
+    _, v2 = await place_file(
+        world.db, lib, ALICE, None, CSV + b"2026,3", base=(material.id, 1)
     )
     request = DisplayRequest(
         app="knowbench",
@@ -1982,8 +2026,8 @@ async def test_withdraw_while_object_in_flight_and_claim_sibling(world, monkeypa
 
 async def test_claim_cannot_exchange_version_kind_or_rule(world):
     m, _ = await world.upload(ALICE, process=True)
-    await world.lib.add_version(
-        ALICE, m.id, None, CSV + b"2,3\n", process=True, expected_version=1
+    await place_file(
+        world.db, world.lib, ALICE, None, CSV + b"2,3\n", process=True, base=(m.id, 1)
     )
     pending = await world.runs.pending_processing("knowfeed")
     assert sorted(o.version_no for o in pending) == [1, 2]

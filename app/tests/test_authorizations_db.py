@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from display_support import set_display
+from intake_support import place_file
 from reading_support import claim, historical_revision
 from test_durable_delivery_db import db as db
 from test_method_path_grants_db import siblings, withdraw
@@ -23,8 +24,8 @@ async def test_buyer_sees_only_the_purchased_version_and_their_own_work(world):
     asset, v1 = await world.upload(ALICE)
     await world.lib.set_license(ALICE, asset.id, "sale", attest=True)
     await world.lib.purchase(ALICE, asset.id, BOB, "order-original")
-    await world.lib.add_version(
-        ALICE, asset.id, None, CSV + b"7,7\n", expected_version=1
+    await place_file(
+        world.db, world.lib, ALICE, None, CSV + b"7,7\n", base=(asset.id, 1)
     )
     await set_display(world.lib, BOB, asset.id, "knowbench", version_no=1)
     grant = await world.runs.grant_by_user(

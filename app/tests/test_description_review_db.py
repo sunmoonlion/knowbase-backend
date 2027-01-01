@@ -4,12 +4,14 @@ import asyncio
 from uuid import uuid4
 
 from description_support import edit_description
+from intake_support import place_file
 from original_sample import report_origin
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
-from test_library_web_http import WEB, _upload
 from test_library_web_http import api as api
 from test_user_data import CSV
+from web_transfer import WEB
+from web_transfer import upload_entry as _upload
 
 
 async def private_report(api):
@@ -213,8 +215,8 @@ async def test_concurrent_edit_and_new_version_invalidate_previous_review(api):
     )
     assert sorted(r.status_code for r in results) == [200, 409]
     _, new = await plan(client, path, dict(language="zh"))
-    await services.library.add_version(
-        "alice", material, None, CSV + b"new", expected_version=1
+    await place_file(
+        services.db, services.library, "alice", None, CSV + b"new", base=(material, 1)
     )
     assert (await client.post(url, json=new)).status_code == 409
     assert (await client.get(path)).json()["description_revision"] == 1
@@ -261,7 +263,7 @@ async def test_new_standard_values_prevent_owner_relabeling(api, db):
 
     client, _, services = api
     library = services.library
-    item, _ = await library.upload("alice", "report.pdf", b"%PDF-1.7\nprivate")
+    item, _ = await place_file(db, library, "alice", "report.pdf", b"%PDF-1.7\nprivate")
     path = WEB + "/materials/" + item.id
     fields = dict(subject="600519.SH")
     prior, stale = await plan(client, path, fields)

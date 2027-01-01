@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 import pytest
 from display_support import set_display
+from intake_support import place_file
 from original_sample import report_origin
 from reading_support import choose, claim
 from test_durable_delivery_db import db as db
@@ -108,6 +109,7 @@ def test_tables_are_for_tabular_data_only():
 
 class World:
     def __init__(self, db) -> None:
+        self.db = db
         self.clock = Clock()
         self.clock.now = self.clock.now.replace(year=2027, month=3, day=15)
         objects = MemoryObjects()
@@ -130,7 +132,9 @@ class World:
     async def report(
         self, subject, year, *, show=True, disclosed=None, name=None, origin_csv=CSV
     ):
-        material, version = await self.lib.upload(
+        material, version = await place_file(
+            self.db,
+            self.lib,
             subject,
             name or f"maotai-{year}.csv",
             origin_csv + str(year).encode(),
@@ -771,7 +775,9 @@ async def test_announcements_match_by_disclosure_window_topics_and_class(world):
     """非定期报告按披露日落在窗里匹配；事项缩小范围；声明写大类就是这个发布者的都行。"""
 
     async def announce(name, disclosed, topics, doc_type="interim_announcement"):
-        material, _ = await world.lib.upload(
+        material, _ = await place_file(
+            world.db,
+            world.lib,
             ALICE,
             name,
             CSV + name.encode(),
@@ -828,7 +834,9 @@ async def test_announcements_match_by_disclosure_window_topics_and_class(world):
 
 async def test_edition_is_part_of_the_key(world):
     """版本形态进键：要全文的不拿摘要充数。"""
-    await world.lib.upload(
+    await place_file(
+        world.db,
+        world.lib,
         ALICE,
         "maotai-2025-summary.csv",
         CSV + b"summary",
@@ -860,7 +868,9 @@ async def test_edition_is_part_of_the_key(world):
     ],
 )
 async def test_periodic_results_topic_reuses_untagged_report(db, world, doc_type, end):
-    material, _ = await world.lib.upload(
+    material, _ = await place_file(
+        db,
+        world.lib,
         ALICE,
         "report.csv",
         CSV,
@@ -896,7 +906,9 @@ async def test_periodic_results_topic_reuses_untagged_report(db, world, doc_type
 
 
 async def test_nonperiodic_results_still_requires_topic_match(db, world):
-    material, _ = await world.lib.upload(
+    material, _ = await place_file(
+        db,
+        world.lib,
         ALICE,
         "announcement.csv",
         CSV,
@@ -930,7 +942,9 @@ async def test_confirmed_reading_is_not_overwritten_by_same_material_other_readi
 ):
     from app.domain.user_runs import GrantRequestItem, InputPin
 
-    material, version = await world.lib.upload(
+    material, version = await place_file(
+        world.db,
+        world.lib,
         ALICE,
         "report.pdf",
         b"%PDF-1.7\nexample",
@@ -1107,8 +1121,8 @@ async def test_concurrent_public_delivery_reports_one_creator_and_preserves_corr
 
 async def test_resolution_requires_this_app_and_version(world):
     material, _ = await world.report(ALICE, 2025)
-    await world.lib.add_version(
-        ALICE, material.id, None, CSV + b"2025-2", expected_version=1
+    await place_file(
+        world.db, world.lib, ALICE, None, CSV + b"2025-2", base=(material.id, 1)
     )
     await set_display(world.lib, ALICE, material.id, "knowlab", version_no=2)
     found = await world.resolve([annual()])

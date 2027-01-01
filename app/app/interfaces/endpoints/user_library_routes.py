@@ -232,68 +232,6 @@ async def check_column(
     )
 
 
-@router.post(
-    "/materials", response_model=ShelfEntryRead, status_code=status.HTTP_201_CREATED
-)
-async def upload_material(
-    request: Request,
-    name: str = Query(min_length=1, max_length=200),
-    subject: str | None = Query(default=None, max_length=64),
-    doc_type: str | None = Query(default=None, max_length=32),
-    period_start: date | None = None,
-    period_end: date | None = None,
-    disclosed_on: date | None = None,
-    edition: str = Query(default="full", max_length=16),
-    topics: list[str] = Query(default_factory=list, max_length=12),
-    industry: str | None = Query(default=None, max_length=16),
-    classification_revision: int | None = Query(default=None, gt=0),
-    service_industries: list[str] = Query(default_factory=list),
-    specialties: list[str] = Query(default_factory=list),
-    language: str | None = Query(default=None, max_length=8),
-    confirm: bool = False,
-    license: str = Query(default="self", max_length=16),
-    attest: bool = False,
-    process: bool = False,
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    """请求体就是文件本身；描述放在查询参数里，勾了 `confirm` 才算用户确认过。
-    研报的几维（来源机构、研究员等）上传后经改描述填。许可档选高于「只许本人用」的
-    要勾 `attest`（本人勾了「我有权」）。
-
-    `process`：本人按页面说明采用加工（交 knowfeed 加工这一版）。
-    """
-    content = await _body(request)
-    description = Description(
-        subject=subject,
-        doc_type=doc_type,
-        period_start=period_start,
-        period_end=period_end,
-        disclosed_on=disclosed_on,
-        edition=edition,
-        topics=tuple(topics),
-        industry=industry,
-        classification_revision=classification_revision,
-        service_industries=tuple(service_industries),
-        specialties=tuple(specialties),
-        language=language,
-    )
-    material, _ = await _call(
-        lambda: service.upload(
-            owner.subject,
-            name,
-            content,
-            description=description,
-            confirm=confirm,
-            license_=license,
-            attest=attest,
-            process=process,
-        )
-    )
-    entry = await _call(lambda: service.get(owner.subject, material.id))
-    return _entry(entry, owner.subject)
-
-
 @router.get("/preparation/materials", response_model=list[PreparationMaterial])
 async def preparation_materials(
     owner: Owner = Depends(require_user_owner),
@@ -311,39 +249,6 @@ async def get_material(
 ):
     return _entry(
         await _call(lambda: service.get(owner.subject, material_id)), owner.subject
-    )
-
-
-@router.post(
-    "/materials/{material_id}/versions",
-    response_model=ShelfEntryRead,
-    status_code=status.HTTP_201_CREATED,
-)
-async def add_version(
-    material_id: str,
-    request: Request,
-    expected_version: int = Query(ge=1, le=2147483646),
-    name: str | None = Query(default=None, max_length=200),
-    process: bool = False,
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    content = await _body(request)
-    _, added = await _call(
-        lambda: service.add_version(
-            owner.subject,
-            material_id,
-            name,
-            content,
-            expected_version=expected_version,
-            process=process,
-        )
-    )
-    return _entry(
-        await _call(
-            lambda: service.get(owner.subject, material_id, version_no=added.version_no)
-        ),
-        owner.subject,
     )
 
 

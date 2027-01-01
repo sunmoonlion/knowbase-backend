@@ -41,10 +41,7 @@ from app.domain.user_data import (
     QUOTA_BYTES,
     Owner,
     UserDataError,
-    check_size,
-    clean_name,
     conflict,
-    kind_of,
     not_found,
     refused,
 )
@@ -116,94 +113,6 @@ class UserLibraryService:
     async def usage(self, subject: str) -> tuple[int, int]:
         """空间用量：已用多少、上限多少（1 GB，0044 第 2.1 节）。"""
         return await self.repo.bytes_used(subject), QUOTA_BYTES
-
-    async def upload(
-        self,
-        subject: str,
-        name: str | None,
-        content: bytes,
-        *,
-        description: Description | None = None,
-        confirm: bool = False,
-        license_: str = "self",
-        attest: bool = False,
-        process: bool = False,
-    ) -> tuple[Material, ContentVersion]:
-        """用户上传一份新资料：记资料、第 1 版、所有者的使用权（取得依据 upload）。
-
-        描述是本人填的、勾了确认才算「用户确认过」（参与解析）；没填的格式按内容类型补。
-        许可档选高于「只许本人用」的要本人勾「我有权」，和改高一样留痕（0044 第 2.2、
-        2.3 节）。上传时按文件名与首页识别一次，把用的规则版本与认出的值记进留痕
-        （0049 第六节）。`process`：本人按页面说明采用加工，就是这一版的加工依据。
-        """
-        check_size(len(content), await self.repo.bytes_used(subject))
-        material, version, holding, uses, logs = await self.uploads.prepare_upload(
-            subject,
-            name,
-            content,
-            description,
-            confirm,
-            license_,
-            attest,
-            process,
-            await self.repo.classification(),
-        )
-        await self.objects.put(version.object_key, content, version.media_type)
-        try:
-            saved = await self.repo.add_material(
-                material, version, holding, uses=uses, logs=logs
-            )
-        except UserDataError as exc:
-            # The transaction explicitly rejected this fresh upload. For an
-            # unknown commit result keep the original until reconciliation.
-            if exc.code in {
-                "classification_changed",
-                "classification_pending",
-                "classification_invalid",
-            }:
-                await self.objects.delete(version.object_key)
-            raise
-        return saved, version
-
-    async def add_version(
-        self,
-        subject: str,
-        material_id: str,
-        name: str | None,
-        content: bytes,
-        *,
-        expected_version: int,
-        process: bool = False,
-    ) -> tuple[Material, ContentVersion]:
-        """所有者传这份资料的新内容版本；旧版本照旧留着，钉住旧版的照旧读旧的。
-
-        产出区的不改（测试证据只增不改）；要改先转为数据。
-        """
-        material = await self._owned(subject, material_id)
-        if material.in_output_zone:
-            raise refused("output_immutable", "outputs are not revised")
-        if (
-            type(expected_version) is not int
-            or expected_version != material.current_version
-        ):
-            raise conflict(
-                "version_conflict", "review the current version before adding content"
-            )
-        media_type = kind_of(clean_name(name or material.name), content)
-        check_size(len(content), await self.repo.bytes_used(subject))
-        version = await self._store(
-            subject,
-            material.id,
-            material.current_version + 1,
-            media_type,
-            content,
-            self.now(),
-        )
-        uses = []
-        if process and material.content_origin == "upload":
-            uses.append(self.uploads.processing_basis(subject, version))
-        saved = await self._register_version(version, uses=uses)
-        return saved, version
 
     # —— 描述、许可档 ——
 
@@ -1158,31 +1067,6 @@ class UserLibraryService:
                 material_id=material_id,
             )
         )
-
-    async def _register_version(
-        self, version: ContentVersion, *, uses: Sequence[Use] = ()
-    ) -> Material:
-        try:
-            return await self.repo.add_version(version, uses=uses)
-        except UserDataError as exc:
-            if exc.code == "version_conflict":
-                await self.objects.delete(version.object_key)
-            raise
-
-    async def _store(
-        self,
-        subject: str,
-        material_id: str,
-        version_no: int,
-        media_type: str,
-        content: bytes,
-        now: datetime,
-    ) -> ContentVersion:
-        version = self.uploads.content_version(
-            subject, material_id, version_no, media_type, content, now
-        )
-        await self.objects.put(version.object_key, content, media_type)
-        return version
 
     async def _owned(self, subject: str, material_id: str) -> Material:
         material = await self.repo.get_material(material_id)

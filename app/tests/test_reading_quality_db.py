@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 import test_user_facts_db as facts
+from intake_support import place_file
 from sqlalchemy.exc import DBAPIError
 from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
@@ -178,7 +179,9 @@ async def test_private_assignment_does_not_disclose_values_or_raw_positions(
 ):
     from reading_support import choose, claim
 
-    item, _ = await world.lib.upload("alice", "private.pdf", b"%PDF-1.7\nprivate")
+    item, _ = await place_file(
+        db, world.lib, "alice", "private.pdf", b"%PDF-1.7\nprivate"
+    )
     await world.lib.consent_processing(
         "alice", item.id, 1, await choose(world.lib, "alice", item.id, 1, "table")
     )

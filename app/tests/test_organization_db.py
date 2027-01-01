@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from intake_support import place_file
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
 from test_index_reader_db import deliver_text, text_source
@@ -150,8 +151,8 @@ async def test_new_acquisitions_only_and_disable_stops_unissued_work(
 ):
     client, _, services = api
     await personal(db, api, monkeypatch)
-    item, _ = await services.library.upload(
-        "alice", "prior.txt", b"prior", process=True
+    item, _ = await place_file(
+        db, services.library, "alice", "prior.txt", b"prior", process=True
     )
     setting = await approved(client, dict(source="upload", first=1, last=2))
     enabled = await act(client, setting)
@@ -159,12 +160,18 @@ async def test_new_acquisitions_only_and_disable_stops_unissued_work(
     await deliver_text(services, b"prior")
     assert await sql(db, "SELECT count(*) FROM organization_work") == 0
     services.clock.now = datetime.now(UTC)
-    await services.library.add_version(
-        "alice", item.id, "prior.txt", b"later", expected_version=1, process=True
+    await place_file(
+        db,
+        services.library,
+        "alice",
+        "prior.txt",
+        b"later",
+        base=(item.id, 1),
+        process=True,
     )
     await deliver_text(services, b"later")
     services.clock.now = datetime.now(UTC)
-    await services.library.upload("alice", "another.txt", b"not ready")
+    await place_file(db, services.library, "alice", "another.txt", b"not ready")
     overview = (await client.get(ORGANIZATION)).json()
     assert len(overview["orders"]) == 2
     assert {r["version"] for r in overview["orders"]} == {1, 2}
@@ -176,7 +183,7 @@ async def test_new_acquisitions_only_and_disable_stops_unissued_work(
     assert (await act(client, disable))["revision"] == 2
     assert await act(client, setting) == enabled
     services.clock.now = datetime.now(UTC)
-    await services.library.upload("alice", "stopped.txt", b"stopped")
+    await place_file(db, services.library, "alice", "stopped.txt", b"stopped")
     overview = (await client.get(ORGANIZATION)).json()
     assert overview["automatic"] is None and overview["revision"] == 2
     assert [r["state"] for r in overview["orders"]] == ["stopped", "stopped"]
@@ -246,7 +253,7 @@ async def test_concurrent_cap_uncertain_delivery_and_original_receipt_only(
     for n in range(2):
         body = f"data {n}".encode()
         services.clock.now = datetime.now(UTC)
-        await services.library.upload("alice", "note.txt", body, process=True)
+        await place_file(db, services.library, "alice", "note.txt", body, process=True)
         await deliver_text(services, body)
     sent, looked = [], []
     task = uuid4()
@@ -476,8 +483,13 @@ async def test_choose_individual_evidence_against_current_revision_and_version(
         "Issuer A",
         None,
     ]
-    await services.library.add_version(
-        "alice", str(order.pin.material), "document.txt", b"other", expected_version=1
+    await place_file(
+        db,
+        services.library,
+        "alice",
+        "document.txt",
+        b"other",
+        base=(str(order.pin.material), 1),
     )
     stale = await latest(client, work)
     assert not stale["current"] and stale["decisions"] == same["decisions"]
@@ -505,14 +517,17 @@ async def test_preview_shows_only_permitted_lines_and_scoped_future_versions(
     who["user"] = "alice"
     await act(client, await approved(client, scope))
     services.clock.now = datetime.now(UTC)
-    await services.library.upload("alice", "unrelated.txt", b"unrelated")
+    material = selection["material"]
+    assert isinstance(material, str)
+    await place_file(db, services.library, "alice", "unrelated.txt", b"unrelated")
     assert not (await client.get(ORGANIZATION)).json()["orders"]
-    await services.library.add_version(
+    await place_file(
+        db,
+        services.library,
         "alice",
-        selection["material"],
         "document.txt",
         b"next",
-        expected_version=1,
+        base=(material, 1),
         process=True,
     )
     await deliver_text(services, b"next")

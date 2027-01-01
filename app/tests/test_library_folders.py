@@ -7,6 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
+from intake_support import place_file
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
 
@@ -70,9 +71,9 @@ async def apply(c, action, **args):
     return result.json()
 
 
-async def test_folders_remove_last_only_and_check_subtree_before_deleting(folders):
+async def test_folders_remove_last_only_and_check_subtree_before_deleting(db, folders):
     c, user, lib = folders
-    m, _ = await lib.upload("alice", "food.csv", CSV)
+    m, _ = await place_file(db, lib, "alice", "food.csv", CSV)
     targets = [{"material_id": m.id, "version_no": 1}]
 
     async def count(folder):
@@ -127,6 +128,7 @@ async def test_folders_remove_last_only_and_check_subtree_before_deleting(folder
 
 
 async def test_folders_reject_cycles_collisions_and_partial_move_keeps_other_paths(
+    db,
     folders,
 ):
     c, user, lib = folders
@@ -156,9 +158,9 @@ async def test_folders_reject_cycles_collisions_and_partial_move_keeps_other_pat
     assert {
         i["name"] for i in (await c.get(F)).json()["items"] if i["parent"] is None
     } == {"甲", "月报"}
-    m, _ = await lib.upload("alice", "annual.csv", CSV)
-    other, _ = await lib.upload("alice", "quarter.csv", CSV)
-    private, _ = await lib.upload("bob", "bob.csv", CSV)
+    m, _ = await place_file(db, lib, "alice", "annual.csv", CSV)
+    other, _ = await place_file(db, lib, "alice", "quarter.csv", CSV)
+    private, _ = await place_file(db, lib, "bob", "bob.csv", CSV)
     targets = [{"material_id": i.id, "version_no": 1} for i in [m, other, private]]
     await apply(c, "add", destination=a, targets=targets[:1])
     await apply(c, "add", destination=b, targets=targets[:1])
@@ -173,9 +175,11 @@ async def test_folders_reject_cycles_collisions_and_partial_move_keeps_other_pat
     assert (await c.get(M)).json()["total"] == 2
 
 
-async def test_folders_competing_changes_and_revocation_after_preview(folders):
+async def test_folders_competing_changes_and_revocation_after_preview(db, folders):
     c, user, lib = folders
-    m, _ = await lib.upload("seller", "sample.csv", CSV, license_="sale", attest=True)
+    m, _ = await place_file(
+        db, lib, "seller", "sample.csv", CSV, license_="sale", attest=True
+    )
     await lib.purchase("seller", m.id, "alice", "deal")
     a = (await apply(c, "create", name="个人"))["selected"]
     request, _ = await prepare(
@@ -193,6 +197,7 @@ async def test_folders_competing_changes_and_revocation_after_preview(folders):
 
 
 async def test_delete_preview_counts_only_currently_visible_unfiled_and_rechecks_them(
+    db,
     folders,
 ):
     c, user, lib = folders
@@ -200,8 +205,8 @@ async def test_delete_preview_counts_only_currently_visible_unfiled_and_rechecks
     folder = (await apply(c, "create", name="本月"))["selected"]
     items = []
     for ref in ("one", "two"):
-        m, _ = await lib.upload(
-            "alice", ref + ".csv", CSV, license_="sale", attest=True
+        m, _ = await place_file(
+            db, lib, "alice", ref + ".csv", CSV, license_="sale", attest=True
         )
         await lib.purchase("alice", m.id, "bob", ref)
         items.append(m.id)

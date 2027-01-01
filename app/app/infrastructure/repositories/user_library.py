@@ -500,27 +500,6 @@ class SqlUserLibraryRepository:
         async with self._sessions()() as session:
             return await catalog(session)
 
-    async def add_material(
-        self,
-        material: Material,
-        version: ContentVersion,
-        holding: Holding,
-        *,
-        uses: Sequence[Use] = (),
-        logs: Sequence[LogEntry] = (),
-    ) -> Material:
-        """一个事务里记资料、第 1 版、所有者的使用权，连同上传时的同意依据（账号默认
-        展示）与留痕（识别、上传时选的许可档）。"""
-        async with self._sessions()() as session, session.begin():
-            return await insert_upload(session, material, version, holding, uses, logs)
-
-    async def add_version(
-        self, version: ContentVersion, *, uses: Sequence[Use] = ()
-    ) -> Material:
-        """记下一个内容版本：锁住资料，版本号必须正好是当前的下一个；缓存跟着换。"""
-        async with self._sessions()() as session, session.begin():
-            return await append_version(session, version, uses)
-
     async def receive_original(
         self,
         delivery: OriginalDelivery,

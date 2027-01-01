@@ -110,6 +110,7 @@ def statements(revenue: int, cost: int, prior_revenue: int, *, assets=1000, ok=T
 
 class World:
     def __init__(self, db, *, gate: PublicGate | None = None) -> None:
+        self.db = db
         clock = Clock()
         objects = MemoryObjects()
         library = SqlUserLibraryRepository(lambda: db)

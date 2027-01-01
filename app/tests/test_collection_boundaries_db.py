@@ -332,7 +332,9 @@ async def test_valid_bases_are_kept_in_the_provenance(api):
     assert kept == [confirmation, subscription]
 
 
-async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(api):
+async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
+    api, db
+):
     import asyncio
 
     client, state, services = api
@@ -377,9 +379,22 @@ async def test_collected_batch_is_atomic_and_replay_keeps_the_delivered_version(
             1
         ] == changed
 
-    await lib.add_version(
-        "alice", a["material_id"], "report.csv", CSV, expected_version=1
+    from web_transfer import address, details
+
+    from app.domain.user_data import kind_of
+    from app.infrastructure.repositories.user_library import append_version
+
+    base = {"material_id": a["material_id"], "version_no": 1}
+    denied = await client.post(address(), json={**details(), "base": base})
+    assert denied.status_code == 404
+    # Preserve the historical two-version fixture without authorizing personal edits.
+    version = lib.uploads.content_version(
+        "alice", a["material_id"], 2, kind_of("report.csv", CSV), CSV, lib.now(), None
     )
+    await lib.objects.put(version.object_key, CSV, version.media_type)
+    async with db() as session, session.begin():
+        stored = await append_version(session, version)
+        assert stored.current_version == 2
     replay = await send(changed, [alice])
     assert replay.status_code == 201 and replay.json()[0]["version_no"] == 1
     assert not await lib.column("alice", "knowbench")

@@ -4,6 +4,7 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from intake_support import place_file
 from original_sample import private_origin, report_origin
 from reading_support import choose, incoming
 from sqlalchemy.exc import DBAPIError
@@ -30,7 +31,7 @@ async def failed(world, origin):
     lib = world.lib
     content = b"%PDF-1.7\nnew"
     if origin == "upload":
-        item, _ = await lib.upload("alice", "sample.pdf", content)
+        item, _ = await place_file(world.db, lib, "alice", "sample.pdf", content)
         choice = await choose(lib, "alice", item.id, 1, "table")
         await lib.consent_processing("alice", item.id, 1, choice)
         [order] = await world.runs.pending_processing("knowfeed")

@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.upload_preparation import UploadPreparation
@@ -11,7 +11,6 @@ from app.domain.personal_filing import digest
 from app.domain.user_data import check_size, conflict, kind_of, not_found, refused
 from app.domain.user_library import PUBLIC_OWNER, Description
 from app.infrastructure.models.library_intake import UploadItem
-from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataVersion as Version
 from app.infrastructure.repositories import library_folders as folders
@@ -29,30 +28,26 @@ async def compare(
     db: AsyncSession, row: UploadItem, page: int
 ) -> tuple[str, list[Candidate], bool]:
     file = Manifest.model_validate(row.manifest)
-    held = exists().where(
-        Holding.subject == row.subject,
-        Holding.item_id == Item.id,
-        Holding.ended_at.is_(None),
-        or_(Holding.version_no.is_(None), Holding.version_no == Version.version_no),
-    )
     exact = Version.sha256 == file.sha256
     current = Item.current_version == Version.version_no
+    target = Item.id == file.base.material_id if file.base else Item.name == file.name
     visible = (
-        select(Item, Version)
-        .join_from(Item, Version, Version.item_id == Item.id)
+        transfers.visible_versions(row.subject)
         .where(
-            held,
-            Item.deleted_at.is_(None),
-            Item.disabled_at.is_(None),
-            Item.purged_at.is_(None),
             or_(
                 (Item.owner_subject == row.subject) & (Item.content_origin == "upload"),
                 (Item.owner_subject == PUBLIC_OWNER)
                 & (Item.content_origin == "disclosure"),
             ),
-            or_(exact, (Item.name == file.name) & current),
+            or_(exact, target & current),
         )
-        .order_by(exact.desc(), current.desc(), Item.id, Version.version_no.desc())
+        .order_by(
+            (target & current).desc(),
+            exact.desc(),
+            current.desc(),
+            Item.id,
+            Version.version_no.desc(),
+        )
     )
     rows = (await db.execute(visible.offset(page * 50).limit(51))).all()
     if page and not rows:
@@ -72,6 +67,7 @@ async def compare(
             same_content=v.sha256 == file.sha256,
             public=m.owner_subject == PUBLIC_OWNER,
             append=m.owner_subject == row.subject
+            and (file.base is None or m.id == file.base.material_id)
             and v.version_no == m.current_version
             and v.sha256 != file.sha256,
         )
@@ -80,6 +76,7 @@ async def compare(
     stamp = digest(
         {
             "upload": str(row.id),
+            "file": row.manifest,
             "page": page,
             "versions": [
                 (

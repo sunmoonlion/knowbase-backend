@@ -9,10 +9,12 @@ import httpx
 import pytest
 from display_support import choose_display, set_display
 from fastapi import FastAPI
+from intake_support import place_file
 from original_sample import header, report_origin
 from reading_support import choose, incoming
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
+from web_transfer import append_entry, create_file, upload_entry
 
 from app.application.services.call_rate import RateLimiter
 from app.application.services.user_library_service import UserLibraryService
@@ -28,6 +30,7 @@ from app.infrastructure.repositories.user_resolution import (
 )
 from app.infrastructure.repositories.user_runs import SqlUserRunRepository
 from app.interfaces.endpoints import (
+    library_web_routes,
     user_fact_routes,
     user_library_routes,
     user_resolution_routes,
@@ -42,12 +45,9 @@ async def test_format_requires_display_holding_and_exact_version_and_logs(api):
     client, state = api
     state["owner"] = Owner("alice", "knowlab")
     source = b"metric,2024\nrevenue,999\n"
-    first = await client.post(
-        f"{BASE}/materials",
-        params={"name": "metrics.csv"},
-        content=source,
-    )
-    mid = first.json()["material"]["material_id"]
+    mid = (await upload_entry(client, "metrics.csv", data=source))["material"][
+        "material_id"
+    ]
     path = f"{BASE}/materials/{mid}/versions/1/format"
     assert (await client.get(path)).status_code == 404  # 本人也要展示给代办应用
     await set_display(state["library"], "alice", mid, "knowlab")
@@ -66,11 +66,7 @@ async def test_format_requires_display_holding_and_exact_version_and_logs(api):
         sha256=hashlib.sha256(source).hexdigest(),
         media_type="text/csv; charset=utf-8",
     )
-    await client.post(
-        f"{BASE}/materials/{mid}/versions",
-        content=b"different,2025\nprofit,333\n",
-        params={"expected_version": 1},
-    )
+    await append_entry(client, mid, b"different,2025\nprofit,333\n")
     assert (await client.get(path)).json() == got.json()  # 不静默改读最新版本
     assert (await client.get(path.replace("/1/", "/9/"))).status_code == 404
     state["owner"] = Owner("bob", "knowlab")
@@ -87,19 +83,14 @@ async def test_column_probe_pins_the_version_and_rechecks_sharing(api):
     client, state = api
     state["owner"] = Owner("alice", "knowlab")
     content = b"metric,reference\nprivate,123\n"
-    uploaded = await client.post(
-        BASE + "/materials", params={"name": "metrics.csv"}, content=content
-    )
-    mid = uploaded.json()["material"]["material_id"]
+    mid = (await upload_entry(client, "metrics.csv", data=content))["material"][
+        "material_id"
+    ]
     path = f"{BASE}/materials/{mid}/versions/1/column-check"
     body = {"sheet": "", "column": "reference"}
     assert (await client.post(path, json=body)).status_code == 404
     await set_display(state["library"], "alice", mid, "knowlab")
-    await client.post(
-        f"{BASE}/materials/{mid}/versions",
-        content=b"other\nlater",
-        params={"expected_version": 1},
-    )
+    await append_entry(client, mid, b"other\nlater")
     found = await client.post(path, json=body)
     assert found.headers["cache-control"] == "no-store"
     assert found.json() == {
@@ -143,6 +134,7 @@ def api(db):
     )
     app = FastAPI()
     register_exception_handlers(app)
+    app.include_router(library_web_routes.router, prefix="/api")
     app.include_router(user_library_routes.router, prefix="/api")
     app.include_router(user_run_routes.router, prefix="/api")
     app.include_router(user_resolution_routes.router, prefix="/api")
@@ -153,7 +145,14 @@ def api(db):
         "library": service,
         "runs": runs,
     }
+
+    async def session():
+        async with db() as connection:
+            yield connection
+
     overrides = app.dependency_overrides
+    overrides[library_web_routes.get_db_session] = session
+    overrides[library_web_routes.get_web_current_user] = lambda: state["owner"]
     overrides[user_library_routes.internal_host_only] = lambda: None
     overrides[user_library_routes.require_user_owner] = lambda: state["owner"]
     overrides[user_library_routes.require_subscribing_owner] = lambda: state["owner"]
@@ -181,18 +180,13 @@ def api(db):
 
 async def test_upload_describe_version_download_and_remove(api):
     client, state = api
-    created = await client.post(
-        f"{BASE}/materials",
-        params={
-            "name": "营收.csv",
-            "subject": "600519.SH",
-            "doc_type": "statistical_data",
-            "confirm": "true",
-        },
-        content=CSV,
+    entry = await upload_entry(
+        client, subject="600519.SH", doc_type="statistical_data", confirm=True
     )
-    assert created.status_code == 201, created.text
-    body = created.json()
+    mid = entry["material"]["material_id"]
+    response = await client.get(f"{BASE}/materials/{mid}")
+    assert response.status_code == 200
+    body = response.json()
     material_id = body["material"]["material_id"]
     assert body["category"] == "uploaded" and body["material"]["mine"] is True
     assert body["material"]["description"]["resolvable"] is True
@@ -208,12 +202,8 @@ async def test_upload_describe_version_download_and_remove(api):
     )
     assert described.status_code in (404, 405)
 
-    added = await client.post(
-        f"{BASE}/materials/{material_id}/versions",
-        content=CSV + b"5,6\n",
-        params={"expected_version": 1},
-    )
-    assert added.status_code == 201 and added.json()["version"]["version_no"] == 2
+    added = await append_entry(client, material_id, CSV + b"5,6\n")
+    assert added["version_no"] == 2
     first = await client.get(f"{BASE}/materials/{material_id}/versions/1/content")
     assert first.content == CSV
     assert first.headers["X-Content-SHA256"] == hashlib.sha256(CSV).hexdigest()
@@ -264,16 +254,12 @@ async def test_vocabulary(api):
 
 async def test_bad_descriptions_are_named(api):
     client, _ = api
-    refused = await client.post(
-        f"{BASE}/materials", params={"name": "a.csv", "subject": "茅台"}, content=CSV
-    )
+    refused = await create_file(client, "a.csv", subject="茅台")
     assert (refused.status_code, refused.json()["code"]) == (422, "subject_invalid")
 
 
 async def _upload(client, name="营收.csv") -> str:
-    created = await client.post(f"{BASE}/materials", params={"name": name}, content=CSV)
-    assert created.status_code == 201, created.text
-    return created.json()["material"]["material_id"]
+    return (await upload_entry(client, name))["material"]["material_id"]
 
 
 async def test_only_current_callers_can_list_materials(api):
@@ -281,7 +267,7 @@ async def test_only_current_callers_can_list_materials(api):
     mid = await _upload(client, "private.csv")
     for acting in ("knowbench", "knowlab", "knowmart"):
         state["owner"] = Owner("alice", acting)
-        assert (await client.get(f"{BASE}/materials")).status_code == 405
+        assert (await client.get(f"{BASE}/materials")).status_code == 404
         for old in ("knowbench", "knowlab"):
             assert (await client.get(f"{BASE}/columns/{old}")).status_code == 404
         response = await client.get(f"{BASE}/preparation/materials")
@@ -404,11 +390,7 @@ async def test_purchase_and_expert_directory(api):
     first_format = f"{BASE}/materials/{material_id}/versions/1/format"
     assert (await client.get(first_format)).status_code == 200
     state["owner"] = Owner("alice", "knowbench")
-    await client.post(
-        f"{BASE}/materials/{material_id}/versions",
-        content=CSV + b"2024,20\n",
-        params={"expected_version": 1},
-    )
+    await append_entry(client, material_id, CSV + b"2024,20\n")
     state["owner"] = Owner("bob", "knowbench")
     assert (await client.get(f"{BASE}/preparation/materials")).json() == shelf
     assert (await client.get(first_format)).status_code == 200
@@ -547,10 +529,9 @@ async def test_platform_subscription_and_processing(api):
     assert gone.status_code == 204
     assert (await client.get(f"{BASE}/subscriptions")).json() == []
 
-    created = await client.post(
-        f"{BASE}/materials", params={"name": "扫描.csv", "process": "true"}, content=CSV
-    )
-    processed = created.json()["material"]["material_id"]
+    processed = (await upload_entry(client, "扫描.csv", process=True))["material"][
+        "material_id"
+    ]
     uses = (await client.get(f"{BASE}/materials/{processed}/uses")).json()
     assert [u["use"].split(":")[0] for u in uses] == ["processing"]
     later = await client.post(f"{BASE}/materials/{material_id}/versions/1/processing")
@@ -560,12 +541,7 @@ async def test_platform_subscription_and_processing(api):
 async def test_run_grants_reads_outputs_and_processing(api):
     """块 1c：本人签委托、执行方凭授权读与交还；产出区写入与转为数据；加工写回读法。"""
     client, state = api
-    created = await client.post(
-        f"{BASE}/materials",
-        params={"name": "in.pdf", "process": "true"},
-        content=b"%PDF-1.7\nexample",
-    )
-    body = created.json()
+    body = await upload_entry(client, "in.pdf", data=b"%PDF-1.7\nexample", process=True)
     material_id, sha = body["material"]["material_id"], body["version"]["sha256"]
     await set_display(
         state["library"], state["owner"].subject, material_id, "knowbench"
@@ -793,20 +769,18 @@ async def test_resolve_confirm_and_knowfeed_checks(api):
     """块 2：按描述查、解析、确认、knowfeed 核确认、偏好只读。"""
     client, state = api
     await choose_display(state["library"], "alice")
-    created = await client.post(
-        f"{BASE}/materials",
-        params={
-            "name": "maotai-2025.csv",
-            "subject": "600519.SH",
-            "doc_type": "annual_report",
-            "period_start": "2025-01-01",
-            "period_end": "2025-12-31",
-            "disclosed_on": "2026-03-28",
-            "confirm": "true",
-        },
-        content=CSV,
-    )
-    material_id = created.json()["material"]["material_id"]
+    material_id = (
+        await upload_entry(
+            client,
+            "maotai-2025.csv",
+            subject="600519.SH",
+            doc_type="annual_report",
+            period_start="2025-01-01",
+            period_end="2025-12-31",
+            disclosed_on="2026-03-28",
+            confirm=True,
+        )
+    )["material"]["material_id"]
     found = await client.get(
         f"{BASE}/lookup",
         params={
@@ -1165,18 +1139,16 @@ async def test_supplier_query_survives_create_read_and_refresh(api):
         } == need().as_dict()["source_query"]
 
 
-async def test_market_rechecks_each_trade_without_regranting(api):
+async def test_market_rechecks_each_trade_without_regranting(db, api):
     client, state = api
     lib = state["library"]
-    material, version = await lib.upload(
-        "alice", "transactions.csv", CSV, license_="sale", attest=True
+    material, version = await place_file(
+        db, lib, "alice", "transactions.csv", CSV, license_="sale", attest=True
     )
     one, two = [
         await lib.purchase("alice", material.id, "bob", ref) for ref in ("T1", "T2")
     ]
-    await lib.add_version(
-        "alice", material.id, None, CSV + b"2026,8\n", expected_version=1
-    )
+    await place_file(db, lib, "alice", None, CSV + b"2026,8\n", base=(material.id, 1))
     path = BASE + "/service/purchases/check"
     line = dict(
         seller="alice",
@@ -1285,7 +1257,7 @@ async def test_three_fields_cannot_claim_any_origin(api, db, source):
     lib = state["library"]
     owner = "alice"
     if source == "upload":
-        item, _ = await lib.upload(owner, "report.csv", CSV, process=True)
+        item, _ = await place_file(db, lib, owner, "report.csv", CSV, process=True)
         mid = item.id
     elif source == "disclosure":
         owner = "public:disclosure"
