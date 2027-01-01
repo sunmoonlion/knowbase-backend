@@ -1,7 +1,13 @@
-"""Internal operations for isolated imports. No live user or tenant data."""
+"""Reconcile shared releases and search pinned definitions. No instance permissions."""
 
 from app.application.ports.semantic_catalog import CatalogStore, IndexStore
-from app.domain.semantic_catalog import Release, SlotSource, foundation, manifest
+from app.domain.semantic_catalog import (
+    CatalogConflict,
+    Release,
+    SlotSource,
+    foundation,
+    manifest,
+)
 from app.domain.semantic_index import (
     CatalogCursor,
     CatalogInputs,
@@ -41,12 +47,23 @@ async def candidates(
 ) -> CatalogPage:
     """Discovery alone never authorizes a binding, even for a single hit."""
     rows = await search.lookup(query, after)
+    if after and not rows:
+        raise CatalogConflict("Cursor points beyond the selected definitions")
+    reverse = after is not None and after.reverse
     items = tuple(rows[: query.limit])
-    cursor = None
-    if len(rows) > query.limit:
-        last = items[-1]
-        cursor = CatalogCursor.at(
-            query,
-            Target(source=last.source, revision=last.revision, code=last.concept.code),
+    if reverse:
+        items = items[::-1]
+
+    def cursor(back: bool) -> CatalogCursor | None:
+        available = len(rows) > query.limit if back == reverse else after is not None
+        if not available:
+            return None
+        item = items[0 if back else -1]
+        target = Target(
+            source=item.source, revision=item.revision, code=item.concept.code
         )
-    return CatalogPage(items=items, next_cursor=cursor, continued=after is not None)
+        return CatalogCursor.at(query, target, back)
+
+    return CatalogPage(
+        items=items, previous_cursor=cursor(True), next_cursor=cursor(False)
+    )

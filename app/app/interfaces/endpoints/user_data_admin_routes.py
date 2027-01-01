@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +31,7 @@ from app.domain.standard_trial import Edit as MappingEdit
 from app.domain.standard_trial import Trial
 from app.domain.user_data import QUOTA_BYTES
 from app.domain.vocabulary import VOCAB_VERSION
+from app.infrastructure.repositories import semantic_directory as sd
 from app.infrastructure.repositories import standard_controls as sc
 from app.infrastructure.repositories import standard_fields as sf
 from app.infrastructure.repositories import standard_reviews as sr
@@ -268,6 +269,14 @@ async def public_holdings(
 
 # The vocabulary editor uses the same live staff checks as the other operations.
 DB = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+@router.get("/meanings")
+async def semantic_candidates(
+    filters: Annotated[sd.Browse, Query()], user: Viewer, db: DB, response: Response
+) -> sd.Directory:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await sd.browse(db, user, filters)
 
 
 @router.get("/standards/fields")

@@ -82,6 +82,10 @@ ACTIONS = {
         "knowbase.standards",
         "knowbase.knowledge"
     ],
+    "semantic_candidates": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
     "public_holdings": [
         "knowbase.intake",
         "knowbase.contribution"
@@ -212,4 +216,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "4d497698635c2f823ade1f95d46eaa8947a4fe04654d67215e47c316dec737dc"
+VERSION = "23bec0640d1b82818c4401599f635c5190e92cee493ee7532719ba09e9164a1d"

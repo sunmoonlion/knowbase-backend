@@ -26,6 +26,37 @@ from app.infrastructure.models import (
 from app.infrastructure.repositories.semantic_catalog import SemanticCatalogRepository
 
 
+def reference_filters(query: CatalogQuery) -> dict[str, str]:
+    return query.model_dump(include={"location", "artifact_digest"}, exclude_none=True)
+
+
+def matching_uses(query: CatalogQuery):
+    u, r = SemanticUse, SemanticReference
+    rows = select(u).where(u.release_id == query.release_id, u.edition == query.edition)
+    if query.application:
+        rows = rows.where(u.application.in_(query.application))
+    if query.purpose:
+        rows = rows.where(u.purpose.in_(query.purpose))
+    if query.stage:
+        rows = rows.where(u.stage.in_(query.stage))
+    if exact := reference_filters(query):
+        link = (
+            select(r)
+            .filter_by(**exact)
+            .where(
+                r.release_id == u.release_id,
+                r.edition == u.edition,
+                r.source == u.source,
+                r.revision == u.revision,
+                r.code == u.code,
+                r.application == u.application,
+                r.purpose == u.purpose,
+            )
+        )
+        rows = rows.where(u.stage == "contract", link.exists())
+    return rows
+
+
 class SemanticIndexRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -106,10 +137,14 @@ class SemanticIndexRepository:
             q = q.join_from(c, SemanticLabel).where(
                 SemanticLabel.normalized == query.label
             )
-        if query.source is not None:
-            q = q.where(c.source == query.source)
-        if query.kind is not None:
-            q = q.where(c.kind == query.kind)
+        if query.code is not None:
+            q = q.where(c.code == query.code)
+        if query.revision:
+            q = q.where(c.revision == query.revision)
+        if query.source:
+            q = q.where(c.source.in_(query.source))
+        if query.kind:
+            q = q.where(c.kind.in_(query.kind))
         for key, values in query.facets.items():
             q = q.where(
                 or_(
@@ -121,27 +156,18 @@ class SemanticIndexRepository:
                     )
                 )
             )
-        if query.application or query.purpose or query.stage:
-            # All three conditions must hold for a single usage, even with many uses.
+        if (
+            query.application
+            or query.purpose
+            or query.stage
+            or reference_filters(query)
+        ):
+            # All usage and reference conditions must apply to the same contract.
             u = SemanticUse
-            use = (
-                select(1)
-                .select_from(u)
-                .where(
-                    u.release_id == query.release_id,
-                    u.edition == query.edition,
-                    u.source == c.source,
-                    u.revision == c.revision,
-                    u.code == c.code,
-                )
+            usage = matching_uses(query).where(
+                u.source == c.source, u.revision == c.revision, u.code == c.code
             )
-            if query.application:
-                use = use.where(u.application == query.application)
-            if query.purpose:
-                use = use.where(u.purpose == query.purpose)
-            if query.stage:
-                use = use.where(u.stage == query.stage)
-            q = q.where(use.exists())
+            q = q.where(usage.exists())
         # Each release pins one revision per source. Use the same deterministic
         # ordering for traversal and the exact cursor anchor, independent of locale.
         order = (c.source.collate("C"), c.code.collate("C"))
@@ -155,7 +181,12 @@ class SemanticIndexRepository:
             )
             if await self.session.scalar(anchor) is None:
                 raise CatalogConflict("Cursor target is no longer available")
-            q = q.where(tuple_(*order) > (last.source, last.code))
+            boundary = (last.source, last.code)
+            if after.reverse:
+                q = q.where(tuple_(*order) < boundary)
+                order = (order[0].desc(), order[1].desc())
+            else:
+                q = q.where(tuple_(*order) > boundary)
         rows = await self.session.scalars(
             q.order_by(*order)
             .limit(query.limit + 1)

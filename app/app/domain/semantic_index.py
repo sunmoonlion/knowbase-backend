@@ -16,6 +16,19 @@ from app.domain.semantic_catalog import (
     normalize_label,
 )
 
+# Existing approved releases only. A name or an unreviewed import is not a grant.
+RELEASE = "foundation-2"
+EDITION = "uses-2"
+SOURCE_PIN = "68bdb90b13e4e5d1f029eff8c1492c9ce05e041ea31bd6cca693b3c8e56aa645"
+INDEX_PIN = "af347e9c5f38b3f52c96a663df4896d71919a4114360450d3da660ff47bb998a"
+PUBLIC_INDEXES = {
+    (RELEASE, EDITION): (SOURCE_PIN, INDEX_PIN),
+    ("foundation-1", "uses-1"): (
+        "106c873ca3de82b5226896bc734ed94867de69d9c24098b024941b0e9cb4912f",
+        "7b049d4bd57e815e56067e6ea2f935f5918662646dc0b0e08ca6ef33233f2610",
+    ),
+}
+
 Edition = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")]
 Application = Literal["knowbase", "knowfeed", "knowlab", "knowbench"]
 Purpose = Literal[
@@ -31,21 +44,23 @@ Stage = Literal["contract", "planned"]
 Facet = Literal[
     "company_types", "statement", "class", "publisher", "group", "cas_element"
 ]
-FacetValue = Annotated[str, Field(min_length=1, max_length=256)]
+FacetValue = Annotated[
+    str, Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")
+]
 Values = Annotated[tuple[FacetValue, ...], Field(min_length=1, max_length=20)]
 
 
-class CatalogQuery(CatalogModel):
-    release_id: ReleaseId
-    edition: Edition
-    label: str | None = None
-    source: Source | None = None
-    kind: Kind | None = None
-    facets: dict[Facet, Values] = Field(default_factory=dict)
-    application: Application | None = None
-    purpose: Purpose | None = None
-    stage: Stage | None = None
-    limit: int = Field(default=20, ge=1, le=100)
+class Filters(CatalogModel):
+    label: FacetValue | None = None
+    code: Identifier | None = None
+    revision: Edition | None = None
+    source: tuple[Source, ...] = Field(default=(), max_length=3)
+    kind: tuple[Kind, ...] = Field(default=(), max_length=4)
+    application: tuple[Application, ...] = Field(default=(), max_length=4)
+    purpose: tuple[Purpose, ...] = Field(default=(), max_length=7)
+    stage: tuple[Stage, ...] = Field(default=(), max_length=2)
+    location: FacetValue | None = None
+    artifact_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @field_validator("label")
     @classmethod
@@ -56,6 +71,13 @@ class CatalogQuery(CatalogModel):
         if not 1 <= len(normalized) <= 256:
             raise ValueError("Invalid semantic label")
         return normalized
+
+
+class CatalogQuery(Filters):
+    release_id: ReleaseId
+    edition: Edition
+    facets: dict[Facet, Values] = Field(default_factory=dict)
+    limit: int = Field(default=20, ge=1, le=100)
 
 
 class Target(CatalogModel):
@@ -69,31 +91,37 @@ class CatalogCursor(CatalogModel):
 
     selection: str = Field(pattern=r"^[0-9a-f]{64}$")
     last: Target
+    reverse: bool
 
     @classmethod
-    def at(cls, query: CatalogQuery, last: Target) -> "CatalogCursor":
+    def at(cls, query: CatalogQuery, last: Target, reverse: bool) -> "CatalogCursor":
         selection = query.model_dump(mode="json", exclude={"limit"})
         return cls(
             selection=fingerprint(
-                {"query": selection, "last": last.model_dump(mode="json")}
+                {
+                    "query": selection,
+                    "last": last.model_dump(mode="json"),
+                    "reverse": reverse,
+                }
             ),
             last=last,
+            reverse=reverse,
         )
 
     def check(self, query: CatalogQuery) -> None:
-        if self != self.at(query, self.last):
+        if self != self.at(query, self.last, self.reverse):
             raise ValueError("Cursor belongs to a different selection")
 
 
 class CatalogPage(CatalogModel):
     items: tuple[Match, ...]
-    continued: bool
+    previous_cursor: CatalogCursor | None
     next_cursor: CatalogCursor | None
 
     @property
     def complete(self) -> bool:
         # The last row of a multi-page result is never a unique answer.
-        return not self.continued and self.next_cursor is None
+        return self.previous_cursor is None and self.next_cursor is None
 
 
 class Use(Target):

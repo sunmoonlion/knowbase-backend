@@ -1,4 +1,4 @@
-"""Check the sibling application contracts and seed a local isolated KnowBase only.
+"""Compare verified sibling contracts and the installed reference catalog.
 
 Run from knowbase-backend/app as python -m scripts.semantic_foundation.
 No service endpoint, credential, live workload or business record is used.
@@ -18,18 +18,23 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.application.services.semantic_catalog import candidates, reconcile
+from app.bootstrap.semantic_foundation import SLOTS, check_pins
 from app.domain.semantic_catalog import (
     CatalogConflict,
     SlotSource,
     fingerprint,
     foundation,
+    manifest,
 )
 from app.domain.semantic_index import (
+    EDITION,
+    RELEASE,
     CatalogInputs,
     CatalogQuery,
     Purpose,
     Target,
     UsageIndex,
+    build_index,
 )
 from app.domain.statement_mapping import locations
 from app.infrastructure.repositories.semantic_catalog import SemanticCatalogRepository
@@ -37,11 +42,6 @@ from app.infrastructure.repositories.semantic_index import SemanticIndexReposito
 from core.config import get_settings
 
 WORKSPACE = Path(__file__).resolve().parents[4]
-RELEASE = "foundation-2"
-EDITION = "uses-2"
-# A fresh database must reject unreviewed edits, even if all consumers changed.
-SOURCE_PIN = "68bdb90b13e4e5d1f029eff8c1492c9ce05e041ea31bd6cca693b3c8e56aa645"
-INDEX_PIN = "af347e9c5f38b3f52c96a663df4896d71919a4114360450d3da660ff47bb998a"
 
 # Run the real provider and generated consumer separately, with separate module trees.
 _READ_SLOTS = """
@@ -167,7 +167,7 @@ async def check_readers(
         raise CatalogConflict("Incomplete catalog traversal")
 
 
-async def run(slots: SlotSource, inputs: CatalogInputs, *, install: bool) -> None:
+async def run(slots: SlotSource, inputs: CatalogInputs) -> None:
     url = make_url(get_settings().database_url)
     socket = url.query.get("host")
     if (
@@ -181,8 +181,7 @@ async def run(slots: SlotSource, inputs: CatalogInputs, *, install: bool) -> Non
     engine = create_async_engine(url)
     try:
         async with AsyncSession(engine) as session, session.begin():
-            if not install:
-                await session.execute(text("SET TRANSACTION READ ONLY"))
+            await session.execute(text("SET TRANSACTION READ ONLY"))
             actual = (
                 await session.execute(
                     text(
@@ -195,12 +194,9 @@ async def run(slots: SlotSource, inputs: CatalogInputs, *, install: bool) -> Non
             store = SemanticCatalogRepository(session)
             search = SemanticIndexRepository(session)
             release, index = await reconcile(
-                store, search, RELEASE, EDITION, slots, inputs, install=install
+                store, search, RELEASE, EDITION, slots, inputs
             )
-            if release.digest != SOURCE_PIN or index.digest != INDEX_PIN:
-                raise CatalogConflict(
-                    "Foundation inputs differ from the pinned release"
-                )
+            check_pins(release.digest, index.digest)
             await check_readers(search, index, release.concepts)
             revenue = Target(source="knowbase.account", revision="2", code="IS.REVENUE")
             digest = fingerprint(inputs.mappings)
@@ -252,9 +248,9 @@ async def run(slots: SlotSource, inputs: CatalogInputs, *, install: bool) -> Non
                         release_id=RELEASE,
                         edition=EDITION,
                         label="营业收入",
-                        application="knowbase",
-                        purpose="fact_standardization",
-                        stage="contract",
+                        application=("knowbase",),
+                        purpose=("fact_standardization",),
+                        stage=("contract",),
                         facets={"company_types": (kind,)} if kind else {},
                     ),
                 )
@@ -278,9 +274,34 @@ async def run(slots: SlotSource, inputs: CatalogInputs, *, install: bool) -> Non
         await engine.dispose()
 
 
+def check_bundle(slots: SlotSource, inputs: CatalogInputs, *, write: bool) -> None:
+    if write:
+        sources = foundation(slots)
+        check_pins(
+            manifest(RELEASE, sources).digest,
+            build_index(RELEASE, EDITION, sources, inputs).digest,
+        )
+    payload = (
+        json.dumps(
+            slots.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, indent=2
+        )
+        + "\n"
+    )
+    if write:
+        SLOTS.write_text(payload)
+    elif SLOTS.read_text() != payload:
+        raise CatalogConflict("Generated KnowLab slot bundle differs from its source")
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument(
-        "--install", action="store_true", help="Install after source checks"
+        "--export-slots",
+        action="store_true",
+        help="Export the checked external presets for the KnowBase image",
     )
-    asyncio.run(run(*checked_sources(), install=cli.parse_args().install))
+    args = cli.parse_args()
+    source, observed = checked_sources()
+    check_bundle(source, observed, write=args.export_slots)
+    if not args.export_slots:
+        asyncio.run(run(source, observed))

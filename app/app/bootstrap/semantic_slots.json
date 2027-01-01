@@ -1,0 +1,200 @@
+{
+  "presets": {
+    "check_receipt": {
+      "code": "core.check.receipt",
+      "shape": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "difference": {
+            "type": "number"
+          },
+          "passed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "passed",
+          "detail"
+        ],
+        "type": "object"
+      }
+    },
+    "cited_markdown": {
+      "code": "core.document.cited_markdown",
+      "shape": {
+        "additionalProperties": false,
+        "properties": {
+          "citations": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "locator": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "material_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "quote": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "material_id",
+                "locator",
+                "quote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "markdown": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "markdown",
+          "citations"
+        ],
+        "type": "object"
+      }
+    },
+    "monetary_amount": {
+      "code": "fin.amount.monetary",
+      "shape": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "currency": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "period": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "type": "object"
+      }
+    },
+    "ratio_or_rate": {
+      "code": "core.scalar.ratio",
+      "shape": {
+        "type": "number"
+      }
+    },
+    "structured_record": {
+      "code": "core.record.object",
+      "shape": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      }
+    },
+    "tabular_rows": {
+      "code": "core.table.rows",
+      "shape": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    }
+  },
+  "terms": {
+    "core.check.receipt": {
+      "group": "core",
+      "label": "核验回执"
+    },
+    "core.document.cited_markdown": {
+      "group": "core",
+      "label": "带引文说明文稿"
+    },
+    "core.material.id": {
+      "group": "core",
+      "label": "受管资料标识"
+    },
+    "core.record.object": {
+      "group": "core",
+      "label": "结构化记录"
+    },
+    "core.scalar.number": {
+      "group": "core",
+      "label": "数值标量"
+    },
+    "core.scalar.ratio": {
+      "group": "core",
+      "label": "比例或比率"
+    },
+    "core.scalar.text": {
+      "group": "core",
+      "label": "纯文本参数"
+    },
+    "core.table.rows": {
+      "group": "core",
+      "label": "结构化行集合"
+    },
+    "fin.amount.monetary": {
+      "group": "fin",
+      "label": "货币金额"
+    },
+    "fin.disclosure.note": {
+      "group": "fin",
+      "label": "附注披露摘录"
+    },
+    "fin.metric.ratio": {
+      "group": "fin",
+      "label": "财务比率指标"
+    },
+    "fin.reconciliation.receipt": {
+      "group": "fin",
+      "label": "勾稽核验回执"
+    },
+    "fin.statement.balance_sheet": {
+      "group": "fin",
+      "label": "资产负债表项目"
+    },
+    "fin.statement.cash_flow": {
+      "group": "fin",
+      "label": "现金流量表项目"
+    },
+    "fin.statement.income": {
+      "group": "fin",
+      "label": "利润表项目"
+    },
+    "fin.statement.row": {
+      "group": "fin",
+      "label": "报表行项目"
+    }
+  },
+  "version": "1"
+}

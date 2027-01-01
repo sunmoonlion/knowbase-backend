@@ -115,7 +115,7 @@ async def test_name_facets_alias_and_paging(db):
         search = SemanticIndexRepository(s)
         filters = dict(
             label="营业收入",
-            kind="account",
+            kind=("account",),
             facets={"statement": ("income",), "company_types": ("bank", "general")},
         )
         one = await candidates(search, query(**filters, limit=1))
@@ -160,7 +160,12 @@ async def test_application_purpose_and_state_must_match_one_row(db):
         ]:
             page = await candidates(
                 search,
-                query(label="营业收入", application=app, purpose=purpose, stage=stage),
+                query(
+                    label="营业收入",
+                    application=(app,),
+                    purpose=(purpose,),
+                    stage=(stage,),
+                ),
             )
             assert len(page.items) == count and page.complete
         actual = await search.references_for(
@@ -252,9 +257,9 @@ async def test_cursor_cannot_skip_other_editions_facets_or_previous_pages(db):
             {"release_id": "r2"},
             {"label": "银行"},
             {"facets": {"statement": ("income",)}},
-            {"application": "knowfeed"},
-            {"purpose": "supply_matching"},
-            {"stage": "contract"},
+            {"application": ("knowfeed",)},
+            {"purpose": ("supply_matching",)},
+            {"stage": ("contract",)},
         ):
             with pytest.raises(ValueError, match="different selection"):
                 await candidates(

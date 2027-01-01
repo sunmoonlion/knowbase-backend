@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 
 from alembic.config import Config
 
 from alembic import command
+from app.bootstrap.semantic_foundation import install
 
 
 def _config() -> Config:
@@ -31,6 +33,8 @@ def main() -> int:
     config = _config()
     if args.command == "upgrade":
         command.upgrade(config, args.revision)
+        if args.revision == "head":
+            asyncio.run(install())
     else:
         if args.revision != "head":
             parser.error("current does not accept a revision")
