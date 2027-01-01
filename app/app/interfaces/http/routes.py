@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 
+from app.interfaces.endpoints.access_review import router as access_router
 from app.interfaces.endpoints.classification_sync import router as classification_router
 from app.interfaces.endpoints.knowledge_routes import (
     router as knowledge_admin_router,
@@ -74,6 +75,7 @@ router.include_router(reference_router)
 router.include_router(held_methods_router)
 # 管理端：用户资料的用量、词表、禁用资料的处理（0044 第四节）
 router.include_router(user_data_admin_router)
+router.include_router(access_router)
 router.include_router(public_materials_admin_router)
 data_functions = build_data_functions(get_settings())
 router.include_router(build_function_router(get_settings(), data_functions))

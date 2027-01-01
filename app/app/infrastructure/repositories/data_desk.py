@@ -1,4 +1,4 @@
-"""Assign intake exceptions without exposing source payloads in the queue."""
+"""Limit each queue and change to the current duty and case, before counting."""
 
 import json
 from collections.abc import Awaitable, Callable
@@ -25,12 +25,17 @@ from app.application.errors.exceptions import (
     NotFoundError,
 )
 from app.domain.security import Principal
-from app.domain.security.staff_policy import APP
+from app.domain.security.staff_policy import ACTIONS, APP
 from app.infrastructure.storage.postgres import get_postgres
 
 SUPERVISOR = APP + ".supervisor"
-DUTY = "knowbase.intake" if APP == "knowbase" else "knowfeed.collect_ops"
-LABEL = "正文索引异常" if APP == "knowbase" else "采集作业异常"
+DUTIES = frozenset(ACTIONS["data_queue"]) - {SUPERVISOR}
+DUTY = "knowbase.intake"
+LABEL = "正文索引异常"
+_ELIGIBLE = (
+    "NOT EXISTS (SELECT FROM data_case_exclusion x "
+    "WHERE x.case_id=c.id AND x.actor=:actor)"
+)
 MAX_DATE = datetime(9999, 12, 31, tzinfo=UTC)
 
 
@@ -45,7 +50,7 @@ async def release_revoked(principal: Principal, assigned: tuple[str, ...]) -> No
                 UPDATE data_case SET assignee=NULL,assigned_epoch=NULL,
                     revision=revision+1
                 WHERE closed_at IS NULL AND assignee=:actor
-                  AND (assigned_epoch<>:epoch OR :missing)
+                  AND (assigned_epoch<>:epoch OR duty<>ALL(CAST(:assigned AS text[])))
                 RETURNING id,revision,duty
             )
             INSERT INTO data_case_event(case_id,revision,kind,duty,previous_actor)
@@ -54,20 +59,17 @@ async def release_revoked(principal: Principal, assigned: tuple[str, ...]) -> No
             {
                 "actor": principal.actor_id,
                 "epoch": principal.session_epoch,
-                "missing": DUTY not in assigned,
+                "assigned": assigned,
             },
         )
 
 
-_CASES: dict[str, tuple[str, CaseKind]] = (
-    {
-        "origin_review": ("核对资料出处", "origin"),
-        "reading_quality": ("读法质检异常", "quality"),
-        "member_review": ("核对表内事实", "members"),
-    }
-    if APP == "knowbase"
-    else {"source_return": ("原件质检退回", "return")}
-)
+_CASES: dict[str, tuple[str, CaseKind]] = {
+    "origin_review": ("核对资料出处", "origin"),
+    "reading_quality": ("读法质检异常", "quality"),
+    "access_review": ("核查授权与使用", "access"),
+    "member_review": ("核对表内事实", "members"),
+}
 
 
 def _entry(row: Row, role: str) -> Entry:
@@ -97,6 +99,7 @@ async def _list(
     after = cmd.after
     args = dict(
         actor=result.operator,
+        role=role,
         view=cmd.view,
         soon=cmd.due_only,
         term=term,
@@ -114,11 +117,12 @@ async def _list(
     # Count and rows share a snapshot. The caller advances only past displayed rows.
     rows = (
         await db.execute(
-            text("""
+            text(f"""
         WITH permitted AS (
           SELECT id,source_state,revision,duty,received_at,due_at,assignee,
                  CASE WHEN id::text=:term THEN 0 ELSE 1 END AS rank
-          FROM data_case WHERE closed_at IS NULL
+          FROM data_case c WHERE closed_at IS NULL
+            AND (:view='supervise' OR (c.duty=:role AND {_ELIGIBLE}))
             AND (:view='supervise' OR (:view='mine' AND assignee=:actor)
                 OR (:view='available' AND assignee IS NULL))
             AND (NOT :soon OR due_at <= CAST(:at AS timestamptz) + interval '24 hours')
@@ -195,10 +199,20 @@ async def _change(
     receiver = await verify(target)
     if (
         receiver.actor_id != target
-        or receiver.roles != (DUTY,)
+        or receiver.roles != (row.duty,)
         or receiver.app != APP
         or receiver.surface != "admin"
         or not receiver.session_epoch
+    ):
+        raise ForbiddenError()
+    # The same actor cannot join opposite sides from concurrent sessions.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(4912, hashtext(:target))"),
+        {"target": str(target)},
+    )
+    if await db.scalar(
+        text("SELECT 1 FROM data_case_exclusion WHERE case_id=:case AND actor=:actor"),
+        {"case": row.id, "actor": target},
     ):
         raise ForbiddenError()
     active = await db.scalar(
@@ -246,13 +260,23 @@ async def _change(
     )
 
 
+async def excluded(case: UUID) -> set[UUID]:
+    async with get_postgres().session_factory() as db:
+        return set(
+            await db.scalars(
+                text("SELECT actor FROM data_case_exclusion WHERE case_id=:case"),
+                {"case": case},
+            )
+        )
+
+
 async def process(
     result: DeskResult,
     command: Queue | Inspect | Change | Receipt,
     verify: Callable[[UUID], Awaitable[Principal]],
 ) -> DeskResult:
     role = result.current
-    if role not in (SUPERVISOR, DUTY):
+    if role != SUPERVISOR and role not in DUTIES:
         raise ForbiddenError()
     try:
         async with get_postgres().session_factory() as db, db.begin():
@@ -282,14 +306,16 @@ async def process(
                 return await _list(db, result, command, role)
             row = (
                 await db.execute(
-                    text("""
-                SELECT *,0 AS rank FROM data_case WHERE id=:id AND closed_at IS NULL
+                    text(f"""
+                SELECT *,0 AS rank FROM data_case c WHERE id=:id AND closed_at IS NULL
+                 AND (:lead OR (duty=:role AND {_ELIGIBLE}))
                  AND (:lead OR assignee=:actor OR assignee IS NULL) FOR UPDATE
             """),
                     {
                         "id": command.case_id,
                         "actor": result.operator,
                         "lead": role == SUPERVISOR,
+                        "role": role,
                     },
                 )
             ).one_or_none()

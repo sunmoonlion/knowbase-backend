@@ -543,7 +543,7 @@ async def test_expert_binding_states_for_knowmart_and_knowlab(api):
     assert (denied.status_code, denied.json()["code"]) == (403, "service_scope_denied")
 
 
-async def test_admin_usage_vocabulary_and_disabled_materials(api, db):
+async def test_admin_vocabulary_and_disabled_materials(api, db):
     from sqlalchemy import text
 
     client, state, services = api
@@ -562,15 +562,11 @@ async def test_admin_usage_vocabulary_and_disabled_materials(api, db):
         )
     state["user"] = "bob"
     await _upload(client, "b.csv", confirm=True, doc_type="other_table")
-    usage = (await client.get(f"{ADMIN}/usage")).json()
-    page = (await client.get(f"{ADMIN}/usage?limit=1&offset=1")).json()
-    assert page["users"] == usage["users"][1:]
+    for query in ("", "?limit=1&offset=1", "?owner=alice"):
+        response = await client.get(f"{ADMIN}/usage{query}")
+        assert response.status_code == 404
+        assert "alice" not in response.text and "bob" not in response.text
     assert not (await client.get(f"{ADMIN}/materials?owner=alice&offset=1")).json()
-    assert usage["quota_bytes"] == 1024**3
-    assert {u["subject"]: u["materials"] for u in usage["users"]} == {
-        "alice": 1,
-        "bob": 1,
-    }
     vocabulary = (await client.get(f"{ADMIN}/vocabulary")).json()
     assert vocabulary["version"] == vocabulary["vocabulary"]["version"] == 2
     policy = vocabulary["publication"]
@@ -626,7 +622,7 @@ async def test_the_real_app_guards_web_and_admin_routes():
         transport=httpx.ASGITransport(app=real_app), base_url="http://testserver"
     ) as http:
         assert (await http.get(f"{WEB}/materials")).status_code == 401
-        assert (await http.get(f"{ADMIN}/usage")).status_code == 401
+        assert (await http.get(f"{ADMIN}/access-reviews")).status_code == 401
     paths = {getattr(r, "path", "") for r in real_app.routes}
     assert (
         f"{WEB}/uploads/{{batch}}/{{item}}/review" in paths

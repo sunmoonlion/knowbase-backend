@@ -117,6 +117,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20270101_0072_publication_rules.py",
         "20270101_0073_fact_members.py",
         "20270101_0074_method_classification.py",
+        "20270101_0075_access_review.py",
     ]
     previous = None
     for path in revisions:

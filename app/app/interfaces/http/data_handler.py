@@ -25,7 +25,12 @@ from app.application.errors.exceptions import (
 )
 from app.domain.security import BrowserSession, Principal
 from app.domain.security.staff_policy import ACTIONS, APP, VERSION
-from app.infrastructure.repositories.data_desk import DUTY, SUPERVISOR, process
+from app.infrastructure.repositories.data_desk import (
+    DUTIES,
+    SUPERVISOR,
+    excluded,
+    process,
+)
 from app.infrastructure.security.staff import selected_staff
 from app.infrastructure.storage.redis import get_redis
 
@@ -73,7 +78,7 @@ async def operate(
         at=datetime.now(UTC),
         nonce=login.csrf_token,
     )
-    if job == DUTY:
+    if job in DUTIES:
         record = Active(binding=binding, label=login.staff_name or str(p.actor_id))
         await redis.set(PRESENCE + str(p.actor_id), record.model_dump_json(), ex=90)
     if isinstance(command, (Context, Choose)):
@@ -102,18 +107,20 @@ async def operate(
     answer = await process(result, command, verify)
     if isinstance(command, Inspect) and job == SUPERVISOR:
         candidates = []
+        skip = {p.actor_id}
+        skip.update(await excluded(command.case_id))
         async for key in redis.scan_iter(match=PRESENCE + "*", count=40):
             value = await redis.get(key)
             if not value:
                 continue
             actor = UUID(key.removeprefix(PRESENCE))
-            if actor == p.actor_id:
+            if actor in skip:
                 continue
             try:
                 checked = await verify(actor)
             except (ForbiddenError, UnauthorizedError):
                 continue
-            if checked.roles == (DUTY,):
+            if checked.roles == (answer.items[0].duty,):
                 candidates.append(
                     Candidate(
                         actor_id=actor, label=Active.model_validate_json(value).label

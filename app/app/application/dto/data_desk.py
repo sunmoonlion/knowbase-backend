@@ -79,7 +79,7 @@ Command = Annotated[
 ]
 
 
-CaseKind = Literal["job", "origin", "quality", "return", "members"]
+CaseKind = Literal["job", "origin", "quality", "members", "access"]
 
 
 class Entry(Strict):

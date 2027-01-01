@@ -26,7 +26,7 @@ WITH sources AS (
          NULL::timestamptz AS starts_at,NULL::text AS input_set_id
     FROM user_data_holding h
     LEFT JOIN user_data_version v ON h.item_id=v.item_id AND h.version_no IS NULL
-   WHERE :view='received' AND h.subject=:subject
+   WHERE :view IN ('received','audit') AND h.subject=:subject
   UNION ALL
   SELECT u.id,
          CASE split_part(u.use,':',1)
@@ -64,7 +64,7 @@ WITH sources AS (
          CASE WHEN u.use LIKE 'subscription:%' THEN
            cast(u.scope->>'starts_on' as date)::timestamp AT TIME ZONE 'UTC' END,NULL
     FROM user_data_use u
-   WHERE :view='issued' AND u.subject=:subject
+   WHERE :view IN ('issued','audit') AND u.subject=:subject
      AND split_part(u.use,':',1) IN
          ('app','expert','market','platform','subscription','processing')
   UNION ALL
@@ -75,8 +75,9 @@ WITH sources AS (
          (g.method_only AND m.call_id IS NULL) OR
          (g.platform_use IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM user_data_use u
-             WHERE u.subject=:subject AND u.use=g.platform_use AND u.withdrawn_at IS
-                 NULL
+             WHERE u.subject=:subject AND u.use=g.platform_use
+               AND u.withdrawn_at IS NULL
+               AND u.item_id=i.item_id AND u.version_no=i.version_no
          )),NULL,g.input_set_id
     FROM user_data_run_grant g
     JOIN user_data_run_grant_item i ON g.id=i.grant_id
@@ -84,9 +85,21 @@ WITH sources AS (
             AND m.beneficiary=:subject AND g.issued_by=:subject
             AND m.binding->>'material_id'=i.item_id::text
             AND m.binding->>'version_no'=i.version_no::text
-   WHERE :view='issued' AND g.beneficiary=:subject
+   WHERE :view IN ('issued','audit') AND g.beneficiary=:subject
 ), scoped AS (
-  SELECT s.*,CASE WHEN a.purged_at IS NULL AND a.deleted_at IS NULL
+  SELECT s.*,
+       coalesce((
+         SELECT jsonb_agg(jsonb_build_object(
+             'kind',pin->>'rendition_kind','revision',pin->'rendition_no'
+         ) ORDER BY pin->>'rendition_kind')
+           FROM user_data_input_set i
+           CROSS JOIN LATERAL jsonb_array_elements(i.pins) pin
+          WHERE i.id=s.input_set_id AND s.scope='content'
+            AND pin->>'material_id'=s.material_id::text
+            AND pin->>'version_no'=s.version_no::text
+            AND pin->>'rendition_kind' IS NOT NULL
+       ),'[]'::jsonb) AS renditions,
+       CASE WHEN a.purged_at IS NULL AND a.deleted_at IS NULL
                          AND (a.owner_subject=:subject OR EXISTS (
                            SELECT 1 FROM user_data_holding h WHERE h.subject=:subject
                              AND h.item_id=a.id AND h.ended_at IS NULL
@@ -129,17 +142,6 @@ _ROWS = text(
    ORDER BY inactive,deadline,authorization_id,key LIMIT :size
 )
 SELECT page.*,
-       coalesce((
-         SELECT jsonb_agg(jsonb_build_object(
-             'kind',pin->>'rendition_kind','revision',pin->'rendition_no'
-         ) ORDER BY pin->>'rendition_kind')
-           FROM user_data_input_set i
-           CROSS JOIN LATERAL jsonb_array_elements(i.pins) pin
-          WHERE i.id=page.input_set_id AND page.scope='content'
-            AND pin->>'material_id'=page.material_id::text
-            AND pin->>'version_no'=page.version_no::text
-            AND pin->>'rendition_kind' IS NOT NULL
-       ),'[]'::jsonb) AS renditions,
        CASE WHEN process_key IS NOT NULL AND page.material_id IS NOT NULL
                  AND page.version_no IS NOT NULL THEN (
          SELECT count(*) FROM user_data_read r JOIN user_data_run_grant g ON

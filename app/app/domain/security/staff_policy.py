@@ -25,7 +25,8 @@ ACTIONS = {
     ],
     "data_queue": [
         "knowbase.supervisor",
-        "knowbase.intake"
+        "knowbase.intake",
+        "knowbase.audit"
     ],
     "check_ragflow_config": [
         "knowbase.operations"
@@ -76,6 +77,12 @@ ACTIONS = {
         "knowbase.intake"
     ],
     "member_receipt": [
+        "knowbase.intake"
+    ],
+    "request_usage_review": [
+        "knowbase.intake"
+    ],
+    "referral_receipt": [
         "knowbase.intake"
     ],
     "disable": [
@@ -134,7 +141,16 @@ ACTIONS = {
         "knowbase.intake",
         "knowbase.contribution"
     ],
-    "usage": [
+    "usage_reviews": [
+        "knowbase.audit"
+    ],
+    "usage_review": [
+        "knowbase.audit"
+    ],
+    "resolution_report": [
+        "knowbase.audit"
+    ],
+    "resolution_receipt": [
         "knowbase.audit"
     ],
     "materials": [
@@ -244,7 +260,7 @@ PAGES = {
     "knowledge-diagnostics": [
         "knowbase.operations"
     ],
-    "user-data-usage": [
+    "user-data-access-reviews": [
         "knowbase.audit"
     ],
     "user-data-standards": [
@@ -263,4 +279,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "62328b4c1eb81fb2ab0e76db56dea3c13e1ef2f7371a429ea4efcf255873c18f"
+VERSION = "4e68537355441dbaa6b1fb441f6d544604125ee9561ce61272f44464b8b9f4e9"

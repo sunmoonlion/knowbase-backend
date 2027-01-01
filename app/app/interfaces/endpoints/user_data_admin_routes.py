@@ -34,7 +34,6 @@ from app.domain.standard_release import Release as MappingRelease
 from app.domain.standard_release import Review as StandardReview
 from app.domain.standard_trial import Edit as MappingEdit
 from app.domain.standard_trial import Trial
-from app.domain.user_data import QUOTA_BYTES
 from app.domain.vocabulary import VOCAB_VERSION
 from app.infrastructure.repositories import meaning_import as imports
 from app.infrastructure.repositories import meaning_work as governance
@@ -84,17 +83,6 @@ Viewer = Annotated[Principal, Depends(require_knowbase_admin)]
 Disposer = Annotated[Principal, Depends(require_knowbase_admin)]
 Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
 Runs = Annotated[UserRunService, Depends(get_user_run_service)]
-
-
-class UsageRowRead(BaseModel):
-    subject: str
-    bytes_used: int
-    materials: int
-
-
-class UsageRead(BaseModel):
-    quota_bytes: int
-    users: list[UsageRowRead]
 
 
 class DescriptionStatRead(BaseModel):
@@ -154,20 +142,6 @@ class PurgeRead(BaseModel):
     # 真删了内容；别人还合法用着又不是必须删的个人信息时只撤所有者的关系
     purged: bool
     result: Literal["purged", "relation_only"]
-
-
-@router.get("/usage", response_model=UsageRead)
-async def usage(
-    _: Viewer,
-    service: Library,
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-):
-    rows = await _call(lambda: service.usage_overview(limit, offset))
-    return UsageRead(
-        quota_bytes=QUOTA_BYTES,
-        users=[UsageRowRead(**r) for r in rows],  # type: ignore[arg-type]
-    )
 
 
 @router.get("/vocabulary", response_model=AdminVocabularyRead)

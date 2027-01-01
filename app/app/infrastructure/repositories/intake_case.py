@@ -1,6 +1,6 @@
-"""The intake desk rechecks the current assignment before each decision."""
+"""The governance desk rechecks the current duty and assignment for each case."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -20,18 +20,20 @@ from app.domain.security import Principal
 class Assigned:
     db: AsyncSession
     operator: Principal
+    duty: str = field(default="knowbase.intake", kw_only=True)
 
     def actor_scope(self) -> dict[str, object]:
         user = self.operator
         if (
             user.app != "knowbase"
             or user.surface != "admin"
-            or user.roles != ("knowbase.intake",)
+            or user.roles != (self.duty,)
             or not user.actor_id
             or not user.session_epoch
         ):
             raise ForbiddenError()
         return dict(
+            duty=self.duty,
             actor=user.actor_id,
             epoch=user.session_epoch,
             issuer=user.issuer,
@@ -45,6 +47,9 @@ class Assigned:
           SELECT c.source_id,c.revision FROM data_case c
           JOIN auth_user u ON u.id=c.assignee
           WHERE c.id=:case AND c.source_state=:state AND c.closed_at IS NULL
+            AND c.duty=:duty AND NOT EXISTS
+              (SELECT FROM data_case_exclusion x
+                WHERE x.case_id=c.id AND x.actor=:actor)
             AND c.assignee=:actor AND c.assigned_epoch=:epoch AND u.session_epoch=:epoch
             AND u.active AND u.organization='sunmoon-staff' AND u.surface='admin'
             AND u.issuer=:issuer AND u.subject=:subject
@@ -79,6 +84,9 @@ class Assigned:
             JOIN data_case c ON c.id=e.case_id
             JOIN auth_user u ON u.id=c.assignee
             WHERE e.operation=:op AND e.actor=:actor AND c.assignee=:actor
+             AND c.duty=:duty AND NOT EXISTS
+              (SELECT FROM data_case_exclusion x
+                WHERE x.case_id=c.id AND x.actor=:actor)
              AND c.assigned_epoch=:epoch AND u.active AND u.session_epoch=:epoch
              AND u.issuer=:issuer AND u.subject=:subject AND u.surface='admin'
              AND u.organization='sunmoon-staff'
@@ -104,7 +112,7 @@ class Assigned:
             WITH done AS (
               UPDATE data_case SET revision=revision+1,
                   closed_at=CASE WHEN :event='resolved' THEN clock_timestamp() END
-              WHERE id=:case AND revision=:revision AND assignee=:actor
+              WHERE id=:case AND revision=:revision AND assignee=:actor AND duty=:duty
                 AND closed_at IS NULL
               RETURNING id,revision,duty,closed_at
             )
@@ -121,6 +129,7 @@ class Assigned:
                 revision=revision,
                 operation=operation,
                 actor=self.operator.actor_id,
+                duty=self.duty,
                 reason=reason,
                 inspection=inspection,
                 receipt=index_receipt,

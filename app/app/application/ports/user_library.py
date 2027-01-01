@@ -202,10 +202,6 @@ class UserLibraryRepository(Protocol):
 
     async def material_ids_with_use(self, subject: str, use: str) -> set[str]: ...
 
-    async def usage_by_subject(
-        self, limit: int, offset: int = 0
-    ) -> list[dict[str, object]]: ...
-
     async def description_stats(self) -> list[dict[str, object]]: ...
 
     async def find_materials(

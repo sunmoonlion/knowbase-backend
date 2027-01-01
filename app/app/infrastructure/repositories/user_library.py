@@ -1346,38 +1346,6 @@ class SqlUserLibraryRepository:
 
     # —— 管理端（0044 第四节）：用量、词表、禁用 ——
 
-    async def usage_by_subject(
-        self, limit: int, offset: int = 0
-    ) -> list[dict[str, object]]:
-        """各用户的空间用量，多的在前；算法同 `bytes_used`。公开原件不算谁的空间。"""
-        others = exists().where(
-            UserDataHolding.item_id == UserDataItem.id,
-            UserDataHolding.subject != UserDataItem.owner_subject,
-            UserDataHolding.ended_at.is_(None),
-        )
-        used = func.coalesce(func.sum(UserDataVersion.size_bytes), 0)
-        async with self._sessions()() as session:
-            rows = await session.execute(
-                select(
-                    UserDataItem.owner_subject,
-                    used.label("used"),
-                    func.count(func.distinct(UserDataItem.id)).label("materials"),
-                )
-                .join(UserDataVersion, UserDataVersion.item_id == UserDataItem.id)
-                .where(
-                    UserDataItem.owner_subject != PUBLIC_OWNER,
-                    or_(UserDataItem.deleted_at.is_(None), others),
-                )
-                .group_by(UserDataItem.owner_subject)
-                .order_by(used.desc(), UserDataItem.owner_subject)
-                .offset(offset)
-                .limit(limit)
-            )
-            return [
-                {"subject": subject, "bytes_used": int(b), "materials": int(n)}
-                for subject, b, n in rows.all()
-            ]
-
     async def description_stats(self) -> list[dict[str, object]]:
         """描述按词表版本、确认状态、细类数一数（没清除的）；旧词表的要重新确认。"""
         async with self._sessions()() as session:

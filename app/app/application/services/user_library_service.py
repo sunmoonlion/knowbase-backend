@@ -997,12 +997,7 @@ class UserLibraryService:
             raise conflict("purchase_conflict", "purchased version is unavailable")
         return version
 
-    # —— 管理端（0044 第四节）：用户资料用量、词表、禁用资料 ——
-
-    async def usage_overview(
-        self, limit: int = 100, offset: int = 0
-    ) -> list[dict[str, object]]:
-        return await self.repo.usage_by_subject(max(1, min(limit, 500)), max(0, offset))
+    # —— 管理端（0044 第四节）：词表、禁用资料 ——
 
     async def description_overview(self) -> list[dict[str, object]]:
         return await self.repo.description_stats()
