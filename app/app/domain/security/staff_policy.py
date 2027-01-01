@@ -66,6 +66,18 @@ ACTIONS = {
     "origin_receipt": [
         "knowbase.intake"
     ],
+    "member_case": [
+        "knowbase.intake"
+    ],
+    "member_preview": [
+        "knowbase.intake"
+    ],
+    "member_decide": [
+        "knowbase.intake"
+    ],
+    "member_receipt": [
+        "knowbase.intake"
+    ],
     "disable": [
         "knowbase.restrict"
     ],
@@ -248,4 +260,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "0514cdbaed2daa560f192d2f864ea9e9bab93e8927443079527462cbfc3e3f4d"
+VERSION = "0638f701875efd088f2980699ed2eae69ab7c9397f112b05556a38e405a8ae66"

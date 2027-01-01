@@ -16,7 +16,7 @@ from app.domain.user_facts import batch_digest
 from app.domain.user_library import PUBLIC_OWNER, processing_use
 from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.repositories import reading_content
-from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.repositories.standard_fields import (
     Item,
     Table,

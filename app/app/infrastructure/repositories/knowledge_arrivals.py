@@ -36,13 +36,13 @@ REVISION = "2"
 ISSUED = ("new", "correction")
 
 
-async def policies(db: AsyncSession, revision: str = REVISION) -> PublicationRules:
+async def published_rules(
+    db: AsyncSession, source: str, revision: str, kind: str
+) -> SemanticSource:
     """The desk and admission consume the very same, complete publication."""
-    src = await db.get(SemanticSource, (SOURCE, revision))
+    src = await db.get(SemanticSource, (source, revision))
     terms = await db.scalars(
-        select(SemanticConcept).filter_by(
-            source=SOURCE, revision=revision, kind="knowledge_type"
-        )
+        select(SemanticConcept).filter_by(source=source, revision=revision, kind=kind)
     )
     indexed = {
         t.code: t.attributes for t in terms if t.label == t.attributes.get("label")
@@ -56,8 +56,13 @@ async def policies(db: AsyncSession, revision: str = REVISION) -> PublicationRul
         raise UserDataError(
             503, "identity_policy_unavailable", "check published identity rules"
         )
+    return src
+
+
+async def policies(db: AsyncSession, revision: str = REVISION) -> PublicationRules:
+    src = await published_rules(db, SOURCE, revision, "knowledge_type")
     return PublicationRules.model_validate(
-        dict(source=SOURCE, revision=revision, digest=src.digest, rules=indexed)
+        dict(source=SOURCE, revision=revision, digest=src.digest, rules=src.snapshot)
     )
 
 

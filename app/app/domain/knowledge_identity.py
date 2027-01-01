@@ -40,7 +40,7 @@ class Keys:
     related: str | None = None
 
 
-def _instant(value: str) -> str:
+def instant(value: str) -> str:
     # Do not silently assume the receiving server's zone or truncate finer precision.
     if not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
@@ -116,7 +116,7 @@ def keys(
         try:
             if field in rule.calendar and date.fromisoformat(raw).isoformat() != raw:
                 return "invalid_" + field
-            terms[field] = _instant(raw) if field in rule.instants else raw
+            terms[field] = instant(raw) if field in rule.instants else raw
         except (ValueError, OverflowError):
             return "invalid_" + field
     if periodic and description.period_end and description.doc_type:

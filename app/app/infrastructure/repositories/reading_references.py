@@ -46,9 +46,27 @@ async def position(
     ):
         raise NotFoundError()
     numbers = scope.get("returned")
-    lengths = scope.get("lengths")
     if not isinstance(numbers, list) or req.number not in numbers:
         raise ValidationError(code="locator_invalid")
+    if "members" in scope:
+        members = scope["members"]
+        if not isinstance(members, dict) or not await db.scalar(
+            text("""
+           SELECT 1 FROM knowledge_member m
+           JOIN user_data_version v ON v.id=m.version_id
+           WHERE v.item_id=:item AND v.version_no=:version AND m.sheet=:sheet
+             AND m.position=:row AND CAST(m.id AS text)=:member
+        """),
+            dict(
+                item=event.item_id,
+                version=event.version_no,
+                sheet=scope.get("sheet"),
+                row=req.number,
+                member=members.get(str(req.number)),
+            ),
+        ):
+            raise NotFoundError()
+    lengths = scope.get("lengths")
     if req.end is not None and (
         not isinstance(lengths, list)
         or len(lengths) != len(numbers)

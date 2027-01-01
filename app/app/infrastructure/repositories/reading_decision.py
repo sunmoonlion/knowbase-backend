@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.application.errors.exceptions import AppException, NotFoundError
 from app.domain.processing_order import Kind, Problem
 from app.domain.semantic_catalog import fingerprint
-from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.repositories.reading_corrections import corrected
 from app.infrastructure.repositories.reading_orders import progress
 from app.infrastructure.repositories.reading_review import Target, reading_review
@@ -139,16 +139,8 @@ async def decide(
     assignment: Assigned, case: UUID, request: Retry | Accept | Return
 ) -> Result:
     db = assignment.db
-    actor = assignment.actor_scope()
     signature = fingerprint([str(case), request.model_dump(mode="json")])
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(4911,hashtext(:op))"),
-        dict(op=str(request.operation)),
-    )
-    if await db.scalar(
-        text("SELECT 1 FROM data_case_event WHERE operation=:op"),
-        dict(op=request.operation),
-    ):
+    if await assignment.recorded(request.operation):
         return await decision_receipt(assignment, request.operation, signature)
     if isinstance(request, Inspection):
         await lock_policy(db)
@@ -213,34 +205,14 @@ async def decide(
             )
         )
     try:
-        at = await db.scalar(
-            text("""
-            WITH done AS (
-              UPDATE data_case SET revision=revision+1,
-                  closed_at=CASE WHEN :event='resolved' THEN clock_timestamp() END
-              WHERE id=:case AND revision=:revision AND assignee=:actor
-                AND closed_at IS NULL
-              RETURNING id,revision,duty,closed_at
-            )
-            INSERT INTO data_case_event
-                (case_id,revision,duty,kind,actor,reason,operation,created_at,inspection)
-              SELECT id,revision,duty,:event,:actor,:reason,:operation,
-                     coalesce(closed_at,clock_timestamp()),CAST(:proof AS jsonb)
-                FROM done
-              RETURNING created_at
-        """),
-            dict(
-                case=case,
-                revision=request.revision,
-                operation=request.operation,
-                actor=actor["actor"],
-                reason=request.reason,
-                proof=inspection,
-                event="returned" if isinstance(request, Return) else "resolved",
-            ),
+        at = await assignment.finish(
+            case,
+            request.revision,
+            request.operation,
+            request.reason,
+            event="returned" if isinstance(request, Return) else "resolved",
+            inspection=inspection,
         )
-        if not at:
-            raise AppException("case_changed", 409)
         if isinstance(request, Retry):
             queued = await db.scalar(
                 text("""

@@ -15,7 +15,7 @@ from app.application.dto.knowledge import (
 from app.domain.security import Principal
 from app.infrastructure.external.ragflow import check_ragflow_config as probe_ragflow
 from app.infrastructure.repositories import index_cases
-from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.http.middleware.auth import require_knowbase_admin
 from core.config import get_settings

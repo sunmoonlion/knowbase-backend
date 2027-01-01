@@ -14,7 +14,9 @@ from core.config import get_settings
 
 
 def _matches(command: Command, result: DeskResult) -> bool:
-    if result.app != "knowfeed":
+    if result.app != "knowfeed" or any(
+        item.kind not in ("job", "return") for item in result.items
+    ):
         return False
     if not isinstance(command, Inspect):
         return result.source_review is None

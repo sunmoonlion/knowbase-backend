@@ -79,11 +79,14 @@ Command = Annotated[
 ]
 
 
+CaseKind = Literal["job", "origin", "quality", "return", "members"]
+
+
 class Entry(Strict):
     id: UUID
     duty: str
     label: str
-    kind: Literal["job", "origin", "quality", "return"]
+    kind: CaseKind
     revision: int
     received_at: datetime
     due_at: datetime | None

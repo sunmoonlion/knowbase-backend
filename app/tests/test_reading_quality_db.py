@@ -20,7 +20,7 @@ from app.application.errors.exceptions import (
 from app.domain.processing_order import FACTS_VERSION
 from app.domain.statement_mapping import standardize
 from app.domain.statement_quality import assessment
-from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.repositories.reading_review import reading_review
 
 

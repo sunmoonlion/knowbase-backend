@@ -16,7 +16,7 @@ from test_user_facts_db import world as world
 
 from app.application.errors.exceptions import AppException, NotFoundError
 from app.domain.user_data import UserDataError
-from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.repositories.reading_decision import (
     Retry,
     RetryReceipt,

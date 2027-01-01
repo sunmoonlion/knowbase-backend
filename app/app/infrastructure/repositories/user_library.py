@@ -95,6 +95,7 @@ from app.infrastructure.repositories.knowledge_arrivals import (
     held_sources,
     prepare,
 )
+from app.infrastructure.repositories.member_pins import pin_members
 from app.infrastructure.repositories.reading_corrections import corrected
 
 
@@ -895,6 +896,8 @@ class SqlUserLibraryRepository:
             result = await asyncio.to_thread(
                 reading_page, entry.version, content, query, match
             )
+            if result.kind == "table" and entry.material.content_origin == "disclosure":
+                await pin_members(session, uuid.UUID(entry.version.id), result)
             evidence = {**result.evidence(query), "holding": entry.holding.id}
             if index:
                 evidence.update(

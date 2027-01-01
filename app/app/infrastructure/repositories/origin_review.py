@@ -22,17 +22,16 @@ from app.application.dto.origin_review import (
 )
 from app.application.errors.exceptions import (
     AppException,
-    ForbiddenError,
     NotFoundError,
 )
 from app.application.original_delivery import OriginalDelivery
 from app.application.upload_preparation import UploadPreparation
 from app.domain.knowledge_identity import positions
 from app.domain.original_evidence import Origin
-from app.domain.security import Principal
 from app.domain.semantic_catalog import fingerprint
 from app.domain.user_library import PUBLIC_OWNER, Description
 from app.infrastructure.models.knowledge_arrival import KnowledgeArrival as Arrival
+from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.repositories.knowledge_arrivals import (
     REVISION,
     Plan,
@@ -66,7 +65,7 @@ def _values(row: Arrival) -> dict[str, str | None]:
     return values
 
 
-async def _describe(db: AsyncSession, row: Arrival) -> Source:
+async def describe_public(db: AsyncSession, row: Arrival) -> Source:
     if row.owner != PUBLIC_OWNER:
         raise NotFoundError()
     meta = row.evidence
@@ -112,47 +111,8 @@ async def _describe(db: AsyncSession, row: Arrival) -> Source:
 
 
 @dataclass(frozen=True)
-class Assigned:
-    db: AsyncSession
-    operator: Principal
-
-    def actor_scope(self) -> dict[str, object]:
-        user = self.operator
-        if (
-            user.app != "knowbase"
-            or user.surface != "admin"
-            or user.roles != ("knowbase.intake",)
-            or not user.actor_id
-            or not user.session_epoch
-        ):
-            raise ForbiddenError()
-        return dict(
-            actor=user.actor_id,
-            epoch=user.session_epoch,
-            issuer=user.issuer,
-            subject=user.subject,
-        )
-
-    async def source(self, case: UUID, revision: int, state: str) -> UUID:
-        row = (
-            await self.db.execute(
-                text("""
-          SELECT c.source_id,c.revision FROM data_case c
-          JOIN auth_user u ON u.id=c.assignee
-          WHERE c.id=:case AND c.source_state=:state AND c.closed_at IS NULL
-            AND c.assignee=:actor AND c.assigned_epoch=:epoch AND u.session_epoch=:epoch
-            AND u.active AND u.organization='sunmoon-staff' AND u.surface='admin'
-            AND u.issuer=:issuer AND u.subject=:subject
-          FOR UPDATE OF c FOR SHARE OF u
-        """),
-                {**self.actor_scope(), "case": case, "state": state},
-            )
-        ).one_or_none()
-        if not row:
-            raise NotFoundError()
-        if revision != row.revision:
-            raise AppException("case_changed", 409)
-        return row.source_id
+class OriginReview(Assigned):
+    uploads: UploadPreparation
 
     async def current(self, case: UUID, revision: int) -> tuple[Arrival, Review]:
         source = await self.source(case, revision, "origin_review")
@@ -170,7 +130,7 @@ class Assigned:
             if incoming.policy == REVISION
             else (await policies(self.db)).rules.get(origin.kind)
         )
-        record = await _describe(self.db, incoming)
+        record = await describe_public(self.db, incoming)
         prior = await self.db.get(Arrival, incoming.prior) if incoming.prior else None
         needed = (
             tuple(dict.fromkeys((*rule.fields, "publication", "revision")))
@@ -210,25 +170,19 @@ class Assigned:
             required=needed,
             missing=missing,
             incoming=record,
-            prior=await _describe(self.db, prior) if prior else None,
+            prior=await describe_public(self.db, prior) if prior else None,
         )
 
     async def receipt(
         self, operation: UUID, *, signature: str | None = None
     ) -> Resolution:
+        await self.require_receipt(operation)
         row = (
             await self.db.execute(
-                text("""
-            SELECT r.request,r.snapshot FROM knowledge_review r
-            JOIN data_case_event e ON e.operation=r.operation
-            JOIN data_case c ON c.id=r.case_id
-            JOIN auth_user u ON u.id=c.assignee
-            WHERE e.operation=:op AND e.actor=:actor AND c.assignee=:actor
-             AND c.assigned_epoch=:epoch AND u.active AND u.session_epoch=:epoch
-             AND u.issuer=:issuer AND u.subject=:subject AND u.surface='admin'
-             AND u.organization='sunmoon-staff'
-        """),
-                {**self.actor_scope(), "op": operation},
+                text(
+                    "SELECT request,snapshot FROM knowledge_review WHERE operation=:op"
+                ),
+                dict(op=operation),
             )
         ).one_or_none()
         if not row:
@@ -236,11 +190,6 @@ class Assigned:
         if signature and row.request != signature:
             raise AppException("operation_conflict", 409)
         return Resolution.model_validate(row.snapshot["result"])
-
-
-@dataclass(frozen=True)
-class OriginReview(Assigned):
-    uploads: UploadPreparation
 
     async def _proposal(
         self, row: Arrival, review: Review, req: Proposal
@@ -296,7 +245,7 @@ class OriginReview(Assigned):
             previous = await self.db.get(Arrival, prior)
             if not previous:
                 raise NotFoundError()
-            review.prior = await _describe(self.db, previous)
+            review.prior = await describe_public(self.db, previous)
         return delivery, plan, row.object_key
 
     async def assess(
@@ -322,14 +271,7 @@ class OriginReview(Assigned):
 
     async def decide(self, case: UUID, request: Confirm) -> Resolution:
         signature = fingerprint([str(case), request.model_dump(mode="json")])
-        await self.db.execute(
-            text("SELECT pg_advisory_xact_lock(4911,hashtext(:op))"),
-            dict(op=str(request.operation)),
-        )
-        if await self.db.scalar(
-            text("SELECT 1 FROM data_case_event WHERE operation=:op"),
-            dict(op=request.operation),
-        ):
+        if await self.recorded(request.operation):
             return await self.receipt(request.operation, signature=signature)
         assessed, intake = await self.assess(case, request)
         if assessed.preview != request.preview:
@@ -344,30 +286,9 @@ class OriginReview(Assigned):
             material = UUID(delivered.material.id)
             version = delivered.version.version_no
         try:
-            at = await self.db.scalar(
-                text("""
-                WITH done AS (
-                  UPDATE data_case SET revision=revision+1,closed_at=clock_timestamp()
-                  WHERE id=:id AND revision=:revision AND assignee=:actor
-                    AND closed_at IS NULL
-                  RETURNING id,duty,revision,closed_at
-                )
-                INSERT INTO data_case_event
-                    (case_id,revision,operation,kind,duty,actor,reason,created_at)
-                  SELECT id,revision,:op,'resolved',duty,:actor,:reason,closed_at
-                  FROM done
-                  RETURNING created_at
-            """),
-                dict(
-                    id=case,
-                    revision=request.revision,
-                    actor=self.operator.actor_id,
-                    op=request.operation,
-                    reason=request.reason,
-                ),
+            at = await self.finish(
+                case, request.revision, request.operation, request.reason
             )
-            if not at:
-                raise AppException("case_changed", 409)
             result = Resolution(
                 case=case,
                 operation=request.operation,

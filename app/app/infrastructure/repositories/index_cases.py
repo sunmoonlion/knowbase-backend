@@ -22,7 +22,7 @@ from app.domain.reading_index import IndexSource
 from app.domain.semantic_catalog import fingerprint
 from app.infrastructure.messaging import index_delivery as ingestion
 from app.infrastructure.models.knowledge import KnowledgeIngestionJob as Job
-from app.infrastructure.repositories.origin_review import Assigned
+from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.repositories.reading_indexes import (
     execution_state,
     require_job_binding,
@@ -173,16 +173,8 @@ async def index_receipt(
 
 async def act(assignment: Assigned, case: UUID, request: IndexRequest) -> IndexReceipt:
     db = assignment.db
-    actor = assignment.actor_scope()
     signature = fingerprint([str(case), request.model_dump(mode="json")])
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(4911,hashtext(:id))"),
-        dict(id=str(request.operation)),
-    )
-    if await db.scalar(
-        text("SELECT 1 FROM data_case_event WHERE operation=:id"),
-        dict(id=request.operation),
-    ):
+    if await assignment.recorded(request.operation):
         return await index_receipt(assignment, request.operation, signature)
     job = await db.get(Job, request.job, with_for_update=True, populate_existing=True)
     if not job or await assignment.source(case, request.revision, job.status) != job.id:
@@ -210,27 +202,12 @@ async def act(assignment: Assigned, case: UUID, request: IndexRequest) -> IndexR
             reading=str(view.reading),
             purpose=view.purpose,
         )
-        await db.execute(
-            text("""
-            WITH closed AS (
-                UPDATE data_case SET revision=revision+1,closed_at=clock_timestamp()
-                 WHERE id=:case AND revision=:revision AND assignee=:actor
-                   AND closed_at IS NULL
-             RETURNING id,revision,duty,closed_at
-            )
-            INSERT INTO data_case_event
-              (case_id,revision,duty,kind,actor,operation,reason,created_at,index_receipt)
-            SELECT id,revision,duty,'resolved',:actor,:op,:reason,
-               closed_at,CAST(:receipt AS jsonb) FROM closed
-        """),
-            dict(
-                case=case,
-                revision=request.revision,
-                actor=actor["actor"],
-                op=request.operation,
-                reason=request.reason,
-                receipt=json.dumps(receipt),
-            ),
+        await assignment.finish(
+            case,
+            request.revision,
+            request.operation,
+            request.reason,
+            index_receipt=json.dumps(receipt),
         )
         if request.action == "retry":
             await ingestion.retry_ingestion_job(

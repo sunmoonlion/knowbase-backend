@@ -90,7 +90,15 @@ async def test_atomic_concurrent_retry_and_immutable_versions(db):
         )
         == 4
     )
-    assert await sql(db, "SELECT count(*) FROM semantic_source") == 7
+    assert await sql(db, "SELECT count(*) FROM semantic_source") == 8
+    assert (
+        await sql(
+            db,
+            "SELECT count(*) FROM semantic_concept WHERE source='knowbase.member' "
+            "AND kind='record_type'",
+        )
+        == 2
+    )
     assert (
         await sql(
             db,

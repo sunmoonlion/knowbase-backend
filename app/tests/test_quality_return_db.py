@@ -385,3 +385,7 @@ async def check_source_detail(monkeypatch, login: Principal, notice: dict):
     item["assigned"] = False
     with pytest.raises(ServiceUnavailableError):
         await read(command)
+    body.pop("source_review")
+    item.update(assigned=True, kind="members")
+    with pytest.raises(ServiceUnavailableError):
+        await read(command)

@@ -1,14 +1,16 @@
 """Assign intake exceptions without exposing source payloads in the queue."""
 
+import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import Row, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto.data_desk import (
+    CaseKind,
     Change,
     DeskResult,
     Entry,
@@ -57,15 +59,19 @@ async def release_revoked(principal: Principal, assigned: tuple[str, ...]) -> No
         )
 
 
-def _entry(row, role: str) -> Entry:
-    if row.source_state == "origin_review":
-        label, kind = "核对资料出处", "origin"
-    elif row.source_state == "reading_quality":
-        label, kind = "读法质检异常", "quality"
-    elif row.source_state == "source_return":
-        label, kind = "原件质检退回", "return"
-    else:
-        label, kind = LABEL, "job"
+_CASES: dict[str, tuple[str, CaseKind]] = (
+    {
+        "origin_review": ("核对资料出处", "origin"),
+        "reading_quality": ("读法质检异常", "quality"),
+        "member_review": ("核对表内事实", "members"),
+    }
+    if APP == "knowbase"
+    else {"source_return": ("原件质检退回", "return")}
+)
+
+
+def _entry(row: Row, role: str) -> Entry:
+    label, kind = _CASES.get(row.source_state, (LABEL, "job"))
     return Entry(
         id=row.id,
         duty=row.duty,
@@ -95,6 +101,7 @@ async def _list(
         soon=cmd.due_only,
         term=term,
         label=LABEL,
+        labels=json.dumps({k: v[0] for k, v in _CASES.items()}),
         infinity=MAX_DATE,
         at=result.at,
         limit=cmd.limit + 1,
@@ -116,10 +123,8 @@ async def _list(
                 OR (:view='available' AND assignee IS NULL))
             AND (NOT :soon OR due_at <= CAST(:at AS timestamptz) + interval '24 hours')
             AND (:term='' OR strpos(id::text,:term)>0
-                 OR strpos(CASE WHEN source_state='origin_review' THEN '核对资料出处'
-                                WHEN source_state='reading_quality' THEN '读法质检异常'
-                                WHEN source_state='source_return' THEN '原件质检退回'
-                                ELSE CAST(:label AS text) END,:term)>0)
+                 OR strpos(coalesce(CAST(:labels AS jsonb)->>source_state,
+                                    CAST(:label AS text)),:term)>0)
         ), page AS (
           SELECT * FROM permitted WHERE :initial OR
             (rank,coalesce(due_at,:infinity),received_at,id)

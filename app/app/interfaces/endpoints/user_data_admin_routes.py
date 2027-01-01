@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.dto import member_review as members
 from app.application.dto.origin_review import (
     Assessment,
     Confirm,
@@ -24,6 +25,7 @@ from app.domain import meaning_import as mi
 from app.domain import meaning_work as mw
 from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.classification_edit import Edit, Publish
+from app.domain.fact_members import MemberRules
 from app.domain.knowledge_identity import PublicationRules
 from app.domain.security import Principal
 from app.domain.standard_release import Impact, ReviewReceipt
@@ -48,9 +50,11 @@ from app.infrastructure.repositories.classification_admin import (
     Preview,
     Publication,
 )
+from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.repositories.knowledge_arrivals import policies
 from app.infrastructure.repositories.meaning_desk import Workspace
-from app.infrastructure.repositories.origin_review import Assigned, OriginReview
+from app.infrastructure.repositories.member_review import MemberReview, member_policies
+from app.infrastructure.repositories.origin_review import OriginReview
 from app.infrastructure.repositories.reading_decision import (
     Accept,
     Acceptance,
@@ -106,6 +110,7 @@ class AdminVocabularyRead(BaseModel):
     version: int
     vocabulary: VocabularyRead
     publication: PublicationRules
+    members: MemberRules
     descriptions: list[DescriptionStatRead]
 
 
@@ -171,6 +176,7 @@ async def vocabulary(_: Viewer, service: Library, db: DB) -> AdminVocabularyRead
         version=VOCAB_VERSION,
         vocabulary=VocabularyRead.model_validate(await _call(service.vocabulary)),
         publication=await _call(lambda: policies(db)),
+        members=await _call(lambda: member_policies(db)),
         descriptions=[DescriptionStatRead.model_validate(s) for s in stats],
     )
 
@@ -518,8 +524,12 @@ async def quality_receipt(operation: UUID, user: Viewer, db: DB) -> Result:
 
 # Only the current assignee in the intake desk can compare source evidence.
 @router.get("/origins/cases/{case}")
-async def origin_case(case: UUID, revision: int, user: Viewer, db: DB) -> Review:
-    _, detail = await _call(lambda: Assigned(db, user).current(case, revision))
+async def origin_case(
+    case: UUID, revision: int, user: Viewer, db: DB, library: Library
+) -> Review:
+    _, detail = await _call(
+        lambda: OriginReview(db, user, library.uploads).current(case, revision)
+    )
     return detail
 
 
@@ -543,5 +553,61 @@ async def origin_decide(
 
 
 @router.get("/origins/receipts/{operation}")
-async def origin_receipt(operation: UUID, user: Viewer, db: DB) -> Resolution:
-    return await _call(lambda: Assigned(db, user).receipt(operation))
+async def origin_receipt(
+    operation: UUID, user: Viewer, db: DB, library: Library
+) -> Resolution:
+    return await _call(
+        lambda: OriginReview(db, user, library.uploads).receipt(operation)
+    )
+
+
+@router.get("/members/cases/{case}")
+async def member_case(
+    case: UUID,
+    revision: int,
+    user: Viewer,
+    db: DB,
+    library: Library,
+    sheet: Annotated[int, Query(ge=0, lt=50)] = 0,
+) -> members.Review:
+    """已领办的入库岗核对这一版原表、列和身份条件。"""
+    table = await _call(
+        lambda: MemberReview(db, user, library.uploads).inspect(case, revision, sheet)
+    )
+    return table.view
+
+
+@router.post("/members/cases/{case}/preview")
+async def member_preview(
+    case: UUID,
+    change: members.Proposal,
+    user: Viewer,
+    db: DB,
+    library: Library,
+    offset: Annotated[int, Query(ge=0, lt=100000)] = 0,
+) -> members.Preview:
+    """同一张原表试比全部行，分段查看结果。"""
+    preview, _ = await _call(
+        lambda: MemberReview(db, user, library.uploads).assess(case, change, offset)
+    )
+    return preview
+
+
+@router.post("/members/cases/{case}/decide")
+async def member_decide(
+    case: UUID, change: members.Confirm, user: Viewer, db: DB, library: Library
+) -> members.Receipt:
+    """按核过的版本和差异登记事实，依据不全只保留待核。"""
+    return await _call(
+        lambda: MemberReview(db, user, library.uploads).decide(case, change)
+    )
+
+
+@router.get("/members/receipts/{operation}")
+async def member_receipt(
+    operation: UUID, user: Viewer, db: DB, library: Library
+) -> members.Receipt:
+    """入库工作台按原号查回本人决定。"""
+    return await _call(
+        lambda: MemberReview(db, user, library.uploads).receipt(operation)
+    )
