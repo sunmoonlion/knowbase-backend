@@ -215,4 +215,6 @@ async def apply(db: AsyncSession, plan: Plan, operation: UUID) -> None:
                 """),
                     values,
                 )
-            await corrected(db, operation, c.version, c.current, c.replacement)
+            await corrected(
+                db, operation, c.version, c.current, c.replacement, kind="table"
+            )

@@ -113,6 +113,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20270101_0068_semantic_import.py",
         "20270101_0069_meaning_work.py",
         "20270101_0070_statement_meaning.py",
+        "20270101_0071_publication_notice.py",
     ]
     previous = None
     for path in revisions:

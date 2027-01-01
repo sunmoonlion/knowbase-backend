@@ -95,6 +95,7 @@ from app.infrastructure.repositories.knowledge_arrivals import (
     held_sources,
     prepare,
 )
+from app.infrastructure.repositories.reading_corrections import corrected
 
 
 def _rendition(row: UserDataRendition, current: bool) -> Rendition:
@@ -472,6 +473,14 @@ async def receive_one(
     row.object_key = content.object_key
     db.add(row)
     await db.flush()
+    if previous:
+        if row.decision != "correction" or not row.prior or not public:
+            raise conflict(
+                "original_changed", "Check the original publisher and revision"
+            )
+        await corrected(
+            db, row.handoff, previous.id, row.prior, row.id, kind="publication"
+        )
     if staged_key is None:
         written.append(content.object_key)
         await preparation.objects.put(

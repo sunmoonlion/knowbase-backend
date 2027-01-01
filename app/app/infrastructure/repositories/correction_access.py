@@ -1,6 +1,7 @@
 """Only the actual reader can follow a correction. A notice never grants access."""
 
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -20,15 +21,33 @@ from app.infrastructure.repositories.standard_recalculation import valid_source
 from app.infrastructure.repositories.user_runs import SqlUserRunRepository
 
 
-class Correction(BaseModel):
+class Link(BaseModel):
     event: UUID
-    read_id: UUID
     material_id: UUID
     version_no: int
     holding_id: UUID | None
+
+
+class TableCorrection(Link):
+    kind: Literal["table"] = "table"
+    read_id: UUID
     previous: int
     replacement: int | None
     current: int | None
+
+
+class HeldVersion(BaseModel):
+    version_no: int
+    holding_id: UUID
+
+
+class PublicationCorrection(Link):
+    kind: Literal["publication"] = "publication"
+    read_id: UUID | None
+    revised: HeldVersion | None
+
+
+Correction = TableCorrection | PublicationCorrection
 
 
 async def _authorized(
@@ -68,6 +87,84 @@ async def _authorized(
     return entry.basis in ("platform", "frozen_binding")
 
 
+async def _publication(
+    db: AsyncSession, subject: str, event: UUID, gate: PublicGate
+) -> PublicationCorrection | None:
+    # Reconnect both immutable decisions. Never derive the replacement from
+    # the current version number, or assume possession of the corrected file.
+    pair = (
+        await db.execute(
+            text("""
+        SELECT v.item_id,v.version_no,v.sha256,c.holding_id,c.read_id,
+               revised.version_no AS newer,revised.sha256 AS digest
+          FROM reading_correction c
+          JOIN knowledge_arrival a ON a.id=c.prior AND a.version_id=c.version_id
+          JOIN knowledge_arrival b ON b.id=c.replacement AND b.prior=a.id
+            AND b.handoff=c.operation AND b.decision='correction'
+            AND b.realm=a.realm AND b.owner=a.owner
+            AND b.business_key=a.business_key AND b.source_key=a.source_key
+          JOIN user_data_version v ON v.id=a.version_id AND v.sha256=a.sha256
+          JOIN user_data_version revised ON revised.id=b.version_id
+            AND revised.sha256=b.sha256 AND revised.item_id=v.item_id
+            AND revised.version_no=v.version_no+1
+         WHERE c.event=:event AND a.decision IN ('new','correction')
+           AND a.realm='disclosure' AND a.owner=:public
+    """),
+            dict(event=event, public=PUBLIC_OWNER),
+        )
+    ).one_or_none()
+    if not pair:
+        return None
+    pins = [(pair.item_id, n) for n in (pair.version_no, pair.newer)]
+    held = await lock_materials(db, subject, pins)
+    item = await db.get(Item, pair.item_id, with_for_update=True)
+    if (
+        not item
+        or item.owner_subject != PUBLIC_OWNER
+        or item.content_origin != "disclosure"
+        or item.deleted_at
+        or item.disabled_at
+        or item.purged_at
+    ):
+        return None
+    if pair.holding_id:
+        if not any(
+            h.id == pair.holding_id
+            and h.version_no == pair.version_no
+            and h.sha256 == pair.sha256
+            for h in held
+        ):
+            return None
+    else:
+        read = await db.get(Read, pair.read_id)
+        if (
+            not read
+            or not read.grant_id
+            or read.operation not in ("content", "rendition")
+            or read.item_id != pair.item_id
+            or read.version_no != pair.version_no
+            or read.sha256 != pair.sha256
+            or not await _authorized(db, subject, read, gate, None)
+        ):
+            return None
+    revised = next(
+        (
+            HeldVersion(version_no=h.version_no, holding_id=h.id)
+            for h in held
+            if h.version_no == pair.newer and h.sha256 == pair.digest
+        ),
+        None,
+    )
+    return PublicationCorrection(
+        event=event,
+        material_id=pair.item_id,
+        version_no=pair.version_no,
+        holding_id=pair.holding_id,
+        read_id=pair.read_id,
+        revised=revised,
+    )
+
+
 async def visible(
     db: AsyncSession,
     subject: str,
@@ -87,6 +184,8 @@ async def visible(
     ).one_or_none()
     if not row:
         return None
+    if row.kind == "publication":
+        return await _publication(db, subject, event, gate)
     read = await db.get(Read, row.read_id)
     if (
         not read
@@ -153,7 +252,7 @@ async def visible(
                 current = table.rendition_no
             if table.id == row.replacement:
                 replacement = table.rendition_no
-    return Correction(
+    return TableCorrection(
         event=event,
         read_id=read.id,
         material_id=item.id,

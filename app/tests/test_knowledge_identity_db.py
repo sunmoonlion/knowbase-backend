@@ -50,6 +50,20 @@ async def test_release_concurrent_relays_correction_and_stale_arrival(db, open_w
     assert replay[1].id == late[1].id and not replay[2]
     assert await sql(db, "select count(*) from knowledge_arrival") == 4
     assert await sql(db, "select count(*) from user_data_version") == 2
+    assert (
+        await sql(
+            db, "select count(*) from reading_correction where owner_subject='alice'"
+        )
+        == 1
+    )
+    assert (
+        await sql(
+            db,
+            "select count(*) from outbox_message where topic='reading.correction.v1'",
+        )
+        == 1
+    )
+    assert await sql(db, "select count(*) from user_data_read") == 0
     page = await open_world.lib.sources("alice", a[0].id, 1, None, 0)
     assert {r.channel for r in page.sources} == {"primary", "relay", "third"}
     assert {r.revision for r in page.sources} == {"1"}

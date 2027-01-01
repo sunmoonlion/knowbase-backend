@@ -227,6 +227,12 @@ async def test_explicit_predecessor_resolves_revision_without_moving_the_old_bin
         assert receipt.material == UUID(item.id) and receipt.version == 2
     assert [v.id for v in await open_world.lib.versions("alice", item.id)] == [old.id]
     assert (await open_world.lib.sources("alice", item.id, 1, None, 0)).corrected
+    assert (
+        await sql(
+            db, "SELECT count(*) FROM reading_correction WHERE kind='publication'"
+        )
+        == 1
+    )
 
 
 async def test_staged_object_change_blocks_acceptance(db, open_world, monkeypatch):

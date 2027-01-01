@@ -301,7 +301,9 @@ async def decide(
                 dict(source=source),
             )
             if prior:
-                await corrected(db, request.operation, prior, source, None)
+                await corrected(
+                    db, request.operation, prior, source, None, kind="table"
+                )
         receipt = await decision_receipt(assignment, request.operation, signature)
         await db.commit()
         return receipt

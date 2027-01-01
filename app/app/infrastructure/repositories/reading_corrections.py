@@ -1,5 +1,6 @@
-"""Queue corrections under the original approval lock, never from an inferred use."""
+"""The corrected object determines the evidence required of the recipient."""
 
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import text
@@ -9,21 +10,10 @@ from app.infrastructure.messaging.durable_tasks import enqueue_task
 
 NOTIFY = "reading.correction.v1"
 
-
-async def corrected(
-    db: AsyncSession,
-    operation: UUID,
-    version: UUID,
-    prior: UUID,
-    replacement: UUID | None,
-) -> None:
-    # A holding or a delegation by itself is not evidence of a read. Choose
-    # the recipient by the original receipt, never by the app or reader role.
-    messages = await db.execute(
-        text("""
-        WITH readers AS (
+# A table change concerns the exact reading, never an unread holding.
+_TABLE = """
           SELECT DISTINCT ON (coalesce(r.beneficiary,r.reader))
-            r.id,coalesce(r.beneficiary,r.reader) AS owner
+            r.id,coalesce(r.beneficiary,r.reader) AS owner,NULL::uuid AS holding
           FROM user_data_version v
           JOIN user_data_rendition t ON t.version_id=v.id
           JOIN user_data_read r ON r.item_id=v.item_id AND r.version_no=v.version_no
@@ -43,19 +33,60 @@ async def corrected(
               OR g.id IS NOT NULL)
           ORDER BY coalesce(r.beneficiary,r.reader),r.grant_id IS NOT NULL,
                    r.at DESC,r.id
+"""
+
+# A publisher corrects the content itself. A version-specific reference
+# qualifies even before it is opened. A delegated read belongs to the
+# beneficiary, not the executor. Do not notify on checks or processing jobs.
+_PUBLICATION = """
+    SELECT DISTINCT ON (owner) id,owner,holding FROM (
+        SELECT NULL::uuid AS id,h.subject AS owner,h.id AS holding,h.created_at AS at
+          FROM user_data_version v JOIN user_data_holding h ON h.item_id=v.item_id
+         WHERE v.id=:v AND h.basis='reference' AND h.version_no=v.version_no
+           AND h.ended_at IS NULL
+        UNION ALL
+        SELECT r.id,r.beneficiary,NULL::uuid,r.at
+          FROM user_data_version v JOIN user_data_read r
+            ON r.item_id=v.item_id AND r.version_no=v.version_no AND r.sha256=v.sha256
+          JOIN user_data_run_grant g ON g.id=r.grant_id
+           AND g.beneficiary=r.beneficiary AND g.scope='content'
+           AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+         WHERE v.id=:v AND r.operation IN ('content','rendition')
+    ) recipients ORDER BY owner,holding IS NULL,at DESC,holding,id
+"""
+
+
+async def corrected(
+    db: AsyncSession,
+    operation: UUID,
+    version: UUID,
+    prior: UUID,
+    replacement: UUID | None,
+    *,
+    kind: Literal["table", "publication"],
+) -> None:
+    readers = _TABLE if kind == "table" else _PUBLICATION
+    messages = await db.execute(
+        text(
+            "WITH readers AS ("
+            + readers
+            + """
         )
         INSERT INTO reading_correction(
-          event,operation,version_id,prior,replacement,read_id,owner_subject,thread,revision)
-        SELECT gen_random_uuid(),:op,:v,:prior,:new,r.id,r.owner,
+          event,kind,operation,version_id,prior,replacement,
+          read_id,holding_id,owner_subject,thread,revision)
+        SELECT gen_random_uuid(),:kind,:op,:v,:prior,:new,r.id,r.holding,r.owner,
                coalesce(last.thread,gen_random_uuid()),coalesce(last.revision,0)+1
           FROM readers r LEFT JOIN LATERAL (
             SELECT thread,revision FROM reading_correction
-            WHERE version_id=:v AND owner_subject=r.owner ORDER BY revision DESC LIMIT 1
+            WHERE version_id=:v AND owner_subject=r.owner AND kind=:kind
+            ORDER BY revision DESC LIMIT 1
           ) last ON true
-        ON CONFLICT(version_id,owner_subject,operation) DO NOTHING
+        ON CONFLICT(version_id,owner_subject,kind,operation) DO NOTHING
         RETURNING event,thread
-    """),
-        dict(op=operation, v=version, prior=prior, new=replacement),
+    """
+        ),
+        dict(op=operation, kind=kind, v=version, prior=prior, new=replacement),
     )
     for event, thread in messages:
         await enqueue_task(

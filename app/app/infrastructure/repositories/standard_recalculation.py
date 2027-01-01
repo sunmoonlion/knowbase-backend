@@ -185,5 +185,5 @@ async def recalculate(db: AsyncSession, task: Task) -> Outcome:
         )
     )
     await db.flush()
-    await corrected(db, task.id, version.id, table.id, new.id)
+    await corrected(db, task.id, version.id, table.id, new.id, kind="table")
     return Outcome("applied", result=new.id)
