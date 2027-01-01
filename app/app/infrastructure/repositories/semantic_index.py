@@ -1,6 +1,6 @@
 """Versioned discovery and reverse references. No classification confers access."""
 
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import Select, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +30,7 @@ def reference_filters(query: CatalogQuery) -> dict[str, str]:
     return query.model_dump(include={"location", "artifact_digest"}, exclude_none=True)
 
 
-def matching_uses(query: CatalogQuery):
+def matching_uses(query: CatalogQuery) -> Select[tuple[SemanticUse]]:
     u, r = SemanticUse, SemanticReference
     rows = select(u).where(u.release_id == query.release_id, u.edition == query.edition)
     if query.application:

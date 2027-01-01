@@ -7,9 +7,21 @@ import asyncio
 from pathlib import Path
 
 from alembic.config import Config
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from alembic import command
-from app.bootstrap.semantic_foundation import install
+from app.infrastructure.semantic_foundation import approved_index
+from core.config import get_settings
+
+
+async def install_foundation() -> None:
+    engine = create_async_engine(get_settings().migration_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as session, session.begin():
+            await approved_index(session, install=True)
+    finally:
+        await engine.dispose()
 
 
 def _config() -> Config:
@@ -34,7 +46,7 @@ def main() -> int:
     if args.command == "upgrade":
         command.upgrade(config, args.revision)
         if args.revision == "head":
-            asyncio.run(install())
+            asyncio.run(install_foundation())
     else:
         if args.revision != "head":
             parser.error("current does not accept a revision")

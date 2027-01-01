@@ -86,6 +86,22 @@ ACTIONS = {
         "knowbase.standards",
         "knowbase.knowledge"
     ],
+    "import_desk": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
+    "preview_import": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
+    "stage_source": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
+    "read_import": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
     "public_holdings": [
         "knowbase.intake",
         "knowbase.contribution"
@@ -216,4 +232,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "23bec0640d1b82818c4401599f635c5190e92cee493ee7532719ba09e9164a1d"
+VERSION = "2e7071ebf3fc996619703a991ceb14847f3675537c9971fea4f94c01ffc4c2ce"

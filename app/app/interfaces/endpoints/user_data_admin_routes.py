@@ -20,6 +20,7 @@ from app.application.dto.origin_review import (
 from app.application.errors.exceptions import NotFoundError
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
+from app.domain import meaning_import as mi
 from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.classification_edit import Edit, Publish
 from app.domain.security import Principal
@@ -31,6 +32,7 @@ from app.domain.standard_trial import Edit as MappingEdit
 from app.domain.standard_trial import Trial
 from app.domain.user_data import QUOTA_BYTES
 from app.domain.vocabulary import VOCAB_VERSION
+from app.infrastructure.repositories import meaning_import as imports
 from app.infrastructure.repositories import semantic_directory as sd
 from app.infrastructure.repositories import standard_controls as sc
 from app.infrastructure.repositories import standard_fields as sf
@@ -269,6 +271,30 @@ async def public_holdings(
 
 # The vocabulary editor uses the same live staff checks as the other operations.
 DB = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+@router.get("/meaning-imports")
+async def import_desk(user: Viewer, db: DB, operation: UUID | None = None) -> mi.Desk:
+    """词表与分类的专业维护人选择获准来源，返回同范围的批次。"""
+    return await imports.desk(db, user, operation)
+
+
+@router.post("/meaning-imports/preview")
+async def preview_import(request: mi.Selection, user: Viewer, db: DB) -> mi.Preview:
+    """导入前查重或从原批次只查异常行，无暂存副作用。"""
+    return await imports.preview(db, user, request)
+
+
+@router.post("/meaning-imports")
+async def stage_source(request: mi.Confirm, user: Viewer, db: DB) -> mi.Receipt:
+    """确认本次来源和差异，只建立待核条目。"""
+    return await imports.stage(db, user, request)
+
+
+@router.get("/meaning-imports/{operation}")
+async def read_import(operation: UUID, user: Viewer, db: DB) -> mi.Receipt:
+    """原批次换端继续及丢失答复后查回。"""
+    return await imports.read(db, user, operation)
 
 
 @router.get("/meanings")

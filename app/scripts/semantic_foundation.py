@@ -18,7 +18,6 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.application.services.semantic_catalog import candidates, reconcile
-from app.bootstrap.semantic_foundation import SLOTS, check_pins
 from app.domain.semantic_catalog import (
     CatalogConflict,
     SlotSource,
@@ -39,6 +38,7 @@ from app.domain.semantic_index import (
 from app.domain.statement_mapping import locations
 from app.infrastructure.repositories.semantic_catalog import SemanticCatalogRepository
 from app.infrastructure.repositories.semantic_index import SemanticIndexRepository
+from app.infrastructure.semantic_foundation import SLOTS, check_pins
 from core.config import get_settings
 
 WORKSPACE = Path(__file__).resolve().parents[4]

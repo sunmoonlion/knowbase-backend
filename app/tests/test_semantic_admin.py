@@ -7,15 +7,15 @@ from test_classification_admin import editor as editor
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
 
-from app.bootstrap.semantic_foundation import install_in
 from app.domain.semantic_catalog import CatalogConflict
+from app.infrastructure.semantic_foundation import approved_index
 
 BASE = "/api/admin/v1/user-data/meanings"
 
 
 async def install(db):
     async with db() as session, session.begin():
-        await install_in(session)
+        await approved_index(session, install=True)
 
 
 async def test_approved_source_bootstrap_is_atomic_and_detects_drift(
@@ -23,7 +23,7 @@ async def test_approved_source_bootstrap_is_atomic_and_detects_drift(
 ):
     import json
 
-    from app.bootstrap import semantic_foundation as foundation
+    from app.infrastructure import semantic_foundation as foundation
 
     data = json.loads(foundation.SLOTS.read_bytes())
     next(iter(data["terms"].values()))["label"] = "Unreviewed"
