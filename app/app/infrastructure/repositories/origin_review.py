@@ -27,45 +27,43 @@ from app.application.errors.exceptions import (
 )
 from app.application.original_delivery import OriginalDelivery
 from app.application.upload_preparation import UploadPreparation
+from app.domain.knowledge_identity import positions
 from app.domain.original_evidence import Origin
 from app.domain.security import Principal
 from app.domain.semantic_catalog import fingerprint
 from app.domain.user_library import PUBLIC_OWNER, Description
 from app.infrastructure.models.knowledge_arrival import KnowledgeArrival as Arrival
-from app.infrastructure.repositories.knowledge_arrivals import Plan, policy, prepare
+from app.infrastructure.repositories.knowledge_arrivals import (
+    REVISION,
+    Plan,
+    policies,
+    prepare,
+)
 from app.infrastructure.repositories.user_library import receive_one
 
 _DESCRIPTION = TypeAdapter(Description)
 _IDENTIFIERS = {"issuer", "publication", "revision", "corrects"}
-_SUPPLEMENT = {
+_CANDIDATES = {
     "missing_origin",
     "missing_evidence",
     "missing_predecessor",
-    "missing_session",
-    "missing_market",
-    "missing_series",
-    "missing_business_date",
     "predecessor_unknown",
     "unconfirmed_change",
+    "relation_unverified",
 }
 
 
 def _values(row: Arrival) -> dict[str, str | None]:
     proof = Origin.model_validate(row.evidence["origin"])
-    data = _DESCRIPTION.validate_python(row.evidence["description"])
-    return {
-        "issuer": proof.issuer,
-        "publication": proof.publication,
-        "revision": proof.revision,
-        "corrects": proof.corrects,
-        "document_type": data.doc_type,
-        "subject": data.subject,
-        "period_start": data.period_start and data.period_start.isoformat(),
-        "period_end": data.period_end and data.period_end.isoformat(),
-        "disclosed_on": data.disclosed_on and data.disclosed_on.isoformat(),
-        "edition": data.edition,
-        **proof.dimensions,
-    }
+    values = positions(proof, _DESCRIPTION.validate_python(row.evidence["description"]))
+    if proof.related:
+        values.update(
+            {f"related_{k}": v for k, v in proof.related.model_dump().items()}
+        )
+    # Extra dimensions must never overwrite the publisher evidence in the review.
+    for name, value in proof.dimensions.items():
+        values[name if name not in values else f"dimension.{name}"] = value
+    return values
 
 
 async def _describe(db: AsyncSession, row: Arrival) -> Source:
@@ -166,21 +164,51 @@ class Assigned:
         ):
             raise NotFoundError()
         origin = Origin.model_validate(incoming.evidence["origin"])
-        rule = await policy(self.db, origin.kind, incoming.policy)
+        rule = (await policies(self.db, incoming.policy)).rules.get(origin.kind)
+        current = (
+            rule
+            if incoming.policy == REVISION
+            else (await policies(self.db)).rules.get(origin.kind)
+        )
         record = await _describe(self.db, incoming)
         prior = await self.db.get(Arrival, incoming.prior) if incoming.prior else None
-        needed = tuple(dict.fromkeys((*rule.fields, "publication", "revision")))
+        needed = (
+            tuple(dict.fromkeys((*rule.fields, "publication", "revision")))
+            if rule
+            else ()
+        )
         if origin.correction or incoming.reason == "unconfirmed_change":
             needed += ("corrects",)
+        missing = [k for k in needed if not record.fields.get(k)]
+        # A pending decision can survive a release with identical identity terms.
+        # Changes to those terms require a new comparison, not silent reassignment.
+        comparable = bool(
+            rule
+            and current
+            and rule.fields == current.fields
+            and rule.calendar == current.calendar
+            and rule.instants == current.instants
+            and (not origin.related or rule.relations == current.relations)
+        )
+        can_supply = all(k in _IDENTIFIERS or k not in record.fields for k in missing)
         return incoming, Review(
             case=case,
             revision=revision,
-            policy=incoming.policy,
-            rule=rule.label,
+            policy=REVISION,
+            received_policy=incoming.policy,
+            kind=origin.kind,
+            rule=rule.label if rule else origin.kind,
+            description=rule.description if rule else None,
+            normalized={},
             reason=incoming.reason,
-            can_supplement=incoming.reason in _SUPPLEMENT,
+            can_supplement=comparable
+            and can_supply
+            and (
+                incoming.reason in _CANDIDATES
+                or incoming.reason in {"missing_" + k for k in missing}
+            ),
             required=needed,
-            missing=[k for k in needed if not record.fields.get(k)],
+            missing=missing,
             incoming=record,
             prior=await _describe(self.db, prior) if prior else None,
         )
@@ -258,11 +286,14 @@ class OriginReview(Assigned):
         if (
             plan.replay
             or plan.arrival.decision == "review"
-            or plan.arrival.policy != row.policy
+            or plan.arrival.policy != review.policy
         ):
             raise AppException("origin_still_unresolved", 409)
-        if plan.arrival.prior:
-            previous = await self.db.get(Arrival, plan.arrival.prior)
+        review.normalized = TypeAdapter(dict[str, str]).validate_python(
+            plan.arrival.evidence["terms"]
+        )
+        if prior := plan.arrival.prior or plan.arrival.related:
+            previous = await self.db.get(Arrival, prior)
             if not previous:
                 raise NotFoundError()
             review.prior = await _describe(self.db, previous)

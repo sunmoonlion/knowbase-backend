@@ -23,7 +23,7 @@ from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataMaterialLog as Log
 from app.infrastructure.models.user_data import UserDataVersion as Version
-from app.infrastructure.repositories.knowledge_arrivals import policy
+from app.infrastructure.repositories.knowledge_arrivals import policies
 from app.infrastructure.repositories.user_library import (
     description_affiliations,
     item_description,
@@ -75,7 +75,9 @@ async def _sources(db: AsyncSession, item: Item) -> dict[str, str]:
             continue
         origin = Origin.model_validate(event.evidence["origin"])
         if origin.kind != "response":
-            rule = await policy(db, origin.kind, event.policy)
+            rule = (await policies(db, event.policy)).rules.get(origin.kind)
+            if not rule:
+                raise conflict("identity_policy_unavailable", "Check the original rule")
             labels[str(event.id)] = f"{rule.label} · {event.policy}"
     return labels
 

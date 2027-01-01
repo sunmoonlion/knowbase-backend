@@ -25,6 +25,7 @@ class KnowledgeArrival(UUIDMixin, Base):
     sha256: Mapped[str] = mapped_column(String(64))
     object_key: Mapped[str] = mapped_column(Text)
     version_id: Mapped[UUID | None] = mapped_column(ForeignKey("user_data_version.id"))
+    related: Mapped[UUID | None] = mapped_column(ForeignKey("knowledge_arrival.id"))
     prior: Mapped[UUID | None] = mapped_column(ForeignKey("knowledge_arrival.id"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

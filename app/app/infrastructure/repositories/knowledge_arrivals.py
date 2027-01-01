@@ -8,9 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.original_delivery import OriginalDelivery, Recipient
 from app.domain.knowledge_identity import (
-    IdentityRule,
     Keys,
     Prior,
+    PublicationRules,
     SourcePage,
     SourceRead,
     decide,
@@ -32,24 +32,33 @@ from app.infrastructure.models.user_data import (
 from app.infrastructure.repositories.library_search import held_versions
 
 SOURCE = "knowbase.publication"
-REVISION = "1"
+REVISION = "2"
 ISSUED = ("new", "correction")
 
 
-async def policy(db: AsyncSession, kind: str, revision: str = REVISION) -> IdentityRule:
+async def policies(db: AsyncSession, revision: str = REVISION) -> PublicationRules:
+    """The desk and admission consume the very same, complete publication."""
     src = await db.get(SemanticSource, (SOURCE, revision))
-    term = await db.get(SemanticConcept, (SOURCE, revision, kind))
-    if not (
-        src
-        and term
-        and term.kind == "knowledge_type"
-        and src.digest == fingerprint(src.snapshot)
-        and src.snapshot.get(kind) == term.attributes
+    terms = await db.scalars(
+        select(SemanticConcept).filter_by(
+            source=SOURCE, revision=revision, kind="knowledge_type"
+        )
+    )
+    indexed = {
+        t.code: t.attributes for t in terms if t.label == t.attributes.get("label")
+    }
+    if (
+        not src
+        or not indexed
+        or src.snapshot != indexed
+        or src.digest != fingerprint(indexed)
     ):
         raise UserDataError(
             503, "identity_policy_unavailable", "check published identity rules"
         )
-    return IdentityRule.model_validate(term.attributes)
+    return PublicationRules.model_validate(
+        dict(source=SOURCE, revision=revision, digest=src.digest, rules=indexed)
+    )
 
 
 @dataclass(frozen=True)
@@ -70,7 +79,7 @@ async def prepare(
     db: AsyncSession, delivery: OriginalDelivery, targets: list[Recipient]
 ) -> list[Plan]:
     origin = delivery.origin
-    rule = await policy(db, origin.kind)
+    rule = (await policies(db)).rules.get(origin.kind)
     checks = [
         keys(origin, rule, t.description, public=t.owner == PUBLIC_OWNER)
         for t in targets
@@ -82,7 +91,8 @@ async def prepare(
             f"identity/{t.realm}/{digest}"
             for t, key in zip(targets, checks, strict=True)
             if isinstance(key, Keys)
-            for digest in (key.business, key.source)
+            for digest in (key.business, key.source, key.related)
+            if digest
         },
     )
     return [
@@ -142,6 +152,7 @@ def _prior(pair: tuple[Arrival, Version] | None) -> Prior | None:
         ver.sha256,
         origin.corrects,
         ver.disclosed_on,
+        origin.related,
     )
 
 
@@ -181,6 +192,28 @@ async def _plan(
     row.source_key = identity.source
     row.business_key = identity.business
     evidence["terms"] = identity.terms
+    if proof.related:
+        # A separate erratum/replacement never advances or authorizes its target.
+        disclosed = target.description.disclosed_on
+        linked = (
+            await db.execute(
+                select(Arrival.id, Version.disclosed_on)
+                .join(Version, Version.id == Arrival.version_id)
+                .where(
+                    Arrival.realm == target.realm,
+                    Arrival.owner == target.owner,
+                    Arrival.decision.in_(ISSUED),
+                    Arrival.source_key == identity.related,
+                    Arrival.origin_revision == proof.related.revision,
+                )
+            )
+        ).one_or_none()
+        if not linked or (
+            linked.disclosed_on and disclosed and disclosed < linked.disclosed_on
+        ):
+            row.reason = "relation_unverified"
+            return Plan(target, row)
+        row.related = linked.id
     issued = (
         select(Arrival, Version)
         .join(Version, Version.id == Arrival.version_id)
@@ -263,6 +296,8 @@ async def held_sources(
             Arrival.evidence["origin"]["publication"].astext.label("publication"),
             Arrival.evidence["origin"]["revision"].astext.label("revision"),
             Arrival.decision,
+            Arrival.policy,
+            Arrival.evidence["origin"]["related"].label("related"),
             Arrival.created_at.label("received"),
         )
         .where(Arrival.version_id == entitled.c.id)

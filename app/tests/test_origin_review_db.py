@@ -252,3 +252,48 @@ async def test_staged_object_change_blocks_acceptance(db, open_world, monkeypatc
         assert err.value.code == "original_changed"
     assert await sql(db, "select count(*) from user_data_version") == 0
     assert await sql(db, "select count(*) from knowledge_review") == 0
+
+
+@pytest.mark.parametrize(
+    "kind,allowed", [("observation", True), ("not_published", False)]
+)
+async def test_review_uses_the_released_positions_not_a_list_of_sample_fields(
+    db, open_world, monkeypatch, kind, allowed
+):
+    terms = {
+        "object": "S-6",
+        "metric": "humidity",
+        "observed_at": "2026-12-11T13:00:00+08:00",
+    }
+    pending_proof = Origin(
+        kind=kind,
+        issuer="agency",
+        publication="entry-45",
+        revision="1",
+        handoff=uuid4(),
+        evidence="page-1",
+        dimensions=terms,
+    )
+    with pytest.raises(UserDataError):
+        await send(open_world, pending_proof, desc=Description(doc_type="other_table"))
+    case, actor = await assigned(db, monkeypatch)
+    request = supplement().model_copy(update={"additions": {"basis": "instant"}})
+    async with db() as session:
+        service = OriginReview(session, actor, open_world.lib.uploads)
+        _, info = await service.current(case, 2)
+        assert info.can_supplement is allowed
+        assert info.policy == "2" and info.kind == kind
+        if allowed:
+            assert info.missing == ["basis"]
+            preview, _ = await service.assess(case, request)
+            assert preview.review.normalized["observed_at"] == "2026-12-11T05:00:00Z"
+            assert preview.review.incoming.fields["observed_at"] == terms["observed_at"]
+            receipt = await service.decide(
+                case, Confirm(**request.model_dump(), preview=preview.preview)
+            )
+            assert receipt.outcome == "new"
+        else:
+            with pytest.raises(AppException):
+                await service.assess(case, request)
+    assert await sql(db, "select count(*) from user_data_item") == int(allowed)
+    assert await sql(db, "select count(*) from user_data_read") == 0

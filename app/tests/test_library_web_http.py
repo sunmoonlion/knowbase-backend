@@ -600,6 +600,12 @@ async def test_admin_usage_vocabulary_and_disabled_materials(api, db):
     }
     vocabulary = (await client.get(f"{ADMIN}/vocabulary")).json()
     assert vocabulary["version"] == vocabulary["vocabulary"]["version"] == 2
+    policy = vocabulary["publication"]
+    assert policy["revision"] == "2" and policy["source"] == "knowbase.publication"
+    assert policy["rules"]["publication"]["relations"]
+    assert policy["rules"]["observation"]["instants"] == ["observed_at"]
+    assert "session" in policy["rules"]["bulletin"]["fields"]
+    assert len(policy["digest"]) == 64 and material_id not in str(policy)
     assert {
         (s["status"], s["doc_type"], s["count"]) for s in vocabulary["descriptions"]
     } == {("unconfirmed", None, 1), ("confirmed", "other_table", 1)}
@@ -1839,3 +1845,45 @@ async def test_append_checks_the_version_the_person_reviewed(api):
         forgotten = await client.post(url, content=CSV + b"2026,15\n")
         assert forgotten.status_code == 422
         assert len((await client.get(url)).json()) == 2
+
+
+async def test_damaged_publication_rules_stop_the_desk_and_delivery(api, db):
+    from original_sample import header, report_origin
+    from test_durable_delivery_db import sql
+
+    client, state, _ = api
+    state["service"] = "knowfeed"
+    for table in ("semantic_label", "semantic_concept"):
+        await sql(
+            db,
+            f"""delete from {table} where source='knowbase.publication'
+        and revision='2' and code='observation'""",
+        )
+    listing = await client.get(f"{ADMIN}/vocabulary")
+    delivery = await client.post(
+        f"{INTERNAL}/service/public-originals",
+        params={
+            "channel": "reports",
+            "channel_doc_id": "receipt-42",
+            "name": "file.csv",
+            "subject": "600519.SH",
+            "doc_type": "annual_report",
+            "period_start": "2025-01-01",
+            "period_end": "2025-12-31",
+            "disclosed_on": "2026-03-28",
+        },
+        content=CSV,
+        headers=header(report_origin()),
+    )
+    for response in (listing, delivery):
+        assert (
+            response.status_code == 503
+            and response.json()["code"] == "identity_policy_unavailable"
+        )
+    for table in (
+        "user_data_item",
+        "knowledge_arrival",
+        "reading_attempt",
+        "user_data_read",
+    ):
+        assert await sql(db, f"select count(*) from {table}") == 0

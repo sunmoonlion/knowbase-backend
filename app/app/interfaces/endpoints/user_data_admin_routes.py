@@ -24,6 +24,7 @@ from app.domain import meaning_import as mi
 from app.domain import meaning_work as mw
 from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.classification_edit import Edit, Publish
+from app.domain.knowledge_identity import PublicationRules
 from app.domain.security import Principal
 from app.domain.standard_release import Impact, ReviewReceipt
 from app.domain.standard_release import Publication as MappingPublication
@@ -47,6 +48,7 @@ from app.infrastructure.repositories.classification_admin import (
     Preview,
     Publication,
 )
+from app.infrastructure.repositories.knowledge_arrivals import policies
 from app.infrastructure.repositories.meaning_desk import Workspace
 from app.infrastructure.repositories.origin_review import Assigned, OriginReview
 from app.infrastructure.repositories.reading_decision import (
@@ -72,6 +74,7 @@ from app.interfaces.schemas.user_library import VocabularyRead
 
 router = APIRouter(prefix="/admin/v1/user-data", tags=["管理-用户资料"])
 
+DB = Annotated[AsyncSession, Depends(get_db_session)]
 Viewer = Annotated[Principal, Depends(require_knowbase_admin)]
 Disposer = Annotated[Principal, Depends(require_knowbase_admin)]
 Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
@@ -102,6 +105,7 @@ class AdminVocabularyRead(BaseModel):
 
     version: int
     vocabulary: VocabularyRead
+    publication: PublicationRules
     descriptions: list[DescriptionStatRead]
 
 
@@ -161,12 +165,13 @@ async def usage(
 
 
 @router.get("/vocabulary", response_model=AdminVocabularyRead)
-async def vocabulary(_: Viewer, service: Library):
+async def vocabulary(_: Viewer, service: Library, db: DB) -> AdminVocabularyRead:
     stats = await _call(lambda: service.description_overview())
     return AdminVocabularyRead(
         version=VOCAB_VERSION,
         vocabulary=VocabularyRead.model_validate(await _call(service.vocabulary)),
-        descriptions=[DescriptionStatRead(**s) for s in stats],  # type: ignore[arg-type]
+        publication=await _call(lambda: policies(db)),
+        descriptions=[DescriptionStatRead.model_validate(s) for s in stats],
     )
 
 
@@ -270,10 +275,6 @@ async def public_holdings(
         chart_version=CHART_VERSION,
         matches=[HoldingMatchRead(**match.__dict__) for match in matches],
     )
-
-
-# The vocabulary editor uses the same live staff checks as the other operations.
-DB = Annotated[AsyncSession, Depends(get_db_session)]
 
 
 @router.get("/meaning-work")

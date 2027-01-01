@@ -47,6 +47,10 @@ class Review(BaseModel):
     revision: int
     rule: str
     policy: str
+    received_policy: str
+    kind: str
+    description: str | None
+    normalized: dict[str, str]
     reason: str
     required: tuple[str, ...]
     can_supplement: bool

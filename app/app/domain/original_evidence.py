@@ -4,12 +4,30 @@ import json
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+
+def exact(value: str) -> str:
+    if value != value.strip():
+        raise ValueError("review surrounding spaces in source evidence")
+    return value
+
 
 Token = Annotated[
-    str, Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
+    str,
+    Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$"),
+    AfterValidator(exact),
 ]
-Kind = Literal["publication", "periodic", "bulletin", "response"]
+
+
+class RelatedPublication(BaseModel):
+    """Another numbered publication of this issuer, identified to the edition."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: Literal["erratum", "replaces"]
+    publication: Token
+    revision: Token
+    edition: Token
 
 
 class Origin(BaseModel):
@@ -17,7 +35,7 @@ class Origin(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     handoff: UUID
-    kind: Kind
+    kind: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
     issuer: Token | None = None
     publication: Token | None = None
     revision: Token | None = None
@@ -27,20 +45,14 @@ class Origin(BaseModel):
     correction: bool = False
     dimensions: dict[Token, Token] = Field(default_factory=dict, max_length=16)
 
-    @field_validator("issuer", "publication", "revision", "evidence", "corrects")
-    @classmethod
-    def exact(cls, value: str | None) -> str | None:
-        if value is not None and value != value.strip():
-            raise ValueError("review surrounding spaces in source evidence")
-        return value
+    related: RelatedPublication | None = Field(
+        default=None, exclude_if=lambda link: link is None
+    )
 
     @model_validator(mode="after")
     def typed(self) -> Self:
         if self.corrects and not self.correction:
             raise ValueError("a predecessor requires an explicit correction")
-        for key, value in self.dimensions.items():
-            self.exact(key)
-            self.exact(value)
         if not self.handoff.int:
             raise ValueError("missing handoff")
         return self

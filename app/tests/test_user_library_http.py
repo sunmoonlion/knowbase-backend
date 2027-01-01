@@ -1427,3 +1427,39 @@ async def test_only_one_delivery_claim_and_withdrawal_matches_full_order(
         async with db() as session, session.begin():
             await (await session.connection()).run_sync(_run, [target], "downgrade")
     assert (await client.get(lookup)).json() == dict(order, status="withdrawn")
+
+
+async def test_unknown_identity_rule_keeps_evidence_without_admitting_the_file(api, db):
+    import json
+
+    from test_durable_delivery_db import sql
+
+    client, state = api
+    state["service"] = "knowfeed"
+    evidence = report_origin().model_dump(mode="json") | {"kind": "pending_record"}
+    result = await client.post(
+        f"{BASE}/service/public-originals",
+        params=dict(
+            channel="exchange",
+            channel_doc_id="test-01",
+            name="sample.csv",
+            subject="600519.SH",
+            doc_type="other_table",
+        ),
+        content=CSV,
+        headers={"X-SunMoon-Origin": json.dumps(evidence)},
+    )
+    assert result.status_code == 409, result.text
+    assert result.json()["code"] == "original_review"
+    assert (
+        await sql(db, "select reason from knowledge_arrival where decision='review'")
+        == "unknown_rule"
+    )
+    for table in [
+        "user_data_item",
+        "user_data_holding",
+        "user_data_read",
+        "reading_attempt",
+        "user_data_run_grant",
+    ]:
+        assert await sql(db, f"select count(*) from {table}") == 0

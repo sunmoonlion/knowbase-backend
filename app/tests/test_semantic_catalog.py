@@ -80,7 +80,7 @@ def test_only_known_targets_and_complete_sources():
 async def test_atomic_concurrent_retry_and_immutable_versions(db):
     first, second = await asyncio.gather(seed(db), seed(db))
     assert first == second == await seed(db, install=False)
-    # 0045/46/48 install classification, attributes and publication evidence.
+    # 0045/46/48/72 install classification, attributes and publication evidence.
     assert (
         await sql(
             db,
@@ -88,9 +88,17 @@ async def test_atomic_concurrent_retry_and_immutable_versions(db):
             WHERE source IN ('knowbase.classification',
               'knowbase.attributes','knowbase.publication')""",
         )
-        == 3
+        == 4
     )
-    assert await sql(db, "SELECT count(*) FROM semantic_source") == 6
+    assert await sql(db, "SELECT count(*) FROM semantic_source") == 7
+    assert (
+        await sql(
+            db,
+            "SELECT count(*) FROM semantic_concept WHERE source='knowbase.publication' "
+            "AND revision='2' AND kind='knowledge_type'",
+        )
+        == 6
+    )
     assert await sql(db, "SELECT count(*) FROM semantic_release_source") == 3
     assert await sql(db, "SELECT count(*) FROM semantic_index") == 1
     for name, reason in [("r1", "Release id"), ("r2", "Source revision")]:
