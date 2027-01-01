@@ -13,6 +13,7 @@ import httpx
 import jsonschema
 import pytest
 from display_support import set_display
+from disposal_support import restrict
 from fastapi import FastAPI
 from intake_support import place_file
 from joserfc import jwt
@@ -421,7 +422,7 @@ async def test_registered_input_list_is_scoped_to_each_task_or_session(world):
     assert (await listing(run=chat.id))["inputs"] == []
     await world.runs.revoke_by_user("alice", grant.id)
     assert (await listing(run="first-task"))["inputs"] == []
-    await world.runs.disable("operator", second.id, "synthetic listing test")
+    await restrict(world.db, world.lib, second.id)
     assert (await listing(run="second-task"))["inputs"] == []
     assert (await listing(session=chat.id))["inputs"] == []
 

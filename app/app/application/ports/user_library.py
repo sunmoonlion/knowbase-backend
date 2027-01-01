@@ -151,8 +151,6 @@ class UserLibraryRepository(Protocol):
         reading: dict[str, object] | None = None,
     ) -> None: ...
 
-    async def remove(self, material_id: str, subject: str, at: datetime) -> None: ...
-
     async def frozen_uses(
         self, subject: str, key: str, *, create: Sequence[Use] | None = None
     ) -> list[Use] | None: ...
@@ -203,16 +201,6 @@ class UserLibraryRepository(Protocol):
     async def material_ids_with_use(self, subject: str, use: str) -> set[str]: ...
 
     async def description_stats(self) -> list[dict[str, object]]: ...
-
-    async def find_materials(
-        self,
-        *,
-        owner: str | None = None,
-        material_id: str | None = None,
-        disabled: bool = False,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> list[Material]: ...
 
     async def display_preference(
         self, subject: str, operation_id: uuid.UUID | None

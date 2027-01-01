@@ -49,6 +49,7 @@ from app.infrastructure.models.user_data import UserDataRendition as Rendition
 from app.infrastructure.models.user_data import UserDataUse as Use
 from app.infrastructure.models.user_data import UserDataVersion as Version
 from app.infrastructure.repositories.classification import catalog
+from app.infrastructure.repositories.restrictions import permitted_reading, usable
 
 
 def page_window(
@@ -92,6 +93,7 @@ async def lock_materials(
             .join(Holding, Holding.item_id == Version.item_id)
             .where(
                 Version.item_id.in_(items),
+                usable(Version.id),
                 Holding.subject == subject,
                 Holding.ended_at.is_(None),
                 or_(
@@ -134,6 +136,7 @@ def held_versions(
         .where(
             Holding.subject == owner,
             Holding.ended_at.is_(None),
+            usable(Version.id),
             Item.disabled_at.is_(None),
             Item.purged_at.is_(None),
         )
@@ -163,7 +166,7 @@ def listed_versions(owner: str, version_no: int | None = None):
     count = (
         select(func.count())
         .select_from(other)
-        .where(other.item_id == Item.id, covered)
+        .where(other.item_id == Item.id, covered, usable(other.id))
         .correlate(Item)
         .scalar_subquery()
     )
@@ -179,6 +182,7 @@ def listed_versions(owner: str, version_no: int | None = None):
         .select_from(Rendition)
         .join(ApprovedReading)
         .where(
+            permitted_reading(),
             ApprovedReading.current,
             Rendition.version_id == Version.id,
             Rendition.kind.in_(READING_KINDS),

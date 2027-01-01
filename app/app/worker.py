@@ -114,6 +114,7 @@ import app.tasks.ping  # noqa: E402, F401 — register tasks
 
 import_module("app.tasks.reading_indexes")
 import_module("app.tasks.organization")
+import_module("app.tasks.clearance")
 
 celery_app.conf.beat_schedule = {
     **(celery_app.conf.beat_schedule or {}),
@@ -122,6 +123,7 @@ celery_app.conf.beat_schedule = {
         "schedule": 15.0,
     },
     "reading-indexes": {"task": "app.tasks.reading_indexes.collect", "schedule": 60.0},
+    "edition-clearance": {"task": "app.tasks.clearance.advance", "schedule": 30.0},
     "durable-delivery": {"task": "app.tasks.durable_delivery.pump", "schedule": 5.0},
     "library-transfers": {
         "task": "app.tasks.library_transfers.cleanup",

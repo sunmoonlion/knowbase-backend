@@ -14,6 +14,12 @@ class UserObjects(Protocol):
 
     async def delete(self, key: str) -> None: ...
 
+    async def identify(self, key: str, digest: str) -> str | None:
+        """Return a conditional delete tag after checking bytes, or None if absent."""
+        ...
+
+    async def erase(self, key: str, tag: str) -> None: ...
+
 
 class FirstPageReader(Protocol):
     """读一份文件首页的文字，给上传时识别描述用（SDD 0044 第 2.3 节）。

@@ -224,7 +224,7 @@ async def test_concurrent_edit_and_new_version_invalidate_previous_review(api):
 
 async def test_same_size_replacement_and_lost_authority_are_rechecked(api, db):
     from display_support import set_display
-    from test_library_web_http import ADMIN
+    from disposal_support import restrict
 
     client, _, services = api
     material = (await _upload(client))["material"]["material_id"]
@@ -241,10 +241,7 @@ async def test_same_size_replacement_and_lost_authority_are_rechecked(api, db):
     assert (await client.post(route, json=stale)).status_code == 409
     assert (await client.post(route, json=valid)).status_code == 200
     _, withdrawn = await plan(client, path, dict(subject="000001.SZ"))
-    response = await client.post(
-        f"{ADMIN}/materials/{material}/disable", json={"reason": "核验出处"}
-    )
-    assert response.status_code == 204
+    await restrict(db, services.library, material)
     assert (await client.post(route, json=withdrawn)).status_code == 404
     assert (await client.get(route + "/" + valid["operation"])).status_code == 404
     assert (

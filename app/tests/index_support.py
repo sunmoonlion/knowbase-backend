@@ -9,6 +9,7 @@ from typing import Any
 from test_durable_delivery_db import sql
 from test_knowledge_delivery_db import Provider, configure, service
 
+from app.infrastructure.external import knowledge_provider
 from app.infrastructure.external.ragflow import RAGFlowRetrievalResult
 from app.infrastructure.external.ragflow_provider import RAGFlowProvider
 from app.infrastructure.messaging.delivery_handlers import get_delivery_handlers
@@ -40,6 +41,10 @@ class SearchProvider(Provider):
         self.parses += 1
         next(d for d in self.documents if d["id"] == document_id)["run"] = "DONE"
 
+    async def erase_document(self, dataset_id, document_id):
+        assert document_id in self.data
+        raise TimeoutError
+
     async def retrieve(self, *, question, dataset_ids, document_ids, top_k):
         self.calls.append((dataset_ids, document_ids, top_k))
         if self.during:
@@ -70,6 +75,9 @@ async def publish_indexes(db, monkeypatch):
         "create_provider",
         lambda settings, **kw: RAGFlowProvider(settings, client=provider),
     )
+    monkeypatch.setattr(
+        knowledge_provider, "create_provider", evidence_search.create_provider
+    )
     async with db() as session, session.begin():
         await reading_indexes.collect_missing(session, service.get_settings())
     runner = DurableTasks(db, handlers=get_delivery_handlers())
@@ -81,7 +89,14 @@ async def publish_indexes(db, monkeypatch):
     assert keys
     for key in keys:
         assert await runner.consume(key)
-    assert await sql(
+    published = await sql(
         db, "SELECT count(*) FROM published_text WHERE purpose='evidence'"
-    ) == len(keys)
+    )
+    assert published == len(keys), await sql(
+        db,
+        """
+         SELECT array_agg(concat_ws('/',profile_key,status,last_error))
+           FROM knowledge_ingestion_job
+    """,
+    )
     return provider

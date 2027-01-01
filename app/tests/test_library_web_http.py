@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from description_support import edit_description
+from disposal_support import remove_from_web
 from fastapi import FastAPI
 from intake_support import place_file
 from reading_support import claim as claim_reading
@@ -299,9 +300,13 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
 
     state["user"] = "bob"  # 别人的看不到、删不了
     assert (await client.get(f"{WEB}/materials/{material_id}")).status_code == 404
-    assert (await client.delete(f"{WEB}/materials/{material_id}")).status_code == 404
+    assert (
+        await client.get(f"{WEB}/materials/{material_id}/removal")
+    ).status_code == 404
+    assert (await client.delete(f"{WEB}/materials/{material_id}")).status_code == 405
     state["user"] = "alice"
-    assert (await client.delete(f"{WEB}/materials/{material_id}")).status_code == 204
+    assert (await client.delete(f"{WEB}/materials/{material_id}")).status_code == 405
+    await remove_from_web(client, material_id)
     assert (await client.get(f"{WEB}/materials")).json()["items"] == []
 
 
@@ -446,7 +451,7 @@ async def test_output_converts_to_data_and_account_settings(api):
     )
     assert check.json()["available"] == [body["material"]["material_id"]]
     assert check.json()["saved"]
-    await services.library.remove("alice", body["material"]["material_id"])
+    await remove_from_web(client, body["material"]["material_id"])
     check = await client.get(base + "/conversion")
     assert check.json()["saved"] and check.json()["available"] == []
 
@@ -468,7 +473,7 @@ async def test_market_offer_states_for_knowmart(api):
     for material_id in (on_sale, lowered, deleted):
         await client.post(f"{WEB}/materials/{material_id}/uses", json={"use": "market"})
     await client.put(f"{WEB}/materials/{lowered}/license", json={"license": "self"})
-    await client.delete(f"{WEB}/materials/{deleted}")
+    await remove_from_web(client, deleted)
     items = [
         {"seller": "alice", "material_id": on_sale},
         {"seller": "alice", "material_id": lowered},
@@ -511,7 +516,7 @@ async def test_expert_binding_states_for_knowmart_and_knowlab(api):
     deleted = (await _upload(client, "删了.csv", license="via_expert", attest=True))[
         "material"
     ]["material_id"]
-    await client.delete(f"{WEB}/materials/{deleted}")
+    await remove_from_web(client, deleted)
     items = [
         {"owner": "alice", "material_id": shared, "version_no": 1},
         {"owner": "alice", "material_id": own, "version_no": 1},
@@ -543,7 +548,7 @@ async def test_expert_binding_states_for_knowmart_and_knowlab(api):
     assert (denied.status_code, denied.json()["code"]) == (403, "service_scope_denied")
 
 
-async def test_admin_vocabulary_and_disabled_materials(api, db):
+async def test_admin_vocabulary_omits_private_counts_and_old_disposal_routes(api, db):
     from sqlalchemy import text
 
     client, state, services = api
@@ -566,7 +571,10 @@ async def test_admin_vocabulary_and_disabled_materials(api, db):
         response = await client.get(f"{ADMIN}/usage{query}")
         assert response.status_code == 404
         assert "alice" not in response.text and "bob" not in response.text
-    assert not (await client.get(f"{ADMIN}/materials?owner=alice&offset=1")).json()
+    for query in ("?owner=alice", f"?material_id={material_id}", "?disabled=true"):
+        retired = await client.get(f"{ADMIN}/materials{query}")
+        assert retired.status_code == 404
+        assert "alice" not in retired.text and material_id not in retired.text
     vocabulary = (await client.get(f"{ADMIN}/vocabulary")).json()
     assert vocabulary["version"] == vocabulary["vocabulary"]["version"] == 2
     policy = vocabulary["publication"]
@@ -575,46 +583,26 @@ async def test_admin_vocabulary_and_disabled_materials(api, db):
     assert policy["rules"]["observation"]["instants"] == ["observed_at"]
     assert "session" in policy["rules"]["bulletin"]["fields"]
     assert len(policy["digest"]) == 64 and material_id not in str(policy)
-    assert {
-        (s["status"], s["doc_type"], s["count"]) for s in vocabulary["descriptions"]
-    } == {("unconfirmed", None, 1), ("confirmed", "other_table", 1)}
-
-    nothing = await client.get(f"{ADMIN}/materials")
-    assert (nothing.status_code, nothing.json()["code"]) == (422, "filter_required")
-    found = (await client.get(f"{ADMIN}/materials", params={"owner": "alice"})).json()
-    assert [m["material_id"] for m in found] == [material_id]
-    disabled = await client.post(
-        f"{ADMIN}/materials/{material_id}/disable", json={"reason": "违规内容"}
-    )
-    assert disabled.status_code == 204
-    listed = (
-        await client.get(f"{ADMIN}/materials", params={"disabled": "true"})
-    ).json()
-    assert [m["material_id"] for m in listed] == [material_id]
-    assert listed[0]["disabled_at"] is not None
-    state["user"] = "alice"  # 禁用了，本人也看不到了
-    assert (await client.get(f"{WEB}/materials/{material_id}")).status_code == 404
-    purged = await client.post(
-        f"{ADMIN}/materials/{material_id}/purge", json={"reason": "依法删除"}
-    )
-    assert purged.json() == {"purged": True, "result": "purged"}
+    assert vocabulary["descriptions"] == []
+    for action in ("disable", "purge"):
+        old = await client.post(
+            f"{ADMIN}/materials/{material_id}/{action}",
+            json={"reason": "违规内容", "personal_info": True},
+        )
+        assert old.status_code == 404
+    assert (
+        await client.get(f"{ADMIN}/materials/{material_id}/deletions")
+    ).status_code == 404
+    state["user"] = "alice"
+    assert (await client.get(f"{WEB}/materials/{material_id}")).status_code == 200
     async with db() as s:
-        snapshot = (
-            await s.execute(
-                text("""
-            SELECT i.industry,i.affiliations,i.classification_revision,m.item_id
-            FROM user_data_item i LEFT JOIN industry_import m ON i.id=m.item_id
-            WHERE i.id=:id
-        """),
+        assert (
+            await s.scalar(
+                text("SELECT count(*) FROM industry_import WHERE item_id=:id"),
                 {"id": material_id},
             )
-        ).one()
-        assert snapshot == (None, {}, None, None)
-    events = (await client.get(f"{ADMIN}/materials/{material_id}/deletions")).json()
-    assert [(e["action"], e["reason"]) for e in events] == [
-        ("disable", "违规内容"),
-        ("purge", "依法删除"),
-    ]
+            == 1
+        )
 
 
 async def test_the_real_app_guards_web_and_admin_routes():
@@ -626,7 +614,8 @@ async def test_the_real_app_guards_web_and_admin_routes():
     paths = {getattr(r, "path", "") for r in real_app.routes}
     assert (
         f"{WEB}/uploads/{{batch}}/{{item}}/review" in paths
-        and f"{ADMIN}/materials/{{material_id}}/purge" in paths
+        and f"{ADMIN}/materials/{{material_id}}/purge" not in paths
+        and f"{ADMIN}/records/search" in paths
     )
     assert f"{INTERNAL}/service/market-offers/check" in paths
     assert f"{INTERNAL}/service/expert-bindings/check" in paths
@@ -1147,7 +1136,7 @@ async def test_revoke_between_blob_fetch_and_delivery(api, monkeypatch, preview)
 
     async def read_then_remove(name):
         blob = await get(name)
-        await services.library.remove("alice", key)
+        await remove_from_web(client, key)
         return blob
 
     monkeypatch.setattr(services.library.objects, "get", read_then_remove)
@@ -1837,9 +1826,9 @@ async def test_append_checks_the_version_the_person_reviewed(api):
         pending = await stage(client, CSV + b"2026,15\n", "revision.csv", base=source)
         prior = await review(client, pending)
         assert [
-            (c["material_id"], c["version_no"], c["same_name"], c["append"])
+            (c["material_id"], c["version_no"], c["same_name"], c["next_version"])
             for c in prior["candidates"]
-        ] == [(key, 1, False, True)]
+        ] == [(key, 1, False, 2)]
         second = await append_entry(client, key, CSV + b"2025,12\n")
         assert second["version_no"] == 2
         request = dict(action="append", material_id=key, review=prior["review"])

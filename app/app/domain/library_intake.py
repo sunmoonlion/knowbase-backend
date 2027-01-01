@@ -66,7 +66,7 @@ class Candidate(BaseModel):
     same_name: bool
     same_content: bool
     public: bool
-    append: bool
+    next_version: int | None
 
 
 class IntakeReceipt(BaseModel):

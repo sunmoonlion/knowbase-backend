@@ -13,21 +13,6 @@ from app.infrastructure.repositories.intake_case import Assigned
 
 AUDIT = "knowbase.audit"
 
-# These sources each identify an edition. An unaccepted arrival has no version.
-_LINK = text("""
- SELECT c.source_state,x.version_id
- FROM data_case c JOIN (
-    SELECT id,'reading_quality' AS state,version_id FROM user_data_rendition
-    UNION ALL
-    SELECT id,'member_review',version_id FROM knowledge_arrival
-    UNION ALL
-    SELECT j.id,j.status,r.version_id FROM knowledge_ingestion_job j
-         JOIN user_data_rendition r ON j.source_document_version_id=r.id
-         WHERE j.source_app='knowbase'
- ) x ON x.id=c.source_id AND x.state=c.source_state
- WHERE c.id=:case AND c.duty='knowbase.intake'
-""")
-
 
 async def referral(
     a: Assigned,
@@ -37,11 +22,7 @@ async def referral(
     operation: UUID | None = None,
 ) -> model.Referral | None:
     async with a.db.begin():
-        a.actor_scope()
-        link = (await a.db.execute(_LINK, {"case": case})).one_or_none()
-        if not link or link.version_id is None:
-            raise NotFoundError()
-        await a.source(case, revision, link.source_state)
+        version_id = await a.edition(case, revision)
         prior = bool(request and await a.recorded(request.operation))
         saved = (
             (
@@ -60,7 +41,7 @@ async def referral(
                         actor=a.operator.actor_id,
                         case=case,
                         revision=revision,
-                        version=link.version_id,
+                        version=version_id,
                     ),
                 )
             )
@@ -105,7 +86,7 @@ async def referral(
                 id=uuid4(),
                 case=case,
                 revision=revision,
-                version=link.version_id,
+                version=version_id,
                 operation=request.operation,
                 actor=a.operator.actor_id,
                 reason=request.reason,

@@ -94,6 +94,7 @@ async def check_release(
         )
         missing = exists().where(
             Item.grant_id == key,
+            Item.revoked_at.is_(None),
             Item.basis == "platform",
             ~exists()
             .where(
@@ -136,6 +137,7 @@ async def snapshot(
         raise conflict("source_unverified", "check the original material versions")
     same_version = exists().where(
         Item.grant_id == Grant.id,
+        Item.revoked_at.is_(None),
         tuple_(Item.item_id, Item.version_no).in_(
             [(p.material_id, p.version_no) for p in pins]
         ),

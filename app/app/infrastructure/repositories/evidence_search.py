@@ -49,12 +49,15 @@ async def _authorized(db: AsyncSession, target: Target, at: datetime) -> str:
         b=item.basis,
         r=item.basis_ref,
         s=g.beneficiary,
+        with_pages=target.pages is not None,
     )
     if not await db.scalar(
         text("""
         SELECT 1 FROM user_data_run_grant_item
         WHERE grant_id=:g AND item_id=:k AND version_no=:n
-         AND basis=:b AND basis_ref=:r FOR SHARE
+         AND basis=:b AND basis_ref=:r AND revoked_at IS NULL
+         AND NOT ('text'=ANY(revoked_readings))
+         AND (NOT :with_pages OR NOT ('pages'=ANY(revoked_readings))) FOR SHARE
     """),
         args,
     ):

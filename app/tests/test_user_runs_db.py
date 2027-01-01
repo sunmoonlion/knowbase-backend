@@ -16,6 +16,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from display_support import set_display
+from disposal_support import complete_clearance, into_bin, restrict
 from intake_support import place_file, stage_file
 from reading_support import choose, claim, historical_revision
 from sqlalchemy import text
@@ -840,9 +841,14 @@ async def test_text_and_pages_live_in_postgres(world, monkeypatch):
         ("pages/1", 3)
     ]
 
-    # 依法清除：库里的读法内容一起删
-    await world.runs.purge_material(
-        "admin-1", material.id, "依法删除", personal_info=True
+    # 已处理本地读法，外部检索核销前仍属于本笔处置。
+    assert await complete_clearance(world, material) == "clearing"
+    assert (
+        await sql(
+            world.db,
+            "SELECT count(*) FROM disposal_step WHERE part='index' AND state='unknown'",
+        )
+        == 1
     )
     remaining = await sql(
         world.db,
@@ -982,7 +988,7 @@ async def test_reuse_requires_a_live_output_and_the_original_beneficiary(world):
         404,
         "output_not_found",
     )
-    await world.runs.disable("admin", material.id, "withdrawn")
+    await restrict(world.db, world.lib, material.id)
     await refused(
         world.runs.lookup_output(*args, require_available=True), 404, "output_not_found"
     )
@@ -1141,53 +1147,38 @@ async def test_owner_delete_keeps_buyers_but_disable_stops_everyone(world):
     await set_display(world.lib, BOB, material.id, "knowbench")
     ask = [item(v1, "display", "app:knowbench")]
     grant = await world.runs.grant_by_user(BOB, "knowbench", "delegation", "b-1", ask)
-    await world.lib.remove(ALICE, material.id)
+    await into_bin(world.db, world.lib, ALICE, material.id)
     got = await world.runs.read(
         "knowbench", "r", grant.id, material.id, None, "content"
     )
     assert got.content == CSV
-    events = await world.runs.deletions(ALICE)
-    assert [(e["action"], e["reason"]) for e in events] == [
-        ("relation", "owner-removed")
-    ]
-
-    await world.runs.disable("admin-1", material.id, "侵权投诉 #12")
+    result = await restrict(world.db, world.lib, material.id)
+    assert result.action == "disable" and result.state == "restricted"
     await refused(
         world.runs.read("knowbench", "r", grant.id, material.id, None, "content"),
         403,
         "grant_inactive",
     )
-    assert (await world.runs.deletions(ALICE))[-1]["action"] == "disable"
 
 
-async def test_purge_respects_other_holders_unless_personal_info(world):
-    sold, _ = await world.upload(ALICE, "sold.csv", license_="sale", attest=True)
+async def test_clearance_releases_only_owner_relation_for_sold_edition(world):
+    sold, source = await world.upload(ALICE, "sold.csv", license_="sale", attest=True)
     await world.lib.purchase(ALICE, sold.id, BOB, "tx-1")
-    mine, mine_v1 = await world.upload(ALICE, "mine.csv", CSV + b"2,2\n")
-    assert mine_v1.object_key in world.objects.data
-
-    purged = await world.runs.purge_subject("admin-1", ALICE, "account-closed")
-    assert purged == 1
-    assert mine_v1.object_key not in world.objects.data
-    # 卖家注销，买家照旧
+    mine, private = await world.upload(ALICE, "mine.csv", CSV + b"2,2\n")
+    assert await complete_clearance(world, sold) == "retained"
+    assert await complete_clearance(world, mine) == "cleared"
+    assert private.object_key not in world.objects.data
+    assert source.object_key in world.objects.data
     assert (await world.lib.get(BOB, sold.id)).category == "purchased"
-    events = await world.runs.deletions(ALICE)
-    purge = [e for e in events if e["action"] == "purge"]
-    assert [(e["material_id"], e["state"], e["pending"]) for e in purge] == [
-        (mine.id, "processing", ["ragflow", "knowfeed"])
-    ]
-
-    # 内容本身是必须删的个人信息：已卖出的也删，买家的使用权结束
-    assert await world.runs.purge_material(
-        "admin-1", sold.id, "personal-info", personal_info=True
+    assert (
+        await sql(
+            world.db,
+            "SELECT name FROM user_data_item WHERE id=:id AND purged_at IS NOT NULL",
+            id=uuid.UUID(mine.id),
+        )
+        == "(cleared)"
     )
-    await refused(world.lib.get(BOB, sold.id), 404, "item_not_found")
-    name = await sql(
-        world.db,
-        "SELECT name FROM user_data_item WHERE id = :id AND purged_at IS NOT NULL",
-        id=uuid.UUID(sold.id),
-    )
-    assert name == "(cleared)"
+    assert await sql(world.db, "SELECT count(*) FROM disposal_case") == 2
 
 
 async def test_migration_0011_downgrades_and_upgrades_again():
@@ -1474,9 +1465,7 @@ async def test_an_undelivered_freeze_is_voided_but_not_one_others_used(world):
     assert again.version_no == 2
 
 
-async def test_purge_keeps_content_frozen_to_an_expert_nobody_has_asked_yet(world):
-    # 账 185：冻结给专家的这一份，就算还没人请过（没签过授权），非个人信息的清除也只
-    # 删掉、不真删内容；依法清除个人信息照旧真删
+async def test_frozen_delivery_protects_original_without_any_grant(world):
     material, v1 = await world.upload(
         ALICE, "binding.csv", license_="via_expert", attest=True
     )
@@ -1484,24 +1473,15 @@ async def test_purge_keeps_content_frozen_to_an_expert_nobody_has_asked_yet(worl
     await world.lib.show(ALICE, material.id, "expert:fa-1")
     await world.lib.freeze_binding(ALICE, "fa-1", "1")
 
-    assert not await world.runs.purge_material(
-        "admin-1", material.id, "清理", personal_info=False
-    )
+    assert await complete_clearance(world, material) == "retained"
     assert v1.object_key in world.objects.data
-    assert await world.runs.purge_material(
-        "admin-1", material.id, "personal-info", personal_info=True
-    )
-    assert v1.object_key not in world.objects.data
 
 
-async def test_purge_ignores_an_unfrozen_binding(world):
-    # 只「绑给专家」、还没交付冻结的，下一版才会冻结：照常清除
+async def test_clearance_ignores_an_unfrozen_binding(world):
     material, v1 = await world.upload(ALICE, "draft.csv")
     await world.lib.upsert_expert("fa-1", ALICE, "财务分析与预测", None)
     await world.lib.show(ALICE, material.id, "expert:fa-1")
-    assert await world.runs.purge_material(
-        "admin-1", material.id, "清理", personal_info=False
-    )
+    assert await complete_clearance(world, material) == "cleared"
     assert v1.object_key not in world.objects.data
 
 
@@ -1523,20 +1503,35 @@ async def test_completed_recent_rows_do_not_hide_older_work(world):
     )
 
 
-async def test_purge_removes_research_authorship_fields(world):
+async def test_clearance_removes_research_authorship_and_industries(world, db):
+    from uuid import UUID
+
+    from test_durable_delivery_db import sql
+
     material, _ = await world.upload(
         ALICE,
         description=Description(
             doc_type="research_company",
             classification_revision=1,
+            industry="ind_0021",
+            service_industries=("ind_0022",),
             attributes={"analysts": ["Synthetic Author"]},
         ),
     )
-    assert await world.runs.purge_material(
-        "operator", material.id, "personal-info", personal_info=True
+    key = UUID(material.id)
+    await sql(
+        db, "INSERT INTO industry_import VALUES (:id,'银行',2,'ind_0021')", id=key
     )
+    assert await complete_clearance(world, material) == "cleared"
     stored = await world.lib.repo.get_material(material.id)
     assert not stored.description.attributes
+    assert await sql(
+        db,
+        """SELECT i.industry IS NULL AND i.affiliations='{}'::jsonb AND
+         i.classification_revision IS NULL AND m.item_id IS NULL FROM user_data_item i
+         LEFT JOIN industry_import m ON i.id=m.item_id WHERE i.id=:id""",
+        id=key,
+    )
 
 
 async def test_competing_versions_keep_the_registered_object(world):
@@ -1544,7 +1539,11 @@ async def test_competing_versions_keep_the_registered_object(world):
     from uuid import UUID
 
     from app.domain.library_intake import IntakeDecision, IntakeReceipt, UploadBase
-    from app.infrastructure.repositories import library_intake, library_transfers
+    from app.infrastructure.repositories import (
+        library_intake,
+        library_transfers,
+        staging_cleanup,
+    )
 
     material, _ = await world.upload(ALICE)
     before = set(world.objects.data)
@@ -1589,7 +1588,7 @@ async def test_competing_versions_keep_the_registered_object(world):
             assert prior.state == "ready" and not prior.receipt
         await library_transfers.withdraw(session, ALICE, batch, item, world.lib.now())
         assert (
-            await library_transfers.clean(
+            await staging_cleanup.clean(
                 session, world.lib.now(), world.objects, world.lib.prefix
             )
             == 2
@@ -1818,7 +1817,7 @@ async def test_retention_ends_if_last_covering_right_is_lost_before_commit(
 
     async def withdraw(key, content, media):
         await put(key, content, media)
-        await world.lib.remove(ALICE, upstream.id)
+        await into_bin(world.db, world.lib, ALICE, upstream.id)
 
     monkeypatch.setattr(world.objects, "put", withdraw)
     await refused(
@@ -1972,12 +1971,30 @@ async def test_legacy_processing_upgrade_leaves_unknown_grant_out_of_queue(world
                 direction,
             )
 
-    m, v = await world.upload(ALICE, "a.pdf", b"%PDF-1.7\nlegacy")
+    # Keep both downgrade probes ahead of staging cleanup to reach 0050.
+    m, v = await world.upload(ALICE, "a.pdf", b"%PDF-1.7\nlegacy", clean_parts=False)
     await migrate("downgrade")
     old = Use(
         str(uuid.uuid4()), ALICE, processing_use(v.id), world.clock.now, "user", m.id, 1
     )
-    await world.lib.repo.add_use(old)
+    # Seed the pre-0050 representation directly. Current commands require a reading.
+    from sqlalchemy import text
+
+    async with world.db() as session, session.begin():
+        await session.execute(
+            text("""
+            INSERT INTO user_data_use(id,subject,item_id,use,scope,version_no,
+                                      created_at,created_via)
+            VALUES(:id,:subject,:item,:use,'{}',1,:at,'user')
+        """),
+            dict(
+                id=uuid.UUID(old.id),
+                subject=ALICE,
+                item=uuid.UUID(m.id),
+                use=old.use,
+                at=old.created_at,
+            ),
+        )
     await migrate("upgrade")
     await migrate("downgrade")
     await migrate("upgrade")
@@ -1985,10 +2002,26 @@ async def test_legacy_processing_upgrade_leaves_unknown_grant_out_of_queue(world
     items = await world.lib.processing_items(ALICE, m.id, 1)
     assert all(i.status == "unconfirmed" and i.quote is None for i in items)
     assert (await world.lib.uses(ALICE, m.id))[0].id == old.id
-    await world.upload(ALICE, process=True)
+    await world.upload(ALICE, process=True, clean_parts=False)
     [before] = await world.runs.pending_processing("knowfeed")
     with pytest.raises(Exception, match="cannot drop processing approvals"):
         await migrate("downgrade")
+    assert await world.runs.pending_processing("knowfeed") == [before]
+
+    from test_durable_delivery_db import sql
+
+    from app.infrastructure.repositories.staging_cleanup import clean
+
+    async with world.db() as session:
+        await clean(session, world.lib.now(), world.objects, world.lib.prefix)
+    observed = "SELECT jsonb_agg(cleanup ORDER BY id) FROM library_upload"
+    traces = await sql(world.db, observed)
+    assert traces and any(t.get("issued") for t in traces)
+    with pytest.raises(
+        RuntimeError, match="cannot discard staged object cleanup records"
+    ):
+        await migrate("downgrade")
+    assert await sql(world.db, observed) == traces
     assert await world.runs.pending_processing("knowfeed") == [before]
 
 

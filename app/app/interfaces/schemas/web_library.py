@@ -73,7 +73,7 @@ class RecognitionRead(BaseModel):
 
 
 class ImpactRead(BaseModel):
-    """删、改低许可之前列出来给本人看的。"""
+    """降低许可之前列出来给本人看的。"""
 
     # 除本人外还有几条使用权（买家、引用）：照旧可读
     other_holders: int

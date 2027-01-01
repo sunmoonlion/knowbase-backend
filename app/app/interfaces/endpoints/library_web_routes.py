@@ -42,7 +42,7 @@ from app.infrastructure.repositories.correction_access import Correction, visibl
 from app.infrastructure.repositories.reading_indexes import progress
 from app.infrastructure.security.public_access import public_gate
 from app.infrastructure.storage.postgres import get_db_session
-from app.interfaces.endpoints import library_uploads, organization
+from app.interfaces.endpoints import library_uploads, organization, recycle
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
     _entry,
@@ -79,6 +79,7 @@ from core.config import get_settings
 router = APIRouter(prefix="/web/v1/library", tags=["Web 资料库"])
 router.include_router(library_uploads.router)
 router.include_router(organization.router)
+router.include_router(recycle.router)
 
 # 本人在 knowbase 网页上自己做的：读数留痕里代办的应用写它
 ACTING_APP = "knowbase"
@@ -195,11 +196,6 @@ async def get_material(
         int(version_no) if version_no else None,
         holding_id,
     )
-
-
-@router.delete("/materials/{material_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def remove(material_id: str, user: WebUser, service: Library):
-    await _call(lambda: service.remove(user.subject, material_id))
 
 
 @router.get("/materials/{material_id}/impact", response_model=ImpactRead)

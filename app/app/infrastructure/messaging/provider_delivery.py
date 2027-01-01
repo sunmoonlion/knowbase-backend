@@ -45,11 +45,13 @@ from app.infrastructure.repositories.index_execution import (
 )
 from app.infrastructure.repositories.reading_indexes import (
     approved_content,
+    document_name,
     execution_state,
     require_job_binding,
     require_source,
     resolve_binding,
     upload_identity,
+    upload_intent,
 )
 from core.config import Settings
 
@@ -227,24 +229,10 @@ async def prepare_artifact(
     content = (await approved_content(session, job)).encode("utf-8")
     checksum = hashlib.sha256(content).hexdigest()
     return ArtifactContent(
-        f"knowledge-{upload_identity(job).hex}-{checksum}.txt",
+        document_name(job, checksum),
         content,
         "text/plain; charset=utf-8",
     )
-
-
-def upload_intent(
-    job: KnowledgeIngestionJob, scope: str, dataset_id: str, artifact: ArtifactContent
-) -> dict:
-    return {
-        "provider_scope": scope,
-        "dataset_id": dataset_id,
-        "source_app": job.source_app,
-        "source_version": str(job.source_document_version_id),
-        "reading_basis": job.reading_basis,
-        "sha256": hashlib.sha256(artifact.content).hexdigest(),
-        "filename": artifact.filename,
-    }
 
 
 async def ingest_with_receipts(
@@ -293,11 +281,12 @@ async def ingest_with_receipts(
             target = await dataset(
                 session, client, job.target_dataset or "", scope, settings
             )
+            digest = hashlib.sha256(artifact.content).hexdigest()
             document = await uploaded_document(
                 session,
                 client,
                 key=key,
-                intent=upload_intent(job, scope, target.id, artifact),
+                intent=upload_intent(job, scope, target.id, digest),
                 artifact=artifact,
             )
             upload = VerifiedUpload(
@@ -305,7 +294,7 @@ async def ingest_with_receipts(
                 dataset_name=target.name,
                 document_id=document.id,
                 filename=artifact.filename,
-                sha256=hashlib.sha256(artifact.content).hexdigest(),
+                sha256=digest,
                 provider_scope=scope,
             )
             state = state.model_copy(update={"upload": upload})

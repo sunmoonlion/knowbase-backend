@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,6 +10,7 @@ import httpx
 
 from app.application.ports.knowledge_provider import (
     ArtifactContent,
+    ProviderDocumentAbsent,
     ProviderError,
     ProviderProtocolError,
     ProviderTimeoutError,
@@ -148,10 +150,16 @@ class RAGFlowClient:
     ) -> list[dict[str, Any]]:
         # `name` returns an API error on absence in v0.25.4; keywords supports an
         # empty result. Filter exact names locally and refuse incomplete queries.
+        items = await self._documents(
+            dataset_id, {"keywords": filename, "page_size": 100}
+        )
+        return [item for item in items if item.get("name") == filename]
+
+    async def _documents(
+        self, dataset_id: str, query: dict[str, Any]
+    ) -> list[dict[str, Any]]:
         data = await self._request(
-            "GET",
-            f"/datasets/{dataset_id}/documents",
-            params={"keywords": filename, "page_size": 100},
+            "GET", f"/datasets/{dataset_id}/documents", params=query
         )
         result = data.get("data")
         if not isinstance(result, dict) or not isinstance(result.get("docs"), list):
@@ -159,12 +167,12 @@ class RAGFlowClient:
         items = result["docs"]
         if not all(isinstance(item, dict) for item in items):
             raise RAGFlowProtocolError("invalid document lookup item")
-        total = result.get("total", len(items))
+        total = result.get("total")
         if type(total) is not int or total < len(items):
             raise RAGFlowProtocolError("invalid document lookup total")
         if total > len(items):
             raise RAGFlowProtocolError("document lookup was truncated")
-        return [item for item in items if item.get("name") == filename]
+        return items
 
     async def verify_document_content(
         self, dataset_id: str, document_id: str, *, size: int, sha256: str
@@ -227,14 +235,31 @@ class RAGFlowClient:
         )
 
     async def get_document(self, dataset_id: str, document_id: str) -> dict[str, Any]:
-        data = await self._request(
-            "GET", f"/datasets/{dataset_id}/documents", params={"id": document_id}
+        self._document_ids(dataset_id, document_id)
+        docs = await self._documents(dataset_id, {"ids": document_id})
+        if not docs:
+            raise ProviderDocumentAbsent("Indexed document is absent")
+        if (
+            len(docs) != 1
+            or docs[0].get("id") != document_id
+            or docs[0].get("dataset_id") != dataset_id
+        ):
+            raise RAGFlowProtocolError("Unexpected indexed document")
+        return docs[0]
+
+    @staticmethod
+    def _document_ids(dataset_id: str, document_id: str) -> None:
+        if not all(
+            re.fullmatch(r"[A-Za-z0-9_-]{1,128}", part)
+            for part in (dataset_id, document_id)
+        ):
+            raise RAGFlowProtocolError("Invalid document identity")
+
+    async def erase_document(self, dataset_id: str, document_id: str) -> None:
+        self._document_ids(dataset_id, document_id)
+        await self._request(
+            "DELETE", f"/datasets/{dataset_id}/documents", json={"ids": [document_id]}
         )
-        docs = (data.get("data") or {}).get("docs") or []
-        for doc in docs:
-            if doc.get("id") == document_id:
-                return doc
-        raise RAGFlowError(f"RAGFlow document not found: {document_id}")
 
     async def retrieve(
         self,

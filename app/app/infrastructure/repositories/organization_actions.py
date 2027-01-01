@@ -1,6 +1,7 @@
 """Serialize a reader's approvals and keep the decision independent of delivery."""
 
 from decimal import Decimal
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -21,6 +22,18 @@ from app.domain.semantic_catalog import fingerprint
 from app.domain.user_data import conflict, not_found
 from app.infrastructure.repositories import organization_source as source
 from app.infrastructure.repositories import organization_views as views
+
+
+async def withdraw_work(db: AsyncSession, ids: list[UUID]) -> None:
+    await db.execute(
+        text("""
+            UPDATE organization_work SET revoked_at=clock_timestamp(),
+                state=CASE WHEN sent_at IS NULL THEN 'stopped' ELSE state END,
+                next_check=CASE WHEN sent_at IS NULL THEN NULL ELSE next_check END
+             WHERE id=ANY(:ids)
+        """),
+        dict(ids=ids),
+    )
 
 
 async def _review(db: AsyncSession, owner: str, action: Enable | Manual) -> Preview:
@@ -144,15 +157,7 @@ async def _change(
     if row.revoked_at:
         raise conflict("release_ended", "This release has ended")
     if isinstance(action, Withdraw):
-        await db.execute(
-            text("""
-            UPDATE organization_work SET revoked_at=clock_timestamp(),
-                state=CASE WHEN sent_at IS NULL THEN 'stopped' ELSE state END,
-                next_check=CASE WHEN sent_at IS NULL THEN NULL ELSE next_check END
-             WHERE id=:id
-        """),
-            dict(id=row.id),
-        )
+        await withdraw_work(db, [row.id])
         return revision, None
     if revision != action.revision or row.state != "ready":
         raise conflict("organization_changed", "Review your current decisions")

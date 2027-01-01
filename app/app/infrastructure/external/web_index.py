@@ -50,7 +50,7 @@ async def web_index(
         raise ProviderProtocolError("invalid web index response") from exc
 
 
-async def document(client: httpx.AsyncClient, reading: UUID) -> dict[str, Any] | None:
+async def _snapshot(client: httpx.AsyncClient, reading: UUID) -> dict[str, Any] | None:
     try:
         response = await client.get(f"_doc/{reading}")
         reply = response.json()
@@ -66,7 +66,44 @@ async def document(client: httpx.AsyncClient, reading: UUID) -> dict[str, Any] |
         or not isinstance(reply.get("_source"), dict)
     ):
         raise ProviderProtocolError("missing web document")
-    return reply["_source"]
+    return reply
+
+
+async def document(client: httpx.AsyncClient, reading: UUID) -> dict[str, Any] | None:
+    reply = await _snapshot(client, reading)
+    return reply["_source"] if reply else None
+
+
+async def revision(client: httpx.AsyncClient, reading: UUID, digest: str) -> str | None:
+    import hashlib
+
+    reply = await _snapshot(client, reading)
+    if reply is None:
+        return None
+    source = reply["_source"]
+    seq, term = reply.get("_seq_no"), reply.get("_primary_term")
+    if (
+        source.get("digest") != digest
+        or source.get("reading") != str(reading)
+        or not isinstance(source.get("body"), str)
+        or hashlib.sha256(source["body"].encode()).hexdigest() != digest
+        or type(seq) is not int
+        or seq < 0
+        or type(term) is not int
+        or term < 1
+    ):
+        raise ProviderProtocolError("Web index content or revision changed")
+    return f"{seq}/{term}"
+
+
+async def erase(client: httpx.AsyncClient, reading: UUID, tag: str) -> None:
+    seq, term = tag.split("/")
+    response = await client.delete(
+        f"_doc/{reading}",
+        params={"if_seq_no": seq, "if_primary_term": term, "refresh": "wait_for"},
+    )
+    if response.status_code != 200 or response.json().get("result") != "deleted":
+        raise ProviderOutcomeUnknown("Check the original web document")
 
 
 async def create(

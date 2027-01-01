@@ -79,14 +79,17 @@ Command = Annotated[
 ]
 
 
-CaseKind = Literal["job", "origin", "quality", "members", "access"]
+CaseKind = Literal[
+    "job", "origin", "quality", "members", "access", "evidence", "disposal"
+]
 
 
 class Entry(Strict):
     id: UUID
     duty: str
     label: str
-    kind: CaseKind
+    # The desk also validates replies from KnowFeed. Only KnowFeed owns returns.
+    kind: CaseKind | Literal["return"]
     revision: int
     received_at: datetime
     due_at: datetime | None

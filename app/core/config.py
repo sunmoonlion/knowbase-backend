@@ -151,6 +151,8 @@ class Settings(BaseSettings):
     # 知识源只读身份（只读 knowfeed 的桶），不能写；没配这套就回「未配置」
     user_data_bucket: str = ""
     user_data_prefix: str = "users"
+    # No expiry may be inferred from an upgrade date or another domain's policy.
+    user_data_recycle_days: int | None = Field(default=None, ge=1, le=36500)
     user_data_storage_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     user_data_s3_endpoint: str | None = None
     user_data_s3_region: str = "us-east-1"

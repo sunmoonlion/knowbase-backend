@@ -80,6 +80,7 @@ async def migrate(db, direction):
         for pattern in (
             "*_0056_approved_reading.py",
             "*_0062_reading_index.py",
+            "*_0078_restrictions.py",
         )
     ]
     if direction == "downgrade":

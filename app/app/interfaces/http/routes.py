@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends
 
 from app.interfaces.endpoints.access_review import router as access_router
 from app.interfaces.endpoints.classification_sync import router as classification_router
+from app.interfaces.endpoints.disposal_cases import router as disposal_router
+from app.interfaces.endpoints.governed_editions import router as record_router
 from app.interfaces.endpoints.knowledge_routes import (
     router as knowledge_admin_router,
 )
@@ -10,6 +12,7 @@ from app.interfaces.endpoints.library_folders import router as folders_router
 from app.interfaces.endpoints.library_web_routes import router as library_web_router
 from app.interfaces.endpoints.organization import internal as organization_internal
 from app.interfaces.endpoints.personal_methods import router as held_methods_router
+from app.interfaces.endpoints.private_evidence import router as private_router
 from app.interfaces.endpoints.reading_marks import router as marks_router
 from app.interfaces.endpoints.reading_references import router as reference_router
 from app.interfaces.endpoints.user_data_admin_routes import (
@@ -73,9 +76,12 @@ router.include_router(favorites_router)
 router.include_router(marks_router)
 router.include_router(reference_router)
 router.include_router(held_methods_router)
-# 管理端：用户资料的用量、词表、禁用资料的处理（0044 第四节）
+# 管理端的按案核查、资料版本和词表维护
 router.include_router(user_data_admin_router)
 router.include_router(access_router)
+router.include_router(private_router)
+router.include_router(disposal_router)
+router.include_router(record_router)
 router.include_router(public_materials_admin_router)
 data_functions = build_data_functions(get_settings())
 router.include_router(build_function_router(get_settings(), data_functions))

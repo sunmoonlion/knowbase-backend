@@ -1,11 +1,10 @@
 """Only the live assignee may supplement a public original in the existing desk."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from desk_support import operator
 from original_sample import report_origin
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
@@ -20,45 +19,13 @@ from app.application.errors.exceptions import (
     NotFoundError,
 )
 from app.domain.original_evidence import Origin
-from app.domain.security import Principal
-from app.domain.security.staff_policy import VERSION
 from app.domain.user_data import UserDataError
 from app.domain.user_library import Description
-from app.infrastructure.repositories import auth_user
 from app.infrastructure.repositories.origin_review import OriginReview
 
 
 async def assigned(db, monkeypatch, state="origin_review"):
-    monkeypatch.setattr(
-        auth_user, "get_postgres", lambda: SimpleNamespace(session_factory=db)
-    )
-    issuer = "https://identity.example.test"
-    role = "knowbase.intake"
-    account = await auth_user.SqlUserDirectory().upsert(
-        issuer=issuer,
-        subject="examiner",
-        organization="sunmoon-staff",
-        surface="admin",
-        username="examiner",
-        email=None,
-        display_name="examiner",
-        roles=[role],
-        scopes=[],
-    )
-    actor = Principal(
-        issuer=issuer,
-        subject="examiner",
-        actor_type="user",
-        surface="admin",
-        audience="knowbase-admin",
-        actor_id=account["id"],
-        app="knowbase",
-        session_epoch=account["session_epoch"],
-        roles=(role,),
-        authenticated_at=datetime.now(UTC),
-        expires_at=datetime.now(UTC) + timedelta(hours=1),
-        policy_version=VERSION,
-    )
+    actor = await operator(db, monkeypatch, "examiner", "knowbase.intake")
     case = await sql(
         db,
         """UPDATE data_case SET assignee=:actor,assigned_epoch=:epoch,

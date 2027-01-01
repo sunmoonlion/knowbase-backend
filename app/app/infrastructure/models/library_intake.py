@@ -31,3 +31,4 @@ class UploadItem(UUIDMixin, Base):
     decision: Mapped[str | None] = mapped_column(String(64))
     receipt: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     cleaned: Mapped[bool]
+    cleanup: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

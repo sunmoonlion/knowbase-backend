@@ -305,11 +305,6 @@ class UserLibraryService:
             )
         return content
 
-    async def remove(self, subject: str, material_id: str) -> None:
-        """所有者在栏里删：逻辑删，内容不删；买家的使用权、钉住的测试与专家版本照旧可读。"""
-        material = await self._owned(subject, material_id)
-        await self.repo.remove(material.id, subject, self.now())
-
     async def read_format(
         self,
         subject: str,
@@ -1029,25 +1024,6 @@ class UserLibraryService:
             subject=subject, doc_type=doc_type, start=start, end=end, edition=edition
         )
         return queried_at, matches
-
-    async def find_for_admin(
-        self,
-        *,
-        owner: str | None = None,
-        material_id: str | None = None,
-        disabled: bool = False,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> list[Material]:
-        if owner is None and material_id is None and not disabled:
-            raise refused("filter_required", "give an owner, an id, or disabled")
-        return await self.repo.find_materials(
-            owner=owner,
-            material_id=material_id,
-            disabled=disabled,
-            limit=max(1, min(limit, 500)),
-            offset=max(0, offset),
-        )
 
     # —— 内部 ——
 

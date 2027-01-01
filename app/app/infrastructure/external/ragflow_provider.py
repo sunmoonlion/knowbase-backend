@@ -134,6 +134,9 @@ class RAGFlowProvider:
     ) -> ProviderDocument:
         return _document(await self._client.upload_document(dataset_id, artifact))
 
+    async def erase_document(self, dataset_id: str, document_id: str) -> None:
+        await self._client.erase_document(dataset_id, document_id)
+
     async def verify_document_content(
         self, dataset_id: str, document_id: str, *, size: int, sha256: str
     ) -> None:

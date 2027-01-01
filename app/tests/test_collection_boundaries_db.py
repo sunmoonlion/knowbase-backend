@@ -9,6 +9,7 @@ from datetime import date, timedelta
 
 import pytest
 from display_support import choose_display
+from disposal_support import remove_from_web
 from original_sample import header, private_origin
 from test_durable_delivery_db import db as db
 from test_library_web_http import INTERNAL
@@ -273,7 +274,7 @@ async def test_a_removed_copy_does_not_block_the_other_beneficiaries(api):
     first = await send()
     assert first.status_code == 201, first.text
     alice, bob = first.json()
-    await services.library.remove("alice", alice["material_id"])
+    await remove_from_web(client, alice["material_id"])
     retry = await send()
     assert retry.status_code == 201, retry.text
     assert [(r["subject"], r["material_id"], r["created"]) for r in retry.json()] == [

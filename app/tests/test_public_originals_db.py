@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date
 
 import pytest
+from disposal_support import restrict
 from original_sample import report_origin
 from test_durable_delivery_db import db as db
 from test_user_data import CSV, Clock, MemoryObjects
@@ -268,11 +269,11 @@ async def test_qualification_is_part_of_the_one_gate(db):
     assert held.items[0].basis == "reference"
 
 
-async def test_the_gate_only_lets_readable_public_originals_through(open_world):
+async def test_the_gate_only_lets_readable_public_originals_through(open_world, db):
     """权限：门上核这一份是公开原件、没禁用（0047 第 5.2 节「谁能看」）。"""
     w = open_world
     material, v1, _ = await w.deliver()
-    await w.runs.disable("admin-1", material.id, "违规")
+    await restrict(db, w.lib, material.id)
     gate = PublicGate()
     gate.check(BOB)
     with pytest.raises(UserDataError) as caught:

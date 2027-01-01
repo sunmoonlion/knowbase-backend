@@ -200,13 +200,13 @@ async def test_compare_old_renamed_version_without_private_disclosure(api):
     assert len(choices) == 1
     assert choices[0]["same_content"] and not choices[0]["same_name"]
     assert choices[0]["version_no"] == 1 and choices[0]["material_id"] == key
-    assert choices[0]["append"] is False
+    assert choices[0]["next_version"] is None
     who["user"] = "bob"
     assert not (await review(client, await stage(client)))["candidates"]
 
 
 async def test_expiry_checks_the_file_and_reclaims_only_staging(db, api):
-    from app.infrastructure.repositories.library_transfers import clean
+    from app.infrastructure.repositories.staging_cleanup import clean
 
     client, _, services = api
     library = services.library
@@ -228,7 +228,7 @@ async def test_expiry_checks_the_file_and_reclaims_only_staging(db, api):
 
 
 async def test_reference_same_file_and_stale_decision_preserves_original(db, api):
-    from app.infrastructure.repositories.library_transfers import clean
+    from app.infrastructure.repositories.staging_cleanup import clean
 
     client, _, services = api
     library = services.library
@@ -364,7 +364,7 @@ async def test_detail_target_cannot_be_changed_or_borrowed(api, db) -> None:
         assert changed.status_code == 409
     assert (await client.put(url + "/parts/0", content=content)).status_code == 200
     stamp = await review(client, url)
-    assert [r["material_id"] for r in stamp["candidates"] if r["append"]] == [
+    assert [r["material_id"] for r in stamp["candidates"] if r["next_version"]] == [
         first["material_id"]
     ]
     stolen = await client.post(
@@ -407,3 +407,58 @@ async def test_detail_target_cannot_be_changed_or_borrowed(api, db) -> None:
     assert (await client.get(url.rsplit("/", 1)[0])).json()[0]["base"] == base
     separate = await save(client, url)
     assert separate["material_id"] not in {base["material_id"], other["material_id"]}
+
+
+@pytest.mark.parametrize("lost", ["before", "after", "replaced"])
+async def test_lost_cleanup_never_reissues_the_chunk_delete(api, db, monkeypatch, lost):
+    from app.infrastructure.repositories.staging_cleanup import clean
+
+    client, _, services = api
+    library = services.library
+    store = library.objects
+    saved = await save(client, await stage(client))
+    [chunk] = [k for k in store.data if k.endswith("/parts/0")]
+    calls = []
+    remove = store.delete
+
+    async def lose(key):
+        calls.append(key)
+        if lost != "before":
+            await remove(key)
+        if lost == "replaced":
+            store.data[key] = b"new content"
+        if len(calls) == 1:
+            raise TimeoutError
+
+    monkeypatch.setattr(store, "delete", lose)
+    for _ in range(2):
+        async with db() as session:
+            await clean(session, library.now(), store, library.prefix)
+        services.clock.now += timedelta(minutes=4)
+    assert calls == [chunk]
+    assert (await sql(db, "SELECT cleaned FROM library_upload")) == (lost == "after")
+    if lost == "replaced":
+        assert store.data[chunk] == b"new content"
+    assert (
+        await client.get(f"{WEB}/materials/{saved['material_id']}/versions/1/content")
+    ).content == CSV
+
+
+async def test_prior_pending_staging_is_only_checked_and_cannot_block_the_next_upload(
+    api, db
+):
+    from app.infrastructure.repositories.staging_cleanup import clean
+
+    client, _, services = api
+    library = services.library
+    store = library.objects
+    await save(client, await stage(client))
+    [prior] = [k for k in store.data if k.endswith("/parts/0")]
+    await sql(db, "UPDATE library_upload SET cleanup=jsonb_build_object('prior',true)")
+    await save(client, await stage(client, CSV + b"2026,3\n"))
+    async with db() as session:
+        assert await clean(session, library.now(), store, library.prefix) == 1
+        assert await clean(session, library.now(), store, library.prefix) == 0
+        assert [k for k in store.data if k.endswith("/parts/0")] == [prior]
+        store.data.pop(prior)
+        assert await clean(session, library.now(), store, library.prefix) == 1

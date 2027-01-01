@@ -16,6 +16,7 @@ from app.infrastructure.models.user_data import UserDataFact as Standard
 from app.infrastructure.models.user_data import UserDataFactRaw as Raw
 from app.infrastructure.models.user_data import UserDataRendition as Rendition
 from app.infrastructure.repositories.library_search import page_window
+from app.infrastructure.repositories.restrictions import permitted_reading
 from app.infrastructure.repositories.standard_meanings import traces
 
 
@@ -70,6 +71,7 @@ async def query(db: AsyncSession, entry: ListedEntry, q: TableWindow) -> TablePa
         .join(ApprovedReading)
         .where(
             Rendition.version_id == UUID(version.id),
+            permitted_reading(),
             Rendition.kind == "table",
             Rendition.status == "ready",
             Rendition.rendition_no == q.rendition_no,

@@ -11,6 +11,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from display_support import choose_display, set_display
+from disposal_support import into_bin
 from intake_support import place_file
 from reading_support import choose
 from sqlalchemy import text
@@ -210,7 +211,7 @@ async def test_remove_is_logical_and_keeps_buyers(db):
     await place_file(db, lib, ALICE, None, CSV + b"9,9\n", base=(material.id, 1))
     assert [v.version_no for v in await lib.versions(BOB, material.id)] == [1]
     await refused(lib.download(BOB, None, material.id, 2), 404, "version_not_found")
-    await lib.remove(ALICE, material.id)
+    await into_bin(db, lib, ALICE, material.id)
     assert await lib.repo.shelf(ALICE) == []
     with pytest.raises(UserDataError):
         await lib.get(ALICE, material.id)
@@ -228,7 +229,7 @@ async def test_space_counts_all_versions_and_what_buyers_still_hold(db):
     used = await lib.repo.bytes_used(ALICE)
     assert used == len(CSV) * 2 + 2
     other, _ = await place_file(db, lib, ALICE, "other.csv", CSV)
-    await lib.remove(ALICE, other.id)
+    await into_bin(db, lib, ALICE, other.id)
     assert await lib.repo.bytes_used(ALICE) == used
     await sql(
         db,
@@ -239,7 +240,7 @@ async def test_space_counts_all_versions_and_what_buyers_still_hold(db):
         bob=BOB,
         item=uuid.UUID(material.id),
     )
-    await lib.remove(ALICE, material.id)
+    await into_bin(db, lib, ALICE, material.id)
     assert await lib.repo.bytes_used(ALICE) == used  # 买家还在，照算
 
 
@@ -430,7 +431,7 @@ async def test_purchase_is_one_holding_per_transaction_and_needs_sale(db):
     await refused(lib.purchase(BOB, selling.id, ALICE, "tx-3"), 404, "item_not_found")
     # 卖家改低许可、删掉：买家照旧有交易那一版
     await lib.set_license(ALICE, selling.id, "self", attest=False)
-    await lib.remove(ALICE, selling.id)
+    await into_bin(db, lib, ALICE, selling.id)
     assert (
         await lib.purchase(ALICE, selling.id, BOB, "tx-2", resale_allowed=True)
     ).id == first.id

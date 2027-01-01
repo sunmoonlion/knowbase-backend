@@ -3,14 +3,14 @@
 import asyncio
 from datetime import UTC, datetime
 
-from app.infrastructure.repositories.library_transfers import clean
+from app.infrastructure.repositories.staging_cleanup import clean
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.user_objects import S3UserObjects
 from app.worker import celery_app
 from core.config import get_settings
 
 
-async def _clean():
+async def _clean() -> int:
     settings = get_settings()
     postgres = get_postgres()
     await postgres.init()
@@ -27,5 +27,5 @@ async def _clean():
 
 
 @celery_app.task(name="app.tasks.library_transfers.cleanup")
-def cleanup():
+def cleanup() -> int:
     return asyncio.run(_clean())

@@ -78,8 +78,48 @@ async def test_config_check_rejects_invalid_dataset_listing(monkeypatch):
         client = provider(http)
         monkeypatch.setattr(ragflow, "RAGFlowClient", lambda settings: client)
         check = await ragflow.check_ragflow_config(
-            Settings(
-                RAGFLOW_API_BASE="https://test.invalid", RAGFLOW_API_KEY="test-only"
+            Settings.model_validate(
+                dict(
+                    RAGFLOW_API_BASE="https://test.invalid", RAGFLOW_API_KEY="test-only"
+                )
             )
         )
     assert check.issues or not check.reachable
+
+
+async def test_only_confirmed_empty_id_lookup_is_absence_and_removal_is_exact():
+    import json
+
+    from app.application.ports.knowledge_provider import ProviderDocumentAbsent
+
+    replies = iter(
+        [
+            {},
+            {"docs": []},
+            {"docs": [], "total": 1},
+            {"docs": [{"id": "other"}], "total": 1},
+            {"docs": [], "total": 0},
+        ]
+    )
+    deleted = []
+
+    def respond(req):
+        assert req.url.path.endswith("/datasets/dataset/documents")
+        if req.method == "DELETE":
+            deleted.append(json.loads(req.content))
+            return httpx.Response(200, json={"code": 0})
+        assert req.method == "GET" and req.url.params.get_list("ids") == ["proof"]
+        return httpx.Response(200, json={"code": 0, "data": next(replies)})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        service = provider(client)
+        for _ in range(4):
+            with pytest.raises(ProviderProtocolError):
+                await service.get_document("dataset", "proof")
+        with pytest.raises(ProviderDocumentAbsent):
+            await service.get_document("dataset", "proof")
+        for invalid in ("", " ", "a,b"):
+            with pytest.raises(ProviderProtocolError):
+                await service.erase_document("dataset", invalid)
+        await service.erase_document("dataset", "proof")
+    assert deleted == [{"ids": ["proof"]}]

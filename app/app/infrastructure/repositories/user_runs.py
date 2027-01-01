@@ -15,7 +15,6 @@ from sqlalchemy import (
     Select,
     and_,
     case,
-    delete,
     exists,
     func,
     or_,
@@ -58,7 +57,6 @@ from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
     PUBLIC_OWNER,
     ContentVersion,
-    Description,
     Holding,
     License,
     Material,
@@ -76,10 +74,8 @@ from app.domain.user_runs import (
     Session,
     denied,
 )
-from app.infrastructure.models.classification import IndustryImport
 from app.infrastructure.models.user_data import (
     ApprovedReading,
-    UserDataDeletion,
     UserDataFact,
     UserDataFactRaw,
     UserDataHolding,
@@ -109,6 +105,7 @@ from app.infrastructure.repositories import (
     reading_content,
     reading_orders,
     reading_returns,
+    restrictions,
     returned_facts,
     statement_tables,
 )
@@ -116,12 +113,11 @@ from app.infrastructure.repositories.reading_indexes import record_indexes
 from app.infrastructure.repositories.user_library import (
     _rendition,
     _renditions,
-    _version,
+    content_version,
     covering_holding,
     insert_material,
     item_description,
     space_used,
-    store_description,
 )
 
 
@@ -146,6 +142,7 @@ def _grant(row: UserDataRunGrant, items: list[UserDataRunGrantItem]) -> RunGrant
                 content_owner=i.content_owner,
             )
             for i in sorted(items, key=lambda i: (str(i.item_id), i.version_no))
+            if i.revoked_at is None
         ),
         issued_at=row.issued_at,
         expires_at=row.expires_at,
@@ -309,6 +306,7 @@ class SqlUserRunRepository:
                     select(UserDataRendition, ApprovedReading.current)
                     .join(ApprovedReading)
                     .where(
+                        restrictions.permitted_reading(),
                         UserDataRendition.version_id == uuid.UUID(version_id),
                         UserDataRendition.kind == kind,
                         UserDataRendition.rendition_no == rendition_no,
@@ -476,6 +474,7 @@ class SqlUserRunRepository:
                     )
                     .join(UserDataItem, UserDataItem.id == UserDataVersion.item_id)
                     .where(
+                        restrictions.permitted_reading(),
                         ApprovedReading.version_id == uuid.UUID(version_id),
                         ApprovedReading.kind == kind,
                         ApprovedReading.current,
@@ -526,6 +525,7 @@ class SqlUserRunRepository:
             .join(UserDataItem, UserDataItem.id == table.item_id)
             .where(
                 UserDataRendition.status == "ready",
+                restrictions.permitted_reading(),
                 UserDataRendition.kind == "table",
                 UserDataVersion.item_id == table.item_id,
                 UserDataVersion.version_no == table.version_no,
@@ -696,6 +696,9 @@ class SqlUserRunRepository:
                     "append_not_allowed", "this run does not take more data midway"
                 )
             await platform_consent.lock_scope(session, grant.beneficiary)
+            excluded = await restrictions.lock_inputs(
+                session, input_set, grant.process, order.kind if order else None
+            )
             await platform_consent.require_source(session, grant)
             # Serialize a personal grant with takedown of the purchase it relies on.
             personal = sorted(
@@ -706,7 +709,6 @@ class SqlUserRunRepository:
                 }
             )
             for key, version in personal:
-                await session.get(UserDataItem, key, with_for_update=True)
                 if not await session.scalar(
                     covering_holding(grant.beneficiary, key, version).limit(1)
                 ):
@@ -764,6 +766,7 @@ class SqlUserRunRepository:
                     basis=i.basis,
                     basis_ref=i.basis_ref,
                     content_owner=i.content_owner,
+                    revoked_readings=excluded[i.material_id, i.version_no],
                 )
                 for i in grant.items
             ]
@@ -1136,6 +1139,7 @@ class SqlUserRunRepository:
         reader_role: str,
         access_id: uuid.UUID | None = None,
         facts: tuple[FactRow, ...] = (),
+        reading_kind: str | None = None,
     ) -> None:
         async with self._sessions()() as session:
             key = uuid.UUID(grant_id)
@@ -1151,6 +1155,9 @@ class SqlUserRunRepository:
                 await reading_orders.require_live(session, key, version_id, at)
             else:
                 await platform_consent.check_release(session, key, beneficiary, at)
+                await restrictions.require_branch(
+                    session, key, uuid.UUID(material_id), version_no, reading_kind
+                )
             if access_id is not None:
                 attempt = await session.get(
                     UserDataPlatformAccess, access_id, with_for_update=True
@@ -1368,7 +1375,7 @@ class SqlUserRunRepository:
                 )
             )
             assert version is not None
-            return _output(row), _version(version)
+            return _output(row), content_version(version)
 
     @staticmethod
     async def _filing(
@@ -1597,21 +1604,6 @@ class SqlUserRunRepository:
             row = await session.get(UserDataOutput, uuid.UUID(material_id))
             return _output(row) if row is not None else None
 
-    # —— 禁用与清除 ——
-
-    async def disable(self, material_id: str, at: datetime) -> bool:
-        async with self._sessions()() as session:
-            result = await session.execute(
-                update(UserDataItem)
-                .where(
-                    UserDataItem.id == uuid.UUID(material_id),
-                    UserDataItem.disabled_at.is_(None),
-                )
-                .values(disabled_at=at)
-            )
-            await session.commit()
-            return bool(cast(CursorResult, result).rowcount)
-
     async def other_holders(self, material_id: str, owner: str) -> int:
         """除所有者以外还有几条有效的使用权（买家、引用）。"""
         async with self._sessions()() as session:
@@ -1708,166 +1700,6 @@ class SqlUserRunRepository:
         async with self._sessions()() as session:
             return await authorizations.list_authorizations(session, subject, query, at)
 
-    async def owned_material_ids(self, subject: str) -> list[str]:
-        async with self._sessions()() as session:
-            rows = await session.execute(
-                select(UserDataItem.id).where(
-                    UserDataItem.owner_subject == subject,
-                    UserDataItem.purged_at.is_(None),
-                )
-            )
-            return [str(r) for r in rows.scalars()]
-
-    async def end_holdings(self, subject: str, at: datetime, reason: str) -> int:
-        async with self._sessions()() as session:
-            result = await session.execute(
-                update(UserDataHolding)
-                .where(
-                    UserDataHolding.subject == subject,
-                    UserDataHolding.ended_at.is_(None),
-                )
-                .values(ended_at=at, end_reason=reason)
-            )
-            await session.commit()
-            return int(cast(CursorResult, result).rowcount or 0)
-
-    async def withdraw_all_uses(self, subject: str, at: datetime) -> int:
-        async with self._sessions()() as session:
-            result = await session.execute(
-                update(UserDataUse)
-                .where(
-                    UserDataUse.subject == subject, UserDataUse.withdrawn_at.is_(None)
-                )
-                .values(withdrawn_at=at)
-            )
-            await session.commit()
-            return int(cast(CursorResult, result).rowcount or 0)
-
-    async def mark_purged(
-        self,
-        material_id: str,
-        at: datetime,
-        *,
-        deletion_id: str,
-        reason: str,
-        actor: str,
-        pending: list[str],
-    ) -> None:
-        """清除：描述字段、名字清掉，库里的读法内容（正文、按页文字、事实行）删掉，标清除
-        时间；原件对象由服务先删。读法版本那一行留着（编号、摘要，留痕用）。"""
-        async with self._sessions()() as session:
-            row = await session.get(
-                UserDataItem, uuid.UUID(material_id), with_for_update=True
-            )
-            if row is None:
-                raise not_found()
-            if row.purged_at is not None:
-                return
-            renditions = (
-                select(UserDataRendition.id)
-                .join(
-                    UserDataVersion, UserDataVersion.id == UserDataRendition.version_id
-                )
-                .where(UserDataVersion.item_id == row.id)
-            )
-            for table in (UserDataText, UserDataPage):
-                await session.execute(
-                    delete(table).where(table.rendition_id.in_(renditions))
-                )
-            for table in (UserDataFactRaw, UserDataFact):
-                await session.execute(delete(table).where(table.item_id == row.id))
-            row.purged_at = at
-            row.deleted_at = row.deleted_at or at
-            row.name = "(cleared)"
-            row.affiliations = {}
-            store_description(row, Description())
-            await session.execute(
-                delete(IndustryImport).where(IndustryImport.item_id == row.id)
-            )
-            row.provenance = None
-            await session.execute(
-                update(UserDataHolding)
-                .where(
-                    UserDataHolding.item_id == row.id,
-                    UserDataHolding.ended_at.is_(None),
-                )
-                .values(ended_at=at, end_reason="purged")
-            )
-            grants = select(UserDataRunGrantItem.grant_id).where(
-                UserDataRunGrantItem.item_id == row.id
-            )
-            await session.execute(
-                update(UserDataRunGrant)
-                .where(
-                    UserDataRunGrant.id.in_(grants),
-                    UserDataRunGrant.revoked_at.is_(None),
-                    UserDataRunGrant.expires_at > at,
-                )
-                .values(revoked_at=at, revoke_reason="purged")
-            )
-            session.add(
-                UserDataDeletion(
-                    id=uuid.UUID(deletion_id),
-                    subject=row.owner_subject,
-                    item_id=row.id,
-                    action="purge",
-                    reason=reason,
-                    actor=actor,
-                    requested_at=at,
-                    state="processing",
-                    pending=pending,
-                )
-            )
-            await session.commit()
-
-    async def add_deletion(
-        self,
-        *,
-        deletion_id: str,
-        subject: str,
-        material_id: str | None,
-        action: str,
-        reason: str,
-        actor: str,
-        at: datetime,
-        pending: list[str],
-    ) -> None:
-        async with self._sessions()() as session:
-            session.add(
-                UserDataDeletion(
-                    id=uuid.UUID(deletion_id),
-                    subject=subject,
-                    item_id=uuid.UUID(material_id) if material_id else None,
-                    action=action,
-                    reason=reason,
-                    actor=actor,
-                    requested_at=at,
-                    state="processing" if pending else "done",
-                    pending=pending,
-                    done_at=None if pending else at,
-                )
-            )
-            await session.commit()
-
-    async def deletions_of(self, subject: str) -> list[dict[str, object]]:
-        async with self._sessions()() as session:
-            rows = await session.execute(
-                select(UserDataDeletion)
-                .where(UserDataDeletion.subject == subject)
-                .order_by(UserDataDeletion.requested_at)
-            )
-            return [
-                {
-                    "id": str(r.id),
-                    "material_id": str(r.item_id) if r.item_id else None,
-                    "action": r.action,
-                    "reason": r.reason,
-                    "state": r.state,
-                    "pending": list(r.pending),
-                }
-                for r in rows.scalars()
-            ]
-
     async def record_released_ref(
         self,
         executor_app: str,
@@ -1893,52 +1725,3 @@ class SqlUserRunRepository:
         async with self._sessions()() as session:
             row = await session.get(UserDataReleasedRef, (executor_app, ref))
             return row is not None
-
-    async def has_frozen_bindings(self, material_id: str) -> bool:
-        """这份资料冻结给过专家吗：交付时冻结的用途（`expert:<专家>@<版本>`）还有效，或者
-        有人凭冻结绑定签过授权。只「绑给专家」、还没交付冻结的（`expert:<专家>`）不算
-        （账 185：已上架专家的绑定没人请过时，清除不能真删）。"""
-        async with self._sessions()() as session:
-            mid = uuid.UUID(material_id)
-            frozen = await session.scalar(
-                select(UserDataUse.id)
-                .where(
-                    UserDataUse.item_id == mid,
-                    UserDataUse.use.startswith("expert:", autoescape=True),
-                    UserDataUse.use.contains("@", autoescape=True),
-                    UserDataUse.withdrawn_at.is_(None),
-                )
-                .limit(1)
-            )
-            if frozen is not None:
-                return True
-            granted = await session.scalar(
-                select(UserDataRunGrantItem.item_id)
-                .where(
-                    UserDataRunGrantItem.item_id == mid,
-                    UserDataRunGrantItem.basis == "frozen_binding",
-                )
-                .limit(1)
-            )
-            return granted is not None
-
-    async def active_grants_for_others(
-        self, material_id: str, owner: str, now: datetime
-    ) -> bool:
-        async with self._sessions()() as session:
-            mid = uuid.UUID(material_id)
-            row = await session.execute(
-                select(UserDataRunGrant.id)
-                .join(
-                    UserDataRunGrantItem,
-                    UserDataRunGrantItem.grant_id == UserDataRunGrant.id,
-                )
-                .where(
-                    UserDataRunGrantItem.item_id == mid,
-                    UserDataRunGrant.beneficiary != owner,
-                    UserDataRunGrant.revoked_at.is_(None),
-                    UserDataRunGrant.expires_at > now,
-                )
-                .limit(1)
-            )
-            return row.scalar() is not None

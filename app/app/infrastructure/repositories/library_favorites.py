@@ -23,7 +23,7 @@ from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataRead
 from app.infrastructure.models.user_data import UserDataVersion as Version
-from app.infrastructure.repositories.user_library import _version
+from app.infrastructure.repositories.user_library import content_version
 
 PAGE_SIZE = 20
 
@@ -211,7 +211,7 @@ async def public_version(
     row = await db.scalar(query.with_for_update(read=True) if lock else query)
     if not row:
         raise NotFoundError()
-    return _version(row)
+    return content_version(row)
 
 
 def _receipt(record: Record) -> FavoriteReceipt:

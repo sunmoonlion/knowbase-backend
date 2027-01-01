@@ -133,8 +133,6 @@ _PROVENANCE_KEYS = (
     "task_started_at",
     "task_finished_at",
 )
-# 块 9（RAGFlow 删除同步）之前，真删要等的回执
-PURGE_PENDING = ["ragflow", "knowfeed"]
 
 
 @dataclass(frozen=True)
@@ -812,7 +810,15 @@ class UserRunService:
                 media_type, content = "application/json", pages_bytes(pages)
             else:
                 raise refused("kind_invalid", "read a table reading as facts")
-            await self._log(grant, item, version, reader, operation, access_id)
+            await self._log(
+                grant,
+                item,
+                version,
+                reader,
+                operation,
+                access_id,
+                reading_kind=rendition.kind,
+            )
             return ReadResult(item, version, media_type, content, rendition=rendition)
         content = await self._fetch(version.object_key, version.sha256)
         result = ReadResult(
@@ -861,11 +867,21 @@ class UserRunService:
                 text = await self.runs.reading_text(rendition.id)
                 if text is None:
                     raise not_found("rendition")
-                await self._log(grant, item, version, reader, "rendition", access_id)
+                await self._log(
+                    grant,
+                    item,
+                    version,
+                    reader,
+                    "rendition",
+                    access_id,
+                    reading_kind=kind,
+                )
                 return Reading(item, version, rendition, text=text)
             pages = await self.runs.reading_pages(rendition.id, page_from, page_to)
             total = await self.runs.page_count(rendition.id)
-            await self._log(grant, item, version, reader, "rendition", access_id)
+            await self._log(
+                grant, item, version, reader, "rendition", access_id, reading_kind=kind
+            )
             return Reading(
                 item, version, rendition, pages=tuple(pages), total_pages=total
             )
@@ -1000,7 +1016,7 @@ class UserRunService:
         }
 
     async def impact(self, subject: str, material_id: str) -> dict[str, object]:
-        """删、改低许可之前列出受影响的（0044 第 2.2 节、0043 第 2.8 节）。
+        """改低许可之前列出受影响的（0044 第 2.2 节、0043 第 2.8 节）。
 
         买家与引用的使用权、冻结在专家版本里的绑定、钉住它的在跑授权都照旧可读，
         但要让本人先看到；交给 knowmart 的、绑给专家（下一版）的会跟着失效。
@@ -1277,7 +1293,13 @@ class UserRunService:
                     tables.setdefault(row.rendition_no, []).append(row)
             for returned in tables.values():
                 await self._log(
-                    grant, item, version, reader, "rendition", facts=tuple(returned)
+                    grant,
+                    item,
+                    version,
+                    reader,
+                    "rendition",
+                    facts=tuple(returned),
+                    reading_kind="table",
                 )
         return rows
 
@@ -1547,125 +1569,6 @@ class UserRunService:
             "sha256": version.sha256,
         }
 
-    # —— 禁用、清除 ——
-
-    async def disable(self, actor: str, material_id: str, reason: str) -> None:
-        """禁用（违规处置）：停一切新读取，在跑的授权也撤；留删除事件。"""
-        material = await self.library.get_material(material_id)
-        if material is None:
-            raise not_found()
-        _check_reason(reason)
-        now = self.now()
-        await self.runs.disable(material.id, now)
-        ids = await self.runs.grant_ids(material_id=material.id, active_at=now)
-        await self.runs.revoke(ids, now, "disabled")
-        await self.runs.add_deletion(
-            deletion_id=self.new_id(),
-            subject=material.owner,
-            material_id=material.id,
-            action="disable",
-            reason=reason,
-            actor=actor,
-            at=now,
-            pending=[],
-        )
-
-    async def deletions_of_material(self, material_id: str) -> list[dict[str, object]]:
-        """管理端看一份资料的删除事件（禁用、清除、撤关系），按时间。"""
-        material = await self.library.get_material(material_id)
-        if material is None:
-            raise not_found()
-        return [
-            e
-            for e in await self.runs.deletions_of(material.owner)
-            if e["material_id"] == material.id
-        ]
-
-    async def purge_material(
-        self, actor: str, material_id: str, reason: str, *, personal_info: bool
-    ) -> bool:
-        """依法清除一份：没有别人的使用权，或内容本身是必须删的个人信息时真删。
-
-        别人还合法用着、又不是必须删的个人信息的，不删内容（只撤所有者的关系），
-        返回 False。真删：所有版本的原件对象，库里的读法内容（正文、按页文字、事实行），
-        描述与名字；撤全部授权；买家的使用权
-        结束（通知、补偿买家在 knowmart）。RAGFlow、knowfeed 的回执到之前，事件是
-        「处理中」。
-        """
-        material = await self.library.get_material(material_id)
-        if material is None or material.purged_at is not None:
-            raise not_found()
-        _check_reason(reason)
-        now = self.now()
-        if material.content_origin == "disclosure":
-            raise refused(
-                "disclosure_cannot_purge",
-                "disclosure materials can only be disabled, not purged",
-            )
-        has_frozen = await self.runs.has_frozen_bindings(material.id)
-        has_active = await self.runs.active_grants_for_others(
-            material.id, material.owner, now
-        )
-        if not personal_info and (
-            await self.runs.other_holders(material.id, material.owner)
-            or has_frozen
-            or has_active
-        ):
-            if material.deleted_at is None:
-                await self.library.remove(material.id, material.owner, now)
-            await self.runs.add_deletion(
-                deletion_id=self.new_id(),
-                subject=material.owner,
-                material_id=material.id,
-                action="relation",
-                reason=reason,
-                actor=actor,
-                at=now,
-                pending=[],
-            )
-            return False
-        for version in await self.library.versions(material.id):
-            await self.objects.delete(version.object_key)
-        await self.runs.mark_purged(
-            material.id,
-            now,
-            deletion_id=self.new_id(),
-            reason=reason,
-            actor=actor,
-            pending=list(PURGE_PENDING),
-        )
-        return True
-
-    async def purge_subject(self, actor: str, subject: str, reason: str) -> int:
-        """注销：他名下的逐份清除（别人合法用着的不删内容，卖家注销买家不受影响）；
-        他的使用权、同意依据结束，以他为受益人的授权撤。返回真删了几份。"""
-        _check_reason(reason)
-        purged = 0
-        for material_id in await self.runs.owned_material_ids(subject):
-            if await self.purge_material(
-                actor, material_id, reason, personal_info=False
-            ):
-                purged += 1
-        now = self.now()
-        await self.runs.end_holdings(subject, now, "account-closed")
-        await self.runs.withdraw_all_uses(subject, now)
-        ids = await self.runs.grant_ids(beneficiary=subject, active_at=now)
-        await self.runs.revoke(ids, now, "account-closed")
-        await self.runs.add_deletion(
-            deletion_id=self.new_id(),
-            subject=subject,
-            material_id=None,
-            action="relation",
-            reason=reason,
-            actor=actor,
-            at=now,
-            pending=[],
-        )
-        return purged
-
-    async def deletions(self, subject: str) -> list[dict[str, object]]:
-        return await self.runs.deletions_of(subject)
-
     # —— 内部 ——
 
     async def _issue(
@@ -1909,10 +1812,12 @@ class UserRunService:
         operation: str,
         access_id: uuid.UUID | None = None,
         facts: tuple[FactRow, ...] = (),
+        reading_kind: str | None = None,
     ) -> None:
         await self.runs.record_read(
             access_id=access_id,
             facts=facts,
+            reading_kind=reading_kind,
             owner=item.content_owner,
             material_id=item.material_id,
             version_no=version.version_no,
@@ -1966,8 +1871,3 @@ def _platform_kind(use: str) -> str:
         )
     platform_use(parts[1], parts[2], parts[3])
     return parts[2]
-
-
-def _check_reason(reason: str) -> None:
-    if not reason or len(reason) > 80:
-        raise refused("reason_invalid", "say why, in at most 80 characters")

@@ -71,7 +71,7 @@ WITH sources AS (
   SELECT g.id,CASE WHEN g.method_only THEN 'method' ELSE 'run' END,
          i.item_id,i.version_no,g.executor_app,g.process,g.ref,i.basis,g.revision,
          g.scope,g.reader_role,g.issued_at,least(g.expires_at,m.expires_at),
-         least(g.revoked_at,m.revoked_at),NULL,m.binding,
+         least(g.revoked_at,i.revoked_at,m.revoked_at),NULL,m.binding,
          (g.method_only AND m.call_id IS NULL) OR
          (g.platform_use IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM user_data_use u

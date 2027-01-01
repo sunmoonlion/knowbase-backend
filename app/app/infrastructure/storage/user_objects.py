@@ -69,6 +69,33 @@ class S3UserObjects:
         if response.status_code not in (200, 204, 404):
             self._ok(response)
 
+    async def identify(self, key: str, digest: str) -> str | None:
+        response = await self._request("GET", key)
+        if response.status_code == 404:
+            # A missing bucket is not proof that one object was erased.
+            if b"NoSuchKey" in response.content:
+                return None
+            self._ok(response)
+        self._ok(response)
+        tag = response.headers.get("etag", "")
+        if (
+            response.status_code != 200
+            or not tag.startswith('"')
+            or not tag.endswith('"')
+            or response.headers.get("x-amz-version-id") not in (None, "null")
+            or hashlib.sha256(response.content).hexdigest() != digest
+        ):
+            raise UserDataError(409, "object_changed", "Cannot verify stored edition")
+        return tag
+
+    async def erase(self, key: str, tag: str) -> None:
+        if not (tag.startswith('"') and tag.endswith('"') and len(tag) > 2):
+            raise UserDataError(409, "object_changed", "Missing edition tag")
+        answer = await self._request("DELETE", key, extra={"if-match": tag})
+        if answer.status_code == 412:
+            raise UserDataError(409, "object_changed", "Stored edition changed")
+        self._ok(answer)
+
     async def _request(
         self,
         method: str,

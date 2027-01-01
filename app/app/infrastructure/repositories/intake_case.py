@@ -15,6 +15,33 @@ from app.application.errors.exceptions import (
 )
 from app.domain.security import Principal
 
+# These sources each identify an edition. An unaccepted arrival has no version.
+EDITION_LINKS = """
+ SELECT c.id AS case_id,c.source_state,x.version_id
+ FROM data_case c JOIN (
+    SELECT id,'reading_quality' AS state,version_id FROM user_data_rendition
+    UNION ALL
+    SELECT id,'member_review',version_id FROM knowledge_arrival
+    UNION ALL
+    SELECT j.id,j.status,r.version_id FROM knowledge_ingestion_job j
+         JOIN user_data_rendition r ON j.source_document_version_id=r.id
+         WHERE j.source_app='knowbase'
+ ) x ON x.id=c.source_id AND x.state=c.source_state
+ WHERE c.duty='knowbase.intake'
+"""
+
+
+LIVE_ASSIGNMENT = """
+          JOIN auth_user u ON u.id=c.assignee
+          WHERE c.closed_at IS NULL
+            AND c.duty=:duty AND NOT EXISTS
+              (SELECT FROM data_case_exclusion x
+                WHERE x.case_id=c.id AND x.actor=:actor)
+            AND c.assignee=:actor AND c.assigned_epoch=:epoch AND u.session_epoch=:epoch
+            AND u.active AND u.organization='sunmoon-staff' AND u.surface='admin'
+            AND u.issuer=:issuer AND u.subject=:subject
+"""
+
 
 @dataclass(frozen=True)
 class Assigned:
@@ -40,21 +67,31 @@ class Assigned:
             subject=user.subject,
         )
 
+    async def edition(self, case: UUID, revision: int) -> UUID:
+        self.actor_scope()
+        row = (
+            await self.db.execute(
+                text(EDITION_LINKS + " AND c.id=:case"), dict(case=case)
+            )
+        ).one_or_none()
+        if not row or not row.version_id:
+            raise NotFoundError()
+        await self.source(case, revision, row.source_state)
+        return row.version_id
+
     async def source(self, case: UUID, revision: int, state: str) -> UUID:
         row = (
             await self.db.execute(
-                text("""
+                text(
+                    """
           SELECT c.source_id,c.revision FROM data_case c
-          JOIN auth_user u ON u.id=c.assignee
-          WHERE c.id=:case AND c.source_state=:state AND c.closed_at IS NULL
-            AND c.duty=:duty AND NOT EXISTS
-              (SELECT FROM data_case_exclusion x
-                WHERE x.case_id=c.id AND x.actor=:actor)
-            AND c.assignee=:actor AND c.assigned_epoch=:epoch AND u.session_epoch=:epoch
-            AND u.active AND u.organization='sunmoon-staff' AND u.surface='admin'
-            AND u.issuer=:issuer AND u.subject=:subject
+          """
+                    + LIVE_ASSIGNMENT
+                    + """
+          AND c.id=:case AND c.source_state=:state
           FOR UPDATE OF c FOR SHARE OF u
-        """),
+        """
+                ),
                 {**self.actor_scope(), "case": case, "state": state},
             )
         ).one_or_none()

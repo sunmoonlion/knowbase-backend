@@ -178,12 +178,6 @@ class UserRunRepository(Protocol):
 
     async def is_ref_released(self, executor_app: str, ref: str) -> bool: ...
 
-    async def has_frozen_bindings(self, material_id: str) -> bool: ...
-
-    async def active_grants_for_others(
-        self, material_id: str, owner: str, now: datetime
-    ) -> bool: ...
-
     async def record_read(
         self,
         *,
@@ -200,6 +194,7 @@ class UserRunRepository(Protocol):
         reader_role: str,
         access_id: uuid.UUID | None = None,
         facts: tuple[FactRow, ...] = (),
+        reading_kind: str | None = None,
     ) -> None: ...
 
     async def reads_of(
@@ -258,8 +253,6 @@ class UserRunRepository(Protocol):
 
     async def output(self, material_id: str) -> Output | None: ...
 
-    async def disable(self, material_id: str, at: datetime) -> bool: ...
-
     async def other_holders(self, material_id: str, owner: str) -> int: ...
 
     async def preview_platform(
@@ -292,35 +285,3 @@ class UserRunRepository(Protocol):
     ) -> AuthorizationPage: ...
 
     async def frozen_used_by_others(self, author: str, use: str) -> bool: ...
-
-    async def owned_material_ids(self, subject: str) -> list[str]: ...
-
-    async def end_holdings(self, subject: str, at: datetime, reason: str) -> int: ...
-
-    async def withdraw_all_uses(self, subject: str, at: datetime) -> int: ...
-
-    async def mark_purged(
-        self,
-        material_id: str,
-        at: datetime,
-        *,
-        deletion_id: str,
-        reason: str,
-        actor: str,
-        pending: list[str],
-    ) -> None: ...
-
-    async def add_deletion(
-        self,
-        *,
-        deletion_id: str,
-        subject: str,
-        material_id: str | None,
-        action: str,
-        reason: str,
-        actor: str,
-        at: datetime,
-        pending: list[str],
-    ) -> None: ...
-
-    async def deletions_of(self, subject: str) -> list[dict[str, object]]: ...

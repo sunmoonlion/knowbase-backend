@@ -6,12 +6,54 @@ from datetime import date
 from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 Kind = Literal["text", "pages", "table"]
 
 
 Problem = Literal["damaged", "content", "format"]
+
+
+class CopyCheck(BaseModel):
+    """Only a check of the original handoff, never a request to delete or fetch."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    record: UUID
+    revision: int = Field(gt=0, strict=True)
+    operation: UUID
+    requested: AwareDatetime
+    material_id: UUID
+    edition: UUID
+    version_no: int = Field(gt=0, strict=True)
+    arrival: UUID
+    owner: str = Field(min_length=1, max_length=255)
+    handoff: UUID
+    origin_revision: str = Field(min_length=1, max_length=200)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CopyReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    check: CopyCheck
+    delivery: UUID
+    generation: UUID
+    observed: AwareDatetime
+    state: Literal["cleared", "retained"]
+    retirement: UUID | None
+    keep_until: AwareDatetime | None
+
+    @model_validator(mode="after")
+    def confirms_this_delivery(self) -> Self:
+        ended = self.state == "cleared"
+        if self.observed < self.check.requested:
+            raise ValueError("verification predates this request")
+        if ended != (self.retirement is not None) or ended != (self.keep_until is None):
+            raise ValueError("a retirement and an independent retention are exclusive")
+        if self.keep_until is not None and self.keep_until <= self.observed:
+            raise ValueError("retention already expired")
+        return self
 
 
 class SourceReturn(BaseModel):

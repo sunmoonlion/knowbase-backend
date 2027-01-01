@@ -20,6 +20,7 @@ from app.infrastructure.repositories.library_search import lock_materials
 from app.infrastructure.repositories.user_library import (
     append_version,
     insert_upload,
+    next_version,
     space_used,
 )
 
@@ -33,6 +34,7 @@ async def compare(
     target = Item.id == file.base.material_id if file.base else Item.name == file.name
     visible = (
         transfers.visible_versions(row.subject)
+        .add_columns(next_version)
         .where(
             or_(
                 (Item.owner_subject == row.subject) & (Item.content_origin == "upload"),
@@ -66,12 +68,14 @@ async def compare(
             same_name=m.name == file.name,
             same_content=v.sha256 == file.sha256,
             public=m.owner_subject == PUBLIC_OWNER,
-            append=m.owner_subject == row.subject
+            next_version=following
+            if m.owner_subject == row.subject
             and (file.base is None or m.id == file.base.material_id)
             and v.version_no == m.current_version
-            and v.sha256 != file.sha256,
+            and v.sha256 != file.sha256
+            else None,
         )
-        for m, v in rows[:50]
+        for m, v, following in rows[:50]
     ]
     stamp = digest(
         {
@@ -85,8 +89,9 @@ async def compare(
                     m.updated_at.isoformat(),
                     str(v.id),
                     v.sha256,
+                    following,
                 )
-                for m, v in rows
+                for m, v, following in rows
             ],
         }
     )
@@ -117,7 +122,9 @@ async def _destination(db: AsyncSession, subject: str, request: IntakeDecision) 
         raise conflict("folder_changed", "check destination again")
 
 
-async def _target(db: AsyncSession, row: UploadItem, request: IntakeDecision) -> None:
+async def _target(
+    db: AsyncSession, row: UploadItem, request: IntakeDecision
+) -> int | None:
     if request.material_id and request.expected_version:
         if not await lock_materials(
             db, row.subject, [(request.material_id, request.expected_version)]
@@ -126,12 +133,18 @@ async def _target(db: AsyncSession, row: UploadItem, request: IntakeDecision) ->
     stamp, choices, _ = await compare(db, row, request.page)
     if request.review != stamp:
         raise conflict("upload_review_changed", "review the current comparison")
-    if request.action != "new" and not any(
-        (c.material_id, c.version_no) == (request.material_id, request.expected_version)
-        and (c.same_content if request.action == "reference" else c.append)
-        for c in choices
-    ):
-        raise refused("upload_choice_invalid", "select a permitted comparison")
+    if request.action == "new":
+        return None
+    for c in choices:
+        if (c.material_id, c.version_no) == (
+            request.material_id,
+            request.expected_version,
+        ):
+            if request.action == "reference" and c.same_content:
+                return None
+            if request.action == "append" and c.next_version:
+                return c.next_version
+    raise refused("upload_choice_invalid", "select a permitted comparison")
 
 
 async def _write(
@@ -142,6 +155,7 @@ async def _write(
     description: Description | None,
     confirm: bool,
     content: bytes,
+    following: int | None,
 ) -> tuple[UUID, int]:
     file = Manifest.model_validate(row.manifest)
     owner = row.subject
@@ -165,11 +179,11 @@ async def _write(
         )
         await insert_upload(db, material, version, holding, uses, logs)
     else:
-        assert request.material_id and request.expected_version
+        assert request.material_id and following
         version = service.content_version(
             owner,
             str(request.material_id),
-            request.expected_version + 1,
+            following,
             kind_of(file.name, content),
             content,
             service.now(),
@@ -200,9 +214,9 @@ async def save(
             return IntakeReceipt.model_validate(row.receipt)
         content, row.parts = await ready(service, row)
         await _destination(db, subject, request)
-        await _target(db, row, request)
+        following = await _target(db, row, request)
         mid, version = await _write(
-            db, service, row, request, description, confirm, content
+            db, service, row, request, description, confirm, content, following
         )
         if request.folder:
             await folders.file_upload(db, subject, request.folder, mid, version, row.id)

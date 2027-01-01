@@ -7,7 +7,6 @@ from uuid import UUID
 from sqlalchemy import Integer, Select, cast, exists, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.ports.user_data import UserObjects
 from app.application.upload_preparation import UploadPreparation
 from app.domain.library_intake import (
     BATCH_LIMIT,
@@ -31,9 +30,10 @@ from app.infrastructure.models.library_intake import UploadItem as Row
 from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataVersion as Version
+from app.infrastructure.repositories.restrictions import usable
 
 
-def _expired(row: Row, now: datetime) -> bool:
+def expired(row: Row, now: datetime) -> bool:
     return row.state in ("transferring", "ready") and row.expires_at <= now
 
 
@@ -42,7 +42,7 @@ def progress(
 ) -> Transfer:
     parts = row.parts if observed is None else observed
     file = Manifest.model_validate(row.manifest)
-    state = "expired" if _expired(row, now) else row.state
+    state = "expired" if expired(row, now) else row.state
     if state == "transferring" and len(parts) == file.count:
         state = "ready"
     missing = (
@@ -169,6 +169,7 @@ def visible_versions(subject: str) -> Select[tuple[Item, Version]]:
         .join_from(Item, Version, Version.item_id == Item.id)
         .where(
             held,
+            usable(Version.id),
             Item.deleted_at.is_(None),
             Item.disabled_at.is_(None),
             Item.purged_at.is_(None),
@@ -245,7 +246,7 @@ def root(prefix: str, row: Row) -> str:
 
 
 def require_open(row: Row, now: datetime) -> None:
-    if _expired(row, now) or row.state not in ("ready", "transferring"):
+    if expired(row, now) or row.state not in ("ready", "transferring"):
         raise conflict("upload_closed", "review the current transfer status")
 
 
@@ -343,33 +344,3 @@ async def receive(
             await assembled(row, service, parts)
             row.state = "ready"
         return progress(row, now)
-
-
-async def clean(
-    db: AsyncSession, now: datetime, store: UserObjects, prefix: str, limit: int = 20
-) -> int:
-    # Reservations precede PUT. Clean even a chunk whose acknowledgement did not arrive.
-    done = 0
-    for _ in range(limit):
-        async with db.begin():
-            row = await db.scalar(
-                select(Row)
-                .where(
-                    ~Row.cleaned,
-                    or_(Row.expires_at <= now, Row.state.in_(("removed", "saved"))),
-                )
-                .order_by(Row.expires_at, Row.id)
-                .limit(1)
-                .with_for_update(skip_locked=True)
-            )
-            if row is None:
-                break
-            if _expired(row, now):
-                row.state = "expired"
-            for i in range(Manifest.model_validate(row.manifest).count):
-                await store.delete(f"{root(prefix, row)}/parts/{i}")
-            if not row.receipt or row.receipt["action"] == "reference":
-                await store.delete(f"{root(prefix, row)}/original")
-            row.cleaned = True
-            done += 1
-    return done

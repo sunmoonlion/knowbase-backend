@@ -11,6 +11,7 @@ from app.domain.library_intake import PART, IntakeDecision, Manifest, UploadBase
 from app.domain.user_library import ContentVersion, Description, Material
 from app.infrastructure.repositories import library_intake as intake
 from app.infrastructure.repositories import library_transfers as transfers
+from app.infrastructure.repositories import staging_cleanup
 
 
 async def stage_file(
@@ -52,6 +53,7 @@ async def place_file(
     license_: Literal["self", "via_expert", "sale"] = "self",
     attest: bool = False,
     process: bool = False,
+    clean_parts: bool = True,
 ) -> tuple[Material, ContentVersion]:
     target = UploadBase(material_id=UUID(base[0]), version_no=base[1]) if base else None
     if not name and base:
@@ -78,7 +80,10 @@ async def place_file(
             description,
             confirm,
         )
-        await transfers.clean(session, library.now(), library.objects, library.prefix)
+        if clean_parts:
+            await staging_cleanup.clean(
+                session, library.now(), library.objects, library.prefix
+            )
     entry = await library.get(
         subject, str(saved.material_id), version_no=saved.version_no
     )

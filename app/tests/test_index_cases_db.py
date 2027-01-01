@@ -6,7 +6,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from disposal_support import restrict
+from fastapi import FastAPI, Request
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
 from test_knowledge_delivery_db import Provider, configure, message, submit
@@ -17,13 +18,14 @@ from app.application.ports.knowledge_provider import ProviderOutcomeUnknown
 from app.infrastructure.messaging.delivery_handlers import get_delivery_handlers
 from app.infrastructure.messaging.durable_tasks import DurableTasks
 from app.infrastructure.storage.postgres import get_db_session
+from app.interfaces.endpoints.user_library_routes import get_user_library_service
 from app.interfaces.errors.exception_handlers import register_exception_handlers
 from app.interfaces.http.middleware.auth import require_knowbase_admin
 from app.interfaces.http.routes import router
 
 
 @asynccontextmanager
-async def browser(db, actor):
+async def browser(db, actor, *, qualifications=(), library=None):
     app = FastAPI()
     app.include_router(router, prefix="/api")
     register_exception_handlers(app)
@@ -33,7 +35,14 @@ async def browser(db, actor):
             yield s
 
     app.dependency_overrides[get_db_session] = session
-    app.dependency_overrides[require_knowbase_admin] = lambda: actor
+
+    def principal(request: Request):
+        request.state.qualifications = frozenset(qualifications)
+        return actor
+
+    app.dependency_overrides[require_knowbase_admin] = principal
+    if library is not None:
+        app.dependency_overrides[get_user_library_service] = lambda: library
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app), base_url="http://knowbase/api/knowledge/"
     ) as client:
@@ -123,7 +132,7 @@ async def test_changed_case_never_enqueues_or_writes(db, monkeypatch, world, cha
         actor = actor.model_copy(update={"actor_id": uuid4()})
     if change == "source":
         item = await sql(db, "SELECT id FROM user_data_item")
-        await world.runs.disable("admin", str(item), "撤回")
+        await restrict(db, world.lib, item)
     if change == "job":
         request["job"] = str(uuid4())
     if change == "snapshot":
@@ -138,7 +147,19 @@ async def test_changed_case_never_enqueues_or_writes(db, monkeypatch, world, cha
     assert fake.uploads == fake.parses == 0
     assert await sql(db, "SELECT count(*) FROM outbox_message") == 1
     assert await sql(db, "SELECT count(index_receipt) FROM data_case_event") == 0
-    assert await sql(db, "SELECT count(*) FROM data_case WHERE closed_at IS NULL") == 1
+    assert (
+        await sql(
+            db,
+            "SELECT count(*) FROM data_case WHERE closed_at IS NULL "
+            "AND duty='knowbase.intake'",
+        )
+        == 1
+    )
+    assert await sql(
+        db,
+        "SELECT count(*) FROM data_case WHERE closed_at IS NULL "
+        "AND duty='knowbase.restore_data'",
+    ) == int(change == "source")
 
 
 async def test_unknown_cannot_resend_and_only_original_is_checked(db, monkeypatch):

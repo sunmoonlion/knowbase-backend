@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 import pytest
 from display_support import set_display
+from disposal_support import restrict
 from intake_support import place_file
 from original_sample import report_origin
 from reading_support import choose, claim
@@ -223,7 +224,7 @@ async def test_type_does_not_decide_supply(world, sources, expected):
 
 async def test_disabled_material_cannot_be_used(world):
     material, _ = await world.report(ALICE, 2025)
-    await world.runs.disable("admin", material.id, "违规")
+    await restrict(world.db, world.lib, material.id)
     result = await world.resolve([annual(count=1)])
     assert [(i.status, i.reason) for i in result.items] == [("unusable", "disabled")]
 

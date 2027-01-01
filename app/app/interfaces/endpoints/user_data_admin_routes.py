@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto import member_review as members
@@ -20,7 +20,6 @@ from app.application.dto.origin_review import (
 )
 from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.application.services.user_library_service import UserLibraryService
-from app.application.services.user_run_service import UserRunService
 from app.domain import meaning_import as mi
 from app.domain import meaning_work as mw
 from app.domain.chart_of_accounts import CHART_VERSION
@@ -70,7 +69,6 @@ from app.infrastructure.repositories.reading_review import ReadingReview, readin
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import get_user_library_service
-from app.interfaces.endpoints.user_run_routes import get_user_run_service
 from app.interfaces.http.middleware.auth import (
     require_knowbase_admin,
 )
@@ -80,9 +78,7 @@ router = APIRouter(prefix="/admin/v1/user-data", tags=["管理-用户资料"])
 
 DB = Annotated[AsyncSession, Depends(get_db_session)]
 Viewer = Annotated[Principal, Depends(require_knowbase_admin)]
-Disposer = Annotated[Principal, Depends(require_knowbase_admin)]
 Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
-Runs = Annotated[UserRunService, Depends(get_user_run_service)]
 
 
 class DescriptionStatRead(BaseModel):
@@ -103,47 +99,6 @@ class AdminVocabularyRead(BaseModel):
     descriptions: list[DescriptionStatRead]
 
 
-class AdminMaterialRead(BaseModel):
-    material_id: str
-    owner: str
-    name: str
-    content_origin: str
-    license: str
-    doc_type: str | None
-    description_status: str
-    vocab_version: int
-    current_version: int
-    created_at: datetime
-    deleted_at: datetime | None
-    disabled_at: datetime | None
-
-
-class DeletionRead(BaseModel):
-    id: str
-    material_id: str | None
-    action: str
-    reason: str
-    state: str
-    pending: list[str]
-
-
-class DisposeIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    reason: str = Field(min_length=1, max_length=80)
-
-
-class PurgeIn(DisposeIn):
-    # 内容本身是必须删的个人信息：别人还合法用着也删（通知、补偿买家在 knowmart）
-    personal_info: bool = False
-
-
-class PurgeRead(BaseModel):
-    # 真删了内容；别人还合法用着又不是必须删的个人信息时只撤所有者的关系
-    purged: bool
-    result: Literal["purged", "relation_only"]
-
-
 @router.get("/vocabulary", response_model=AdminVocabularyRead)
 async def vocabulary(_: Viewer, service: Library, db: DB) -> AdminVocabularyRead:
     stats = await _call(lambda: service.description_overview())
@@ -154,71 +109,6 @@ async def vocabulary(_: Viewer, service: Library, db: DB) -> AdminVocabularyRead
         members=await _call(lambda: member_policies(db)),
         descriptions=[DescriptionStatRead.model_validate(s) for s in stats],
     )
-
-
-@router.get("/materials", response_model=list[AdminMaterialRead])
-async def materials(
-    viewer: Viewer,
-    service: Library,
-    owner: str | None = Query(default=None, min_length=1, max_length=255),
-    material_id: str | None = Query(default=None, min_length=1, max_length=64),
-    disabled: bool = False,
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-):
-
-    found = await _call(
-        lambda: service.find_for_admin(
-            owner=owner,
-            material_id=material_id,
-            disabled=disabled,
-            limit=limit,
-            offset=offset,
-        )
-    )
-    return [
-        AdminMaterialRead(
-            material_id=m.id,
-            owner=m.owner,
-            name=m.name,
-            content_origin=m.content_origin,
-            license=m.license,
-            doc_type=m.description.doc_type,
-            description_status=m.description.status,
-            vocab_version=m.description.vocab_version,
-            current_version=m.current_version,
-            created_at=m.created_at,
-            deleted_at=m.deleted_at,
-            disabled_at=m.disabled_at,
-        )
-        for m in found
-    ]
-
-
-@router.get("/materials/{material_id}/deletions", response_model=list[DeletionRead])
-async def deletions(material_id: str, _: Viewer, runs: Runs):
-    events = await _call(lambda: runs.deletions_of_material(material_id))
-    return [DeletionRead(**e) for e in events]  # type: ignore[arg-type]
-
-
-@router.post("/materials/{material_id}/disable", status_code=204)
-async def disable(material_id: str, payload: DisposeIn, user: Disposer, runs: Runs):
-    """禁用（违规处置）：停一切新读取，在跑的授权也撤；留删除事件。"""
-    await _call(lambda: runs.disable(user.subject, material_id, payload.reason))
-
-
-@router.post("/materials/{material_id}/purge", response_model=PurgeRead)
-async def purge(material_id: str, payload: PurgeIn, user: Disposer, runs: Runs):
-    """依法清除：没有别人的使用权，或内容是必须删的个人信息时真删。"""
-    purged = await _call(
-        lambda: runs.purge_material(
-            user.subject,
-            material_id,
-            payload.reason,
-            personal_info=payload.personal_info,
-        )
-    )
-    return PurgeRead(purged=purged, result="purged" if purged else "relation_only")
 
 
 class HoldingMatchRead(BaseModel):

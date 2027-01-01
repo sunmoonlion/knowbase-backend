@@ -62,7 +62,11 @@ async def test_failed_upload_leaves_no_unreferenced_bytes(world):
     from intake_support import stage_file
 
     from app.domain.library_intake import IntakeDecision
-    from app.infrastructure.repositories import library_intake, library_transfers
+    from app.infrastructure.repositories import (
+        library_intake,
+        library_transfers,
+        staging_cleanup,
+    )
 
     lib = world.lib
     before = dict(lib.objects.data)
@@ -88,7 +92,7 @@ async def test_failed_upload_leaves_no_unreferenced_bytes(world):
             assert row.state == "ready" and not row.receipt
         await library_transfers.withdraw(session, ALICE, batch, item, lib.now())
         assert (
-            await library_transfers.clean(session, lib.now(), lib.objects, lib.prefix)
+            await staging_cleanup.clean(session, lib.now(), lib.objects, lib.prefix)
             == 1
         )
     assert lib.objects.data == before

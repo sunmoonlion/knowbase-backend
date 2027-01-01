@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from display_support import set_display
+from disposal_support import remove_from_web
 from intake_support import place_file
 from test_durable_delivery_db import db as db
 from test_library_web_http import WEB
@@ -43,7 +44,7 @@ async def test_revoked_item_does_not_block_siblings(api):
     client, state, s = api
     async with client:
         (a, b, c), action = await prepare(client, s)
-        await s.library.remove("alice", b.id)
+        await remove_from_web(client, b.id)
         confirmed = await client.post(URL, json=action)
         assert confirmed.status_code == 200, confirmed.text
         assert confirmed.json()["outcomes"] == ["changed", "unavailable", "changed"]

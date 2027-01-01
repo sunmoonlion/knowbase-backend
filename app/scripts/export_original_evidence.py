@@ -9,6 +9,8 @@ from pathlib import Path
 from app.domain.original_evidence import Origin
 from app.domain.processing_order import (
     CollectedOriginalRead,
+    CopyCheck,
+    CopyReceipt,
     HandoffItem,
     HandoffResult,
     ProcessingOrder,
@@ -39,6 +41,8 @@ def exports() -> Iterator[tuple[Path, str]]:
             for m in (
                 PublicOriginalRead,
                 CollectedOriginalRead,
+                CopyCheck,
+                CopyReceipt,
                 ReferencesRead,
                 ProcessingOrder,
                 ProcessingProgress,

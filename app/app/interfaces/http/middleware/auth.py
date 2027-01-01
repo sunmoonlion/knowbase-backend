@@ -11,6 +11,7 @@ from app.application.errors.exceptions import ForbiddenError, UnauthorizedError
 from app.application.services.auth_service import AuthService
 from app.bootstrap.auth import build_auth_service
 from app.domain.security import BrowserSession, Principal
+from app.domain.security.staff_policy import QUALIFICATIONS
 from app.infrastructure.repositories.data_desk import release_revoked
 from app.infrastructure.security import ServiceIdentityVerifier
 from app.infrastructure.security.staff import (
@@ -50,6 +51,10 @@ async def _session(
     return session
 
 
+def selectable(memberships: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(job for job in memberships if job not in QUALIFICATIONS)
+
+
 async def get_admin_browser_session(
     request: Request,
     session_id: str | None = Cookie(
@@ -69,6 +74,8 @@ async def get_admin_browser_session(
         session, _settings, authority=admin_auth_service, session_id=session_id
     )
     await release_revoked(session.principal, roles)
+    request.state.qualifications = frozenset(roles).intersection(QUALIFICATIONS)
+    roles = selectable(roles)
     request.state.staff_roles = roles
     current = selected_staff(session, roles)
     if session.selected_job and not current.principal.roles:
@@ -78,6 +85,16 @@ async def get_admin_browser_session(
             raise ForbiddenError(code="assignment_revoked")
         current = selected_staff(cleared, roles)
     return current
+
+
+async def recheck_admin_access(request: Request) -> Principal:
+    """Revalidate the same login and assignments after I/O."""
+    current = await get_admin_browser_session(
+        request,
+        request.cookies.get(_admin_profile.session_cookie_name),
+        request.headers.get("X-CSRF-Token"),
+    )
+    return await require_knowbase_admin(current, request)
 
 
 async def get_web_browser_session(

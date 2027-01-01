@@ -67,7 +67,6 @@ from app.domain.vocabulary import class_of
 from app.infrastructure.models.user_data import (
     ApprovedReading,
     UserDataBindingFreeze,
-    UserDataDeletion,
     UserDataDisplayDecision,
     UserDataExpert,
     UserDataHolding,
@@ -97,6 +96,7 @@ from app.infrastructure.repositories.knowledge_arrivals import (
 )
 from app.infrastructure.repositories.member_pins import pin_members
 from app.infrastructure.repositories.reading_corrections import corrected
+from app.infrastructure.repositories.restrictions import permitted_reading, usable
 
 
 def _rendition(row: UserDataRendition, current: bool) -> Rendition:
@@ -121,6 +121,7 @@ async def _renditions(session: AsyncSession, version_id: str) -> list[Rendition]
         select(UserDataRendition, ApprovedReading.current)
         .outerjoin(ApprovedReading)
         .where(
+            permitted_reading(),
             UserDataRendition.version_id == uuid.UUID(version_id),
             (UserDataRendition.status != "ready")
             | ApprovedReading.rendition_id.is_not(None),
@@ -181,7 +182,7 @@ def _material(row: UserDataItem) -> Material:
     )
 
 
-def _version(row: UserDataVersion) -> ContentVersion:
+def content_version(row: UserDataVersion) -> ContentVersion:
     return ContentVersion(
         id=str(row.id),
         material_id=str(row.item_id),
@@ -223,7 +224,7 @@ def _listed(
     return ListedEntry(
         _material(item),
         _holding(claim),
-        _version(version),
+        content_version(version),
         count,
         tuple(shown or ()),
         tuple(k for k in READING_KINDS if readings and k in readings),
@@ -367,6 +368,15 @@ async def insert_upload(
     return entity
 
 
+# A physically cleared version still owns its number.
+next_version = (
+    select(func.max(UserDataVersion.version_no) + 1)
+    .where(UserDataVersion.item_id == UserDataItem.id)
+    .correlate(UserDataItem)
+    .scalar_subquery()
+)
+
+
 async def append_version(
     session: AsyncSession,
     version: ContentVersion,
@@ -377,7 +387,9 @@ async def append_version(
     row = await session.get(UserDataItem, key, with_for_update=True)
     if row is None or row.deleted_at is not None or row.disabled_at is not None:
         raise not_found()
-    if version.version_no != row.current_version + 1:
+    if version.version_no != await session.scalar(
+        select(next_version).select_from(UserDataItem).where(UserDataItem.id == key)
+    ):
         raise conflict("version_conflict", "another version was added first")
     session.add(_version_row(version))
     row.current_version = version.version_no
@@ -418,7 +430,7 @@ async def receive_one(
             raise not_found()
         if not plan.replay:
             db.add(row)
-        return Delivered(_material(saved), _version(version), False)
+        return Delivered(_material(saved), content_version(version), False)
 
     previous = plan.previous
     now = preparation.now()
@@ -604,10 +616,10 @@ class SqlUserLibraryRepository:
         async with self._sessions()() as session:
             rows = await session.execute(
                 select(UserDataVersion)
-                .where(UserDataVersion.item_id == key)
+                .where(UserDataVersion.item_id == key, usable(UserDataVersion.id))
                 .order_by(UserDataVersion.version_no)
             )
-            return [_version(r) for r in rows.scalars()]
+            return [content_version(r) for r in rows.scalars()]
 
     async def version(self, material_id: str, version_no: int) -> ContentVersion | None:
         key = _uuid(material_id)
@@ -618,9 +630,10 @@ class SqlUserLibraryRepository:
                 select(UserDataVersion).where(
                     UserDataVersion.item_id == key,
                     UserDataVersion.version_no == version_no,
+                    usable(UserDataVersion.id),
                 )
             )
-            return _version(row) if row is not None else None
+            return content_version(row) if row is not None else None
 
     async def purchase_locations(
         self, lines: Sequence[PurchaseLine], *, seller_view: bool
@@ -762,7 +775,8 @@ class SqlUserLibraryRepository:
                 stmt.order_by(UserDataHolding.created_at.desc())
             )
             return [
-                ShelfEntry(_material(i), _holding(h), _version(v)) for i, h, v in rows
+                ShelfEntry(_material(i), _holding(h), content_version(v))
+                for i, h, v in rows
             ]
 
     async def bytes_used(self, subject: str) -> int:
@@ -955,6 +969,7 @@ class SqlUserLibraryRepository:
                 .where(
                     UserDataVersion.item_id == key,
                     UserDataVersion.version_no == version_no,
+                    permitted_reading(),
                     UserDataRendition.kind == pin["kind"],
                     UserDataRendition.rendition_no == pin["rendition_no"],
                     UserDataRendition.status == "ready",
@@ -1008,45 +1023,6 @@ class SqlUserLibraryRepository:
         )
         await session.commit()
 
-    async def remove(self, material_id: str, subject: str, at: datetime) -> None:
-        """所有者在栏里删：逻辑删，所有者的使用权结束；买家的使用权与内容都不动。"""
-        key = uuid.UUID(material_id)
-        async with self._sessions()() as session:
-            row = await session.get(UserDataItem, key, with_for_update=True)
-            if (
-                row is None
-                or row.deleted_at is not None
-                or row.owner_subject != subject
-            ):
-                raise not_found()
-            row.deleted_at = at
-            await session.execute(
-                update(UserDataHolding)
-                .where(
-                    UserDataHolding.item_id == key,
-                    UserDataHolding.subject == subject,
-                    UserDataHolding.basis != "purchase",
-                    UserDataHolding.ended_at.is_(None),
-                )
-                .values(ended_at=at, end_reason="deleted")
-            )
-            # 删除事件写明对象与原因：撤所有者的关系，内容不删（0043 第 2.8 节）
-            session.add(
-                UserDataDeletion(
-                    id=uuid.uuid4(),
-                    subject=subject,
-                    item_id=key,
-                    action="relation",
-                    reason="owner-removed",
-                    actor=subject,
-                    requested_at=at,
-                    state="done",
-                    pending=[],
-                    done_at=at,
-                )
-            )
-            await session.commit()
-
     # —— 同意依据（第四版） ——
 
     async def frozen_uses(
@@ -1064,6 +1040,7 @@ class SqlUserLibraryRepository:
                     .returning(UserDataBindingFreeze.use)
                 )
                 if inserted:
+                    await _lock_uses(session, subject, create)
                     return [await _ensure_use(session, use) for use in create]
             rows = await session.scalars(
                 select(UserDataUse)
@@ -1105,14 +1082,7 @@ class SqlUserLibraryRepository:
                 }:
                     raise conflict("scope_conflict", "the confirmed scope has changed")
                 return [_use(r) for r in existing]
-            for u in sorted(wanted.values(), key=lambda u: u.material_id or ""):
-                if u.material_id is not None:
-                    key = uuid.UUID(u.material_id)
-                    await session.get(UserDataItem, key, with_for_update=True)
-                    if not await session.scalar(
-                        covering_holding(subject, key, u.version_no).limit(1)
-                    ):
-                        raise not_found("version")
+            await _lock_uses(session, subject, list(wanted.values()))
             return [await _ensure_use(session, u) for u in wanted.values()]
 
     async def processing_items(
@@ -1149,6 +1119,19 @@ class SqlUserLibraryRepository:
     async def add_use(self, use: Use) -> Use:
         """记一条同意依据；同一份资料（或账号级）、同一种用途已有有效的就回已有的那条。"""
         async with self._sessions()() as session:
+            if use.material_id:
+                key = uuid.UUID(use.material_id)
+                await _live(session, key)
+                if not await session.scalar(
+                    select(UserDataHolding.id)
+                    .where(
+                        UserDataHolding.item_id == key,
+                        UserDataHolding.subject == use.subject,
+                        UserDataHolding.ended_at.is_(None),
+                    )
+                    .limit(1)
+                ):
+                    raise not_found()
             result = await _ensure_use(session, use)
             await session.commit()
             return result
@@ -1329,7 +1312,9 @@ class SqlUserLibraryRepository:
             result: dict[uuid.UUID, ShelfEntry] = {}
             for m, h, v in rows:
                 if v.id not in result:
-                    result[v.id] = ShelfEntry(_material(m), _holding(h), _version(v))
+                    result[v.id] = ShelfEntry(
+                        _material(m), _holding(h), content_version(v)
+                    )
             return list(result.values())
 
     async def material_ids_with_use(self, subject: str, use: str) -> set[str]:
@@ -1347,7 +1332,7 @@ class SqlUserLibraryRepository:
     # —— 管理端（0044 第四节）：用量、词表、禁用 ——
 
     async def description_stats(self) -> list[dict[str, object]]:
-        """描述按词表版本、确认状态、细类数一数（没清除的）；旧词表的要重新确认。"""
+        """标准维护岗只能核对公共资料的词表分布。"""
         async with self._sessions()() as session:
             rows = await session.execute(
                 select(
@@ -1356,7 +1341,10 @@ class SqlUserLibraryRepository:
                     UserDataItem.doc_type,
                     func.count(),
                 )
-                .where(UserDataItem.purged_at.is_(None))
+                .where(
+                    UserDataItem.purged_at.is_(None),
+                    UserDataItem.owner_subject == PUBLIC_OWNER,
+                )
                 .group_by(
                     UserDataItem.vocab_version,
                     UserDataItem.description_status,
@@ -1372,36 +1360,6 @@ class SqlUserLibraryRepository:
                 }
                 for version, status, doc_type, count in rows.all()
             ]
-
-    async def find_materials(
-        self,
-        *,
-        owner: str | None = None,
-        material_id: str | None = None,
-        disabled: bool = False,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> list[Material]:
-        """管理端找资料：按所有者、编号，或只看禁用了的；新的在前。"""
-        query = select(UserDataItem).where(UserDataItem.purged_at.is_(None))
-        if owner is not None:
-            query = query.where(UserDataItem.owner_subject == owner)
-        if material_id is not None:
-            key = _uuid(material_id)
-            if key is None:
-                return []
-            query = query.where(UserDataItem.id == key)
-        if disabled:
-            query = query.where(UserDataItem.disabled_at.is_not(None))
-        async with self._sessions()() as session:
-            rows = await session.execute(
-                query.order_by(UserDataItem.created_at.desc(), UserDataItem.id.desc())
-                .offset(offset)
-                .limit(limit)
-            )
-            return [_material(r) for r in rows.scalars()]
-
-    # —— 账号设置、名下专家 ——
 
     async def display_preference(
         self, subject: str, operation_id: uuid.UUID | None
@@ -1513,9 +1471,9 @@ class SqlUserLibraryRepository:
     async def add_holding(self, holding: Holding) -> Holding:
         """记一条使用权；同一人、同一份、同一个交易编号已有有效的就回已有的那条。"""
         async with self._sessions()() as session:
+            key = uuid.UUID(holding.material_id)
+            source = await _live(session, key)
             if holding.basis == "purchase":
-                key = uuid.UUID(holding.material_id)
-                await session.get(UserDataItem, key, with_for_update=True)
                 revoked = await session.scalar(
                     select(UserDataHolding.id)
                     .where(
@@ -1539,10 +1497,45 @@ class SqlUserLibraryRepository:
                     )
                 )
                 if existing is not None:
+                    if (
+                        existing.basis != holding.basis
+                        or existing.license != holding.license
+                        or existing.version_no != holding.version_no
+                    ):
+                        raise conflict(
+                            "holding_conflict", "the source or terms changed"
+                        )
                     return _holding(existing)
+            if source.deleted_at:
+                raise not_found()
+            if holding.basis == "purchase" and (
+                source.license != "sale" or source.current_version != holding.version_no
+            ):
+                raise conflict("purchase_conflict", "the offer has changed")
+            if holding.basis == "reference" and source.owner_subject != PUBLIC_OWNER:
+                raise not_found()
             session.add(_holding_row(holding))
             await session.commit()
             return holding
+
+
+async def _live(db: AsyncSession, key: uuid.UUID) -> UserDataItem:
+    source = await db.get(UserDataItem, key, with_for_update=True)
+    if source is None or source.disabled_at or source.purged_at:
+        raise not_found()
+    return source
+
+
+async def _lock_uses(db: AsyncSession, subject: str, uses: Sequence[Use]) -> None:
+    pins = [
+        (uuid.UUID(u.material_id), u.version_no)
+        for u in uses
+        if u.material_id and u.version_no is not None
+    ]
+    if pins:
+        held = await library_search.lock_materials(db, subject, pins)
+        if set(pins) != {(v.item_id, v.version_no) for v in held}:
+            raise not_found("version")
 
 
 def covering_holding(buyer, key, version):

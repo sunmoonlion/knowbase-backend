@@ -310,6 +310,24 @@ def upload_identity(job: KnowledgeIngestionJob) -> uuid.UUID:
     )
 
 
+def document_name(job: KnowledgeIngestionJob, digest: str) -> str:
+    return f"knowledge-{upload_identity(job).hex}-{digest}.txt"
+
+
+def upload_intent(
+    job: KnowledgeIngestionJob, scope: str, dataset_id: str, digest: str
+) -> dict:
+    return {
+        "provider_scope": scope,
+        "dataset_id": dataset_id,
+        "source_app": job.source_app,
+        "source_version": str(job.source_document_version_id),
+        "reading_basis": job.reading_basis,
+        "sha256": digest,
+        "filename": document_name(job, digest),
+    }
+
+
 def unbound() -> dict:
     return {EXECUTION_KEY: EXECUTION_MARKER, SNAPSHOT_KEY: None}
 

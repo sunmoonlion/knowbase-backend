@@ -16,6 +16,10 @@ class ProviderError(RuntimeError):
     pass
 
 
+class ProviderDocumentAbsent(ProviderError):
+    """A complete, successful lookup by exact document ID found no match."""
+
+
 class ProviderTimeoutError(ProviderError):
     pass
 
@@ -136,6 +140,8 @@ class KnowledgeProvider(Protocol):
     async def get_document(
         self, dataset_id: str, document_id: str
     ) -> ProviderDocument: ...
+
+    async def erase_document(self, dataset_id: str, document_id: str) -> None: ...
 
     async def verify_document_content(
         self, dataset_id: str, document_id: str, *, size: int, sha256: str

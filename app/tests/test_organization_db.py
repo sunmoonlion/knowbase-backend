@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from disposal_support import remove_from_web
 from intake_support import place_file
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
@@ -328,11 +329,12 @@ async def test_no_release_after_withdrawal_before_dispatch_or_after_source_loss(
         client, dict(action="withdraw", work=first["work"], operation=str(uuid4()))
     )
     second = await act(client, await approved(client, selection))
-    await services.library.remove("alice", selection["material"])
+    await remove_from_web(client, selection["material"])
     await pump(db)
     assert not sent
     assert (await latest(client, first["work"]))["withdrawn"]
-    assert (await latest(client, second["work"]))["state"] == "paused"
+    stopped = await latest(client, second["work"])
+    assert stopped["state"] == "stopped" and stopped["withdrawn"]
     assert await sql(db, "SELECT sum(held) FROM organization_work") == 0
 
 

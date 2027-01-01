@@ -316,15 +316,6 @@ async def history(
     ]
 
 
-@router.delete("/materials/{material_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def remove(
-    material_id: str,
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    await _call(lambda: service.remove(owner.subject, material_id))
-
-
 # —— 块 1b：按版本展示、名下专家 ——
 
 

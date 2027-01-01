@@ -14,7 +14,7 @@ from app.infrastructure.security.staff import SUPPLY_JOBS, live_staff, selected_
 from app.infrastructure.storage.staff_session import store_selection
 from app.interfaces.http.data_handler import operate
 from app.interfaces.http.middleware.auth import admin_auth_service as auth
-from app.interfaces.http.middleware.auth import get_admin_browser_session
+from app.interfaces.http.middleware.auth import get_admin_browser_session, selectable
 from core.config import get_settings
 
 router = APIRouter(prefix="/auth/admin/data-desk", tags=["Unified data administration"])
@@ -44,6 +44,7 @@ async def entry(
     )
     local = tuple(role for role in memberships if role not in SUPPLY_JOBS)
     await release_revoked(login.principal, local)
+    local = selectable(local)
     if login.selected_job and login.selected_job not in local:
         login = await store_selection(sid, login, None)
     request.state.desk_areas = (["governance"] if local else []) + (
@@ -112,7 +113,7 @@ async def governance_desk(
         roles = await live_staff(
             current, get_settings(), authority=auth, session_id=binding
         )
-        return selected_staff(current, roles)
+        return selected_staff(current, selectable(roles))
 
     return await operate(
         request, command, login, request.state.staff_roles, sid, select, recheck

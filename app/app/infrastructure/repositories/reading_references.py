@@ -30,6 +30,7 @@ from app.infrastructure.models.user_data import (
     UserDataVersion,
 )
 from app.infrastructure.repositories.library_search import lock_materials
+from app.infrastructure.repositories.restrictions import permitted_reading
 
 
 async def position(db: AsyncSession, subject: str, req: Coordinates) -> UserDataRead:
@@ -135,6 +136,7 @@ async def _resolve(db: AsyncSession, subject: str, record: Record) -> ReadingRef
                 UserDataVersion.item_id == event.item_id,
                 UserDataVersion.version_no == event.version_no,
                 UserDataVersion.sha256 == event.sha256,
+                permitted_reading(),
                 UserDataRendition.kind == pin.kind,
                 UserDataRendition.rendition_no == pin.rendition_no,
                 UserDataRendition.sha256 == pin.sha256,

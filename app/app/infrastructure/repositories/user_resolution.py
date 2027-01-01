@@ -45,6 +45,7 @@ from app.infrastructure.models.user_data import (
 )
 from app.infrastructure.repositories import reading_content
 from app.infrastructure.repositories.classification import catalog
+from app.infrastructure.repositories.restrictions import permitted_reading
 
 
 def _resolution(row: UserDataResolution) -> Resolution:
@@ -376,6 +377,7 @@ class SqlUserResolutionRepository:
                 select(UserDataRendition)
                 .join(ApprovedReading)
                 .where(
+                    permitted_reading(),
                     ApprovedReading.version_id.in_(versions),
                     ApprovedReading.kind == "table",
                     ApprovedReading.current,

@@ -118,6 +118,11 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20270101_0073_fact_members.py",
         "20270101_0074_method_classification.py",
         "20270101_0075_access_review.py",
+        "20270101_0076_private_evidence.py",
+        "20270102_0077_disposal.py",
+        "20270102_0078_restrictions.py",
+        "20270102_0079_clearance.py",
+        "20270102_0080_staging.py",
     ]
     previous = None
     for path in revisions:

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from display_support import choose_display, set_display
+from disposal_support import remove_from_web
 from fastapi import FastAPI
 from intake_support import place_file
 from original_sample import header, report_origin
@@ -232,7 +233,8 @@ async def test_upload_describe_version_download_and_remove(api):
     state["owner"] = Owner("alice", "knowlab")  # 同一个人换个应用代办：资料不分区
     assert (await client.get(f"{BASE}/materials/{material_id}")).status_code == 200
 
-    assert (await client.delete(f"{BASE}/materials/{material_id}")).status_code == 204
+    assert (await client.delete(f"{BASE}/materials/{material_id}")).status_code == 405
+    await remove_from_web(client, material_id)
     state["owner"] = Owner("alice", "knowbench")
     assert (await client.get(f"{BASE}/preparation/materials")).json() == []
 
@@ -1240,7 +1242,7 @@ async def test_owner_confirmed_filing_matches_origin_not_name(api):
     assert entry.material.provenance["workspace"]["version"] == 2
     assert not entry.material.in_output_zone
     assert entry.material.license == "self"
-    await state["library"].remove("alice", receipt["material_id"])
+    await remove_from_web(client, receipt["material_id"])
     assert (await client.get(path, params={"beneficiary": "alice"})).json() == receipt
     assert (await client.post(base + "/check", json=file)).json() == receipt
 

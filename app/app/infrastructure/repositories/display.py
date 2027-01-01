@@ -88,6 +88,7 @@ async def impact(
             .where(
                 Grant.beneficiary == subject,
                 Grant.revoked_at.is_(None),
+                Pin.revoked_at.is_(None),
                 Grant.expires_at > at,
                 tuple_(Pin.item_id, Pin.version_no).in_(list(proofs)),
             )

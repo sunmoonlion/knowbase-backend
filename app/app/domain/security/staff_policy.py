@@ -6,6 +6,10 @@ ROLES = {
     "knowbase.audit": "审计人员",
     "knowbase.supervisor": "数据运营主管",
     "knowbase.intake": "数据质量人员",
+    "knowbase.evidence": "私人取证资格",
+    "knowbase.evidence_export": "取证导出资格",
+    "knowbase.evidence_review": "私人取证审批",
+    "knowbase.special_review": "特殊处置审批",
     "knowbase.contribution": "资料审核员",
     "knowbase.standards": "标准化维护人员",
     "knowbase.knowledge": "知识维护人员",
@@ -26,7 +30,36 @@ ACTIONS = {
     "data_queue": [
         "knowbase.supervisor",
         "knowbase.intake",
-        "knowbase.audit"
+        "knowbase.audit",
+        "knowbase.evidence_review",
+        "knowbase.restrict",
+        "knowbase.restore_data",
+        "knowbase.erase",
+        "knowbase.special_review"
+    ],
+    "disposal_workspace": [
+        "knowbase.restrict",
+        "knowbase.restore_data",
+        "knowbase.erase",
+        "knowbase.special_review"
+    ],
+    "decide_disposal": [
+        "knowbase.restrict",
+        "knowbase.restore_data",
+        "knowbase.erase",
+        "knowbase.special_review"
+    ],
+    "disposal_receipt": [
+        "knowbase.restrict",
+        "knowbase.restore_data",
+        "knowbase.erase",
+        "knowbase.special_review"
+    ],
+    "disposal_progress": [
+        "knowbase.restrict",
+        "knowbase.restore_data",
+        "knowbase.erase",
+        "knowbase.special_review"
     ],
     "check_ragflow_config": [
         "knowbase.operations"
@@ -85,17 +118,35 @@ ACTIONS = {
     "referral_receipt": [
         "knowbase.intake"
     ],
-    "disable": [
-        "knowbase.restrict"
+    "evidence_workspace": [
+        "knowbase.intake"
     ],
-    "restore_material": [
-        "knowbase.restore_data"
+    "apply_evidence": [
+        "knowbase.intake"
     ],
-    "purge": [
-        "knowbase.erase"
+    "request_intervention": [
+        "knowbase.intake"
     ],
-    "deletions": [
-        "knowbase.erase"
+    "intervention_receipt": [
+        "knowbase.intake"
+    ],
+    "open_evidence": [
+        "knowbase.intake"
+    ],
+    "preview_record": [
+        "knowbase.intake"
+    ],
+    "classify_record": [
+        "knowbase.intake"
+    ],
+    "record_receipt": [
+        "knowbase.intake"
+    ],
+    "read_public_edition": [
+        "knowbase.intake"
+    ],
+    "public_read_receipt": [
+        "knowbase.intake"
     ],
     "vocabulary": [
         "knowbase.standards",
@@ -141,6 +192,20 @@ ACTIONS = {
         "knowbase.intake",
         "knowbase.contribution"
     ],
+    "end_evidence": [
+        "knowbase.intake",
+        "knowbase.evidence_review"
+    ],
+    "evidence_receipt": [
+        "knowbase.intake",
+        "knowbase.evidence_review"
+    ],
+    "evidence_review": [
+        "knowbase.evidence_review"
+    ],
+    "decide_evidence": [
+        "knowbase.evidence_review"
+    ],
     "usage_reviews": [
         "knowbase.audit"
     ],
@@ -153,7 +218,21 @@ ACTIONS = {
     "resolution_receipt": [
         "knowbase.audit"
     ],
-    "materials": [
+    "find_records": [
+        "knowbase.intake",
+        "knowbase.contribution",
+        "knowbase.restrict",
+        "knowbase.restore_data",
+        "knowbase.erase"
+    ],
+    "record_options": [
+        "knowbase.intake",
+        "knowbase.contribution",
+        "knowbase.restrict",
+        "knowbase.restore_data",
+        "knowbase.erase"
+    ],
+    "record_detail": [
         "knowbase.intake",
         "knowbase.contribution",
         "knowbase.restrict",
@@ -271,7 +350,7 @@ PAGES = {
         "knowbase.standards",
         "knowbase.knowledge"
     ],
-    "user-data-materials": [
+    "user-data-records": [
         "knowbase.intake",
         "knowbase.contribution",
         "knowbase.restrict",
@@ -279,4 +358,8 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "4e68537355441dbaa6b1fb441f6d544604125ee9561ce61272f44464b8b9f4e9"
+QUALIFICATIONS = [
+    "knowbase.evidence",
+    "knowbase.evidence_export"
+]
+VERSION = "4485cafa8bd73289c8bc9c2440771af6730555edb150577f183f779e305e769f"

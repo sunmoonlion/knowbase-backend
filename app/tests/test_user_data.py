@@ -59,6 +59,19 @@ class MemoryObjects:
     async def delete(self, key: str) -> None:
         self.data.pop(key, None)
 
+    async def identify(self, key: str, digest: str) -> str | None:
+        import hashlib
+
+        if key not in self.data:
+            return None
+        if hashlib.sha256(self.data[key]).hexdigest() != digest:
+            raise UserDataError(409, "object_changed", "Stored edition changed")
+        return digest
+
+    async def erase(self, key: str, tag: str) -> None:
+        if await self.identify(key, tag):
+            await self.delete(key)
+
 
 class Clock:
     def __init__(self) -> None:

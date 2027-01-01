@@ -23,6 +23,7 @@ from app.infrastructure.models.user_data import (
     UserDataRendition,
     UserDataVersion,
 )
+from app.infrastructure.repositories.restrictions import require_allowed
 
 _INSERT = text("""
     INSERT INTO reading_attempt(operation,version_id,basis,kind,rule,quote,created_at)
@@ -66,6 +67,9 @@ async def pending(db: AsyncSession, limit: int) -> list[ProcessingOrder]:
           LEFT JOIN user_data_use u ON u.id=a.basis
           LEFT JOIN knowledge_arrival h ON h.id=a.arrival
          WHERE a.grant_id IS NULL AND a.withdrawn_at IS NULL
+           AND NOT EXISTS(SELECT FROM edition_limit l WHERE l.edition=v.id
+             AND ((l.facet='reading' AND l.value=a.kind)
+              OR (l.facet='purpose' AND l.value='processing')))
            AND (a.kind <> 'table' OR a.rule = :table_rule)
            AND ((i.content_origin='upload' AND a.arrival IS NULL)
              OR (a.review IS NOT NULL AND i.content_origin IN ('disclosure','collected')
@@ -135,6 +139,16 @@ async def preview(
             ),
         )
     ).first()
+    limits = set(
+        (
+            await db.execute(
+                text("""
+      SELECT facet,value FROM edition_limit WHERE edition=:v
+    """),
+                dict(v=UUID(version.id)),
+            )
+        ).tuples()
+    )
     result = []
     for kind, rule in processing_rules(version.media_type).items():
         r, a = receipts.get(kind), attempts.get(kind)
@@ -176,6 +190,13 @@ async def preview(
             or (source and not (source.scope or {}).get("by_reading"))
         ):
             item.status = "unconfirmed"
+        if ("reading", kind) in limits or (
+            ("purpose", "processing") in limits and item.status != "ready"
+        ):
+            item.status = "restricted"
+            item.reason = None
+            item.rendition_no = None
+            item.can_withdraw = False
         if not personal and item.status == "available":
             continue
         if personal and item.status in ("available", "failed"):
@@ -220,6 +241,7 @@ async def consent(
         quote=request.quote,
         now=source.created_at,
     )
+    await require_allowed(db, UUID(version.id), kind=request.kind, purpose="processing")
     rule = processing_rules(version.media_type).get(request.kind)
     current = next(
         (
@@ -328,7 +350,7 @@ async def receipt(
 async def withdraw(
     db: AsyncSession, version: ContentVersion, operation: UUID, at: datetime
 ) -> ProcessingItem:
-    await _withdraw(db, UUID(version.id), operation, at)
+    await withdraw_attempt(db, UUID(version.id), operation, at)
     return await receipt(db, version, operation)
 
 
@@ -351,11 +373,13 @@ async def withdraw_delivery(
     )
     if not vid:
         raise not_found("attempt")
-    await _withdraw(db, vid, order.operation, at)
+    await withdraw_attempt(db, vid, order.operation, at)
     return await progress(db, order.operation)
 
 
-async def _withdraw(db: AsyncSession, vid: UUID, operation: UUID, at: datetime) -> None:
+async def withdraw_attempt(
+    db: AsyncSession, vid: UUID, operation: UUID, at: datetime
+) -> None:
     row = (
         await db.execute(
             text("""
@@ -382,6 +406,11 @@ async def blocked(db: AsyncSession, version: UserDataVersion, kind: str) -> bool
         await db.scalar(
             text("""
         SELECT EXISTS (
+            SELECT FROM edition_limit l JOIN user_data_version v ON v.id=l.edition
+             WHERE v.item_id=:i AND v.version_no=:n
+               AND ((l.facet='reading' AND l.value=:kind)
+                 OR (l.facet='purpose' AND l.value='processing'))
+        ) OR EXISTS (
             SELECT FROM user_data_run_grant_item x
             JOIN user_data_run_grant g ON g.id=x.grant_id
             WHERE x.item_id=:i AND x.version_no=:n AND g.process='processing'
@@ -555,7 +584,7 @@ async def require_live(
           FROM user_data_run_grant g JOIN user_data_run_grant_item x ON x.grant_id=g.id
           JOIN user_data_item i ON i.id=x.item_id JOIN user_data_version v
             ON v.item_id=i.id AND v.version_no=x.version_no
-         WHERE g.id=:g AND g.process='processing' AND v.id=:v
+         WHERE g.id=:g AND g.process='processing' AND v.id=:v AND x.revoked_at IS NULL
           AND i.deleted_at IS NULL AND i.disabled_at IS NULL AND i.purged_at IS NULL
          FOR UPDATE OF g
     """),
@@ -574,6 +603,8 @@ async def require_live(
             dict(g=grant_id, v=version_id),
         )
     ).first()
+    if a:
+        await require_allowed(db, version_id, kind=a.kind, purpose="processing")
     if (
         a
         and a.basis

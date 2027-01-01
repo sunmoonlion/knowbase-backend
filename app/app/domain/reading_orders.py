@@ -21,7 +21,13 @@ class ProcessingItem(BaseModel):
     kind: Kind
     rule: str
     status: Literal[
-        "available", "queued", "unconfirmed", "failed", "ready", "withdrawn"
+        "available",
+        "queued",
+        "unconfirmed",
+        "failed",
+        "ready",
+        "withdrawn",
+        "restricted",
     ]
     operation: UUID | None = None
     updated_at: datetime | None = None

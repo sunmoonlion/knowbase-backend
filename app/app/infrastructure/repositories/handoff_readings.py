@@ -17,6 +17,7 @@ from app.domain.user_data import not_found
 from app.domain.user_library import PUBLIC_OWNER, processing_use
 from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.repositories import reading_content, reading_orders
+from app.infrastructure.repositories.restrictions import permitted_reading
 from app.infrastructure.repositories.standard_fields import (
     Item,
     Table,
@@ -70,6 +71,7 @@ async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
             select(Table, ApprovedReading.operation)
             .join(ApprovedReading)
             .where(
+                permitted_reading(),
                 ApprovedReading.version_id == version.id,
                 ApprovedReading.current,
                 ApprovedReading.kind.in_(request.kinds),

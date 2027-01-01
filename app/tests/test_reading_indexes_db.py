@@ -5,6 +5,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from disposal_support import restrict
 from fastapi import FastAPI
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
@@ -134,7 +135,7 @@ async def test_disabled_during_provider_read_cannot_publish_a_searchable_documen
             document = await super().get_document(dataset_id, document_id)
             if document["run"] == "DONE":
                 material = await sql(db, "SELECT item_id FROM user_data_version")
-                await world.runs.disable("intake", str(material), "rights withdrawn")
+                await restrict(db, world.lib, material)
             return document
 
     fake = Delayed()

@@ -4,7 +4,7 @@
 - 本人：`Authorization: Bearer <换来的用户令牌>`，`sub` 是用户，`azp` 是代办的应用；
 - 服务：按关系校验的服务令牌（`relation_auth`），调用方就是那个应用。
 
-禁用与清除只有服务方法（`UserRunService.disable`、`purge_*`），管理端入口随管理端做。
+禁用、恢复与清除由管理端按处置事项独立核权。
 """
 
 from __future__ import annotations
@@ -57,6 +57,7 @@ from app.infrastructure.security.relation_auth import (
 from app.infrastructure.security.user_token import require_user_owner
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.user_objects import S3UserObjects
+from app.interfaces.endpoints import supply_checks
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
     _body,
@@ -91,6 +92,8 @@ router = APIRouter(
     tags=["内部-资料库-运行"],
     dependencies=[Depends(internal_host_only)],
 )
+
+router.include_router(supply_checks.router)
 
 # 凭授权读的执行方：两个干活的应用，加 knowfeed（加工）
 READERS = ("knowbench", "knowlab", "knowfeed")

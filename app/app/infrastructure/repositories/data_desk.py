@@ -62,12 +62,33 @@ async def release_revoked(principal: Principal, assigned: tuple[str, ...]) -> No
                 "assigned": assigned,
             },
         )
+        await db.execute(
+            text("""
+            UPDATE private_evidence SET ended_at=clock_timestamp(),end_reason='revoked'
+            WHERE applicant=:actor AND ended_at IS NULL
+              AND (decision IS NULL OR expires_at>clock_timestamp())
+              AND (applicant_epoch<>:epoch OR :missing)
+            """),
+            {
+                "actor": principal.actor_id,
+                "epoch": principal.session_epoch,
+                "missing": not {"knowbase.intake", "knowbase.evidence"}.issubset(
+                    assigned
+                ),
+            },
+        )
 
 
 _CASES: dict[str, tuple[str, CaseKind]] = {
     "origin_review": ("核对资料出处", "origin"),
     "reading_quality": ("读法质检异常", "quality"),
     "access_review": ("核查授权与使用", "access"),
+    "evidence_review": ("审批私人取证", "evidence"),
+    "restriction_review": ("核对使用限制", "disposal"),
+    "restore_review": ("复核解除限制", "disposal"),
+    "special_review": ("审批特殊处置", "disposal"),
+    "erasure": ("执行获准处置", "disposal"),
+    "retention_review": ("复核保留依据", "disposal"),
     "member_review": ("核对表内事实", "members"),
 }
 

@@ -5,6 +5,7 @@ import json
 from uuid import uuid4
 
 import pytest
+from disposal_support import remove_from_web
 from original_sample import header, private_origin, report_origin
 from test_collection_boundaries_db import beneficiaries, params
 from test_durable_delivery_db import db as db
@@ -72,7 +73,7 @@ async def test_only_a_live_handoff_and_the_original_item_can_check_readings(api,
     state["service"] = "knowbench"
     assert (await look()).status_code == 403
     state["service"] = "knowfeed"
-    await services.library.remove("alice", row["material_id"])
+    await remove_from_web(client, row["material_id"])
     assert (await look()).status_code == 404
     assert await sql(db, "SELECT count(*) FROM reading_attempt") == 0
     assert await sql(db, "SELECT count(*) FROM user_data_run_grant") == 0

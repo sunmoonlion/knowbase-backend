@@ -20,7 +20,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.models.base import Base, TimestampMixin
@@ -699,6 +699,12 @@ class UserDataRunGrantItem(Base):
     version_no: Mapped[int] = mapped_column(Integer, primary_key=True)
     basis: Mapped[str] = mapped_column(String(16), nullable=False)
     basis_ref: Mapped[str] = mapped_column(String(160), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoke_record: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    revoked_readings: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default="{}"
+    )
+
     content_owner: Mapped[str] = mapped_column(String(255), nullable=False)
 
     __table_args__ = (
@@ -708,42 +714,6 @@ class UserDataRunGrantItem(Base):
             name="ck_user_data_run_grant_item_basis",
         ),
         Index("ix_user_data_run_grant_item_item", "item_id"),
-    )
-
-
-class UserDataDeletion(Base):
-    """删除事件：对象、动作、原因；真删要等各处回执（SDD 0043 第 2.8 节）。
-
-    `relation`：撤某个人的关系（不删仍被别人合法引用的内容）；`disable`：禁用、
-    违规处置；`purge`：注销、依法删除，`pending` 列还在等谁的回执（如 RAGFlow）。
-    """
-
-    __tablename__ = "user_data_deletion"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    subject: Mapped[str] = mapped_column(String(255), nullable=False)
-    item_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("user_data_item.id")
-    )
-    action: Mapped[str] = mapped_column(String(16), nullable=False)
-    reason: Mapped[str] = mapped_column(String(80), nullable=False)
-    actor: Mapped[str] = mapped_column(String(255), nullable=False)
-    requested_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
-    state: Mapped[str] = mapped_column(String(16), nullable=False)
-    pending: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
-    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-    __table_args__ = (
-        CheckConstraint(
-            "action IN ('relation', 'disable', 'purge')",
-            name="ck_user_data_deletion_action",
-        ),
-        CheckConstraint(
-            "state IN ('processing', 'done')", name="ck_user_data_deletion_state"
-        ),
-        Index("ix_user_data_deletion_subject", "subject", "requested_at"),
     )
 
 
