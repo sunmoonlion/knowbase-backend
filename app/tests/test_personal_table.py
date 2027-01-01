@@ -4,16 +4,19 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import pytest
 from reading_support import choose, claim, historical_revision
 from test_durable_delivery_db import db as db
 from test_library_web_http import WEB
 from test_library_web_http import api as api
 
+from app.application.errors.exceptions import NotFoundError
 from app.domain.processing_order import FACTS_VERSION
 from app.domain.statement_mapping import Mapped
 from app.domain.statement_quality import assessment
 from app.domain.user_facts import RawFact, StandardFact, batch_digest
 from app.domain.user_library import Rendition
+from app.infrastructure.repositories.reading_references import resolve
 from app.infrastructure.repositories.statement_tables import save_rows
 
 
@@ -200,3 +203,83 @@ async def test_table_revision_and_credential_cannot_be_substituted(
             e["reading"] is None
             for e in (await client.get(path + "/reads")).json()["items"]
         )
+
+
+async def test_fact_offer_is_pinned_to_returned_row_and_grant(api, db):
+    client, state, s = api
+    item, version, table, _ = await sample(s, db)
+    first = await s.library.purchase("alice", item.id, "bob", "one")
+    await s.library.purchase("alice", item.id, "bob", "two")
+    state["user"] = "bob"
+    route = WEB + "/reading-references"
+
+    async def view(**opts):
+        response = await client.post(
+            f"{WEB}/materials/{item.id}/versions/1/facts",
+            params={"holding_id": first.id},
+            json=dict(
+                sha256=version.sha256,
+                rendition_no=table.rendition_no,
+                table_sha256=table.sha256,
+                order="period",
+                descending=True,
+            )
+            | opts,
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    async with client:
+        page = await view()
+        row, equal = page["rows"]
+        assert row["value"] == equal["value"] and row["number"] == 2
+        raw = await view(layer="raw", source_of=equal["id"])
+        refs = []
+        for data, selected in [(page, row), (raw, raw["rows"][0])]:
+            request = dict(
+                operation=str(uuid4()),
+                purpose="work",
+                read_id=data["read_id"],
+                number=selected["number"],
+                row_id=selected["id"],
+            )
+            result = await client.post(route, json=request)
+            assert result.status_code == 200, result.text
+            assert (await client.post(route, json=request)).json() == result.json()
+            assert (
+                await client.post(route, json=request | {"row_id": equal["id"]})
+            ).status_code == 409
+            refs.append(UUID(result.json()["reference"]))
+            for invalid in (
+                dict(row_id=equal["id"]),
+                dict(row_id=None),
+                dict(start=0, end=1),
+                dict(number=999),
+            ):
+                operation = str(uuid4())
+                attempted = request | invalid | {"operation": operation}
+                assert (await client.post(route, json=attempted)).status_code == 422
+                assert (await client.get(route + "/" + operation)).status_code == 404
+        await historical_revision(
+            db, version, "table", RawFact("更正", Decimal(23), "元")
+        )
+        async with db() as session:
+            for ref, layer, selected in zip(
+                refs, ["standard", "raw"], [row, raw["rows"][0]], strict=True
+            ):
+                answer = await resolve(session, "bob", ref)
+                assert answer.kind == "facts" and answer.sheet is None
+                assert answer.number == selected["number"] and answer.version_no == 1
+                assert answer.model_dump(mode="json")["rendition"] == {
+                    "kind": "table",
+                    "rendition_no": table.rendition_no,
+                    "sha256": table.sha256,
+                    "layer": layer,
+                    "row_id": selected["id"],
+                }
+                assert first.id not in answer.model_dump_json()
+        await s.library.revoke_purchase("alice", item.id, "bob", "one")
+        for ref in refs:
+            async with db() as session:
+                with pytest.raises(NotFoundError):
+                    await resolve(session, "bob", ref)

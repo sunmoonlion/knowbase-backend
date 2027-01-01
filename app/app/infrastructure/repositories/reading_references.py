@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError as InvalidPin
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +15,7 @@ from app.application.errors.exceptions import (
 from app.domain.library_reader import ReadingPin
 from app.domain.reading_reference import (
     Coordinates,
+    FactPin,
     ReadingOffer,
     ReadingReference,
     ReferenceReceipt,
@@ -21,6 +23,8 @@ from app.domain.reading_reference import (
 from app.infrastructure.models.reading_reference import ReadingOfferRecord as Record
 from app.infrastructure.models.user_data import (
     ApprovedReading,
+    UserDataFact,
+    UserDataFactRaw,
     UserDataRead,
     UserDataRendition,
     UserDataVersion,
@@ -28,9 +32,7 @@ from app.infrastructure.models.user_data import (
 from app.infrastructure.repositories.library_search import lock_materials
 
 
-async def position(
-    db: AsyncSession, subject: str, req: Coordinates
-) -> tuple[UserDataRead, ReadingPin | None]:
+async def position(db: AsyncSession, subject: str, req: Coordinates) -> UserDataRead:
     event = await db.get(UserDataRead, req.read_id)
     if (
         not event
@@ -73,26 +75,66 @@ async def position(
         or req.end > lengths[numbers.index(req.number)]
     ):
         raise ValidationError(code="locator_invalid")
-    pin = (
+    return event
+
+
+def source_pin(scope: dict[str, object]) -> ReadingPin | None:
+    if scope.get("kind") not in ("lines", "pages", "table"):
+        raise ValidationError(code="locator_invalid")
+    return (
         ReadingPin.model_validate(scope["rendition"])
         if scope.get("rendition")
         else None
     )
-    return event, pin
+
+
+def _selection(
+    scope: dict[str, object], req: ReadingOffer
+) -> ReadingPin | FactPin | None:
+    if scope.get("kind") != "facts":
+        if req.row_id is not None:
+            raise ValidationError(code="locator_invalid")
+        return source_pin(scope)
+    # Only the original response binds the displayed number to an immutable row.
+    ids, numbers, revision = (
+        scope.get("ids"),
+        scope.get("returned"),
+        scope.get("rendition"),
+    )
+    if (
+        not req.row_id
+        or req.start is not None
+        or not isinstance(ids, list)
+        or not isinstance(numbers, list)
+        or len(ids) != len(numbers)
+        or numbers.count(req.number) != 1
+        or ids[numbers.index(req.number)] != str(req.row_id)
+    ):
+        raise ValidationError(code="locator_invalid")
+    if not isinstance(revision, dict):
+        raise NotFoundError()
+    try:
+        return FactPin.model_validate(
+            {**revision, "row_id": req.row_id, "layer": scope.get("layer")}
+        )
+    except InvalidPin as exc:
+        raise NotFoundError() from exc
 
 
 async def _resolve(db: AsyncSession, subject: str, record: Record) -> ReadingReference:
     req = ReadingOffer.model_validate(record.point)
-    event, pin = await position(db, subject, req)
+    event = await position(db, subject, req)
     assert event.version_no and event.reading
+    pin = _selection(event.reading, req)
     if pin:
-        valid = await db.scalar(
+        check = (
             select(UserDataRendition.id)
             .join(ApprovedReading)
             .join(UserDataVersion, UserDataVersion.id == UserDataRendition.version_id)
             .where(
                 UserDataVersion.item_id == event.item_id,
                 UserDataVersion.version_no == event.version_no,
+                UserDataVersion.sha256 == event.sha256,
                 UserDataRendition.kind == pin.kind,
                 UserDataRendition.rendition_no == pin.rendition_no,
                 UserDataRendition.sha256 == pin.sha256,
@@ -100,13 +142,25 @@ async def _resolve(db: AsyncSession, subject: str, record: Record) -> ReadingRef
             )
             .with_for_update(read=True)
         )
-        if not valid:
+        if isinstance(pin, FactPin):
+            fact = UserDataFact if pin.layer == "standard" else UserDataFactRaw
+            check = check.join(fact, fact.rendition_id == UserDataRendition.id).where(
+                fact.id == pin.row_id,
+                fact.item_id == event.item_id,
+                fact.version_no == event.version_no,
+            )
+        if not await db.scalar(check):
             raise NotFoundError()
     if record.withdrawn_at or record.expires_at <= datetime.now(UTC):
         raise NotFoundError()
     kind = event.reading.get("kind")
     sheet = event.reading.get("sheet")
-    if kind not in ("lines", "pages", "table") or not isinstance(sheet, int):
+    if kind not in ("lines", "table", "pages", "facts"):
+        raise NotFoundError()
+    if kind == "facts":
+        if sheet is not None:
+            raise NotFoundError()
+    elif type(sheet) is not int:
         raise NotFoundError()
     return ReadingReference(
         reference=record.reference,
@@ -132,7 +186,7 @@ async def issue(db: AsyncSession, subject: str, req: ReadingOffer) -> ReferenceR
     point = req.model_dump(mode="json")
     row = await db.get(Record, (subject, req.operation))
     if row:
-        if row.point != point:
+        if ReadingOffer.model_validate(row.point) != req:
             raise ConcurrencyConflictError(code="reading_operation_changed")
         return ReferenceReceipt.model_validate(row)
     row = Record(

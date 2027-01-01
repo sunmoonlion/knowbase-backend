@@ -30,6 +30,16 @@ class Coordinates(BaseModel):
 class ReadingOffer(Coordinates):
     operation: UUID
     purpose: Purpose
+    row_id: UUID | None = None
+
+
+class FactPin(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["table"]
+    rendition_no: int = Field(ge=1, le=2147483647)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    layer: Literal["standard", "raw"]
+    row_id: UUID
 
 
 class ReferenceReceipt(BaseModel):
@@ -46,9 +56,9 @@ class ReadingReference(BaseModel):
     material_id: UUID
     version_no: int
     sha256: str
-    rendition: ReadingPin | None
-    kind: Literal["lines", "table", "pages"]
-    sheet: int
+    rendition: ReadingPin | FactPin | None
+    kind: Literal["lines", "table", "pages", "facts"]
+    sheet: int | None
     number: int
     start: int | None
     end: int | None

@@ -13,7 +13,7 @@ from app.application.errors.exceptions import (
 )
 from app.domain.reading_marks import Anchor, Decision, Edit, Locate, Mark, MarkReceipt
 from app.infrastructure.models.reading_mark import ReadingMarkRecord as Record
-from app.infrastructure.repositories.reading_references import position
+from app.infrastructure.repositories.reading_references import position, source_pin
 
 
 async def list_for(
@@ -44,9 +44,10 @@ async def receipt(db: AsyncSession, subject: str, operation: UUID) -> MarkReceip
 async def _locate(
     db: AsyncSession, subject: str, req: Locate
 ) -> tuple[UUID, int, UUID, Anchor]:
-    event, pin = await position(db, subject, req)
+    event = await position(db, subject, req)
     assert event.reading and event.version_no
     scope = event.reading
+    pin = source_pin(scope)
     point = Anchor(
         kind=req.action,
         sha256=event.sha256,
