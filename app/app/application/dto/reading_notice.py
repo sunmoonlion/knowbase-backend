@@ -14,7 +14,7 @@ SCOPE = "knowservice:reading-notice"
 class ReadingNotice(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     contract: Literal["reading-notice/v1"]
-    source: Literal["correction"]
+    source: Literal["correction", "sharing"]
     event: UUID
     subject: UUID
     version: int = Field(ge=1, le=2**53 - 1, strict=True)
@@ -30,7 +30,7 @@ class ReadingStatus(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     event: UUID
     digest: str | None = Field(pattern=r"^[a-f0-9]{64}$")
-    state: Literal["received", "superseded", "absent"]
+    state: Literal["received", "superseded", "waiting", "absent"]
 
     @model_validator(mode="after")
     def receipt(self) -> Self:

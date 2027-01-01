@@ -212,6 +212,14 @@ def table_cells(
     raise refused("unknown_sheet", "unknown sheet")
 
 
+def original_readable(media_type: str) -> bool:
+    media = media_type.split(";", 1)[0]
+    return (
+        media.startswith("text/")
+        or media == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+
 def reading_page(
     version: ContentVersion,
     content: bytes | TextReading | list[Page],
@@ -228,7 +236,7 @@ def reading_page(
             "text/csv",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        if not table and not media.startswith("text/"):
+        if not original_readable(media):
             raise refused("reading_unavailable", "source needs a different reading")
     else:
         pin = q.rendition

@@ -23,6 +23,7 @@ AuthorizationKind = Literal[
     "run",
     "method",
     "holding",
+    "sharing",
 ]
 AuthorizationState = Literal["active", "scheduled", "expired", "ended", "unverified"]
 

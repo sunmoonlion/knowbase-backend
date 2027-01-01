@@ -28,6 +28,7 @@ SELECTORS = {
     "state",
     "days",
     "withdrawal",
+    "shareOperation",
     "material_id",
     "version_no",
     "authorization_id",
@@ -69,15 +70,40 @@ async def inspect_position(
     if page == "consents":
         if selectors.keys() & {"material", "category"}:
             raise NotFoundError()
-        filters = {k: v for k, v in selectors.items() if k != "withdrawal"}
+        filters = {
+            k: v
+            for k, v in selectors.items()
+            if k not in {"withdrawal", "shareOperation"}
+        }
         if filters.get("view") == "reads":
             filters.pop("view")
         try:
             if "withdrawal" in selectors:
                 UUID(selectors["withdrawal"])
+            op = (
+                UUID(selectors["shareOperation"])
+                if "shareOperation" in selectors
+                else None
+            )
             query = AuthorizationQuery.model_validate(filters)
         except (ValueError, ValidationError):
             raise NotFoundError() from None
+        if op:
+            if "withdrawal" in selectors or selectors.get("view") == "reads":
+                raise NotFoundError()
+            async with get_postgres().session_factory() as db:
+                row = (
+                    await db.execute(
+                        text("""
+                    SELECT share_id,revision FROM knowledge_share
+                     WHERE operation=:op AND sender=:actor AND action<>'upstream'
+                """),
+                        dict(op=op, actor=p.subject),
+                    )
+                ).one_or_none()
+            if not row:
+                raise NotFoundError()
+            return selected(f"{op}/{row.revision}", "authorization", row.share_id, None)
         if not query.authorization_id:
             return Snapshot("consents")
         async with get_postgres().session_factory() as db:

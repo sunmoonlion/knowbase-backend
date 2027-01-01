@@ -94,7 +94,7 @@ class Entry(Strict):
     operation: UUID | None
     rule: str | None
     renditions: list[PinnedRendition]
-    transfer: Literal["denied", "unverified"]
+    transfer: Literal["denied", "permitted", "unverified"]
     current: Literal["active", "scheduled", "unverified", "ended", "expired"]
     until: datetime | None
     missing: bool

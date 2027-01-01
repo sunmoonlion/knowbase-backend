@@ -1,6 +1,7 @@
 """Knowledge domain extension for the shared durable task runtime."""
 
 import uuid
+from functools import partial
 
 from app.infrastructure.messaging.durable_tasks import Handler
 
@@ -30,10 +31,12 @@ def get_delivery_handlers() -> dict[str, Handler]:
     from app.infrastructure.messaging.reading_inbox import notify
     from app.infrastructure.repositories import standard_batches as batches
     from app.infrastructure.repositories.reading_corrections import NOTIFY
+    from app.infrastructure.repositories.sharing import NOTIFY as SHARE
 
     return {
         "knowledge.ingest.v1": ingest,
-        NOTIFY: notify,
+        NOTIFY: partial(notify, source="correction"),
+        SHARE: partial(notify, source="sharing"),
         batches.DISPATCH: batches.dispatch,
         batches.CALCULATE: batches.calculate,
     }

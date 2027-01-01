@@ -36,6 +36,7 @@ RETURN_FIELDS = {
         "version_no",
         "view",
         "withdrawal",
+        "shareOperation",
         "authorization_id",
         "kind",
         "state",
@@ -69,6 +70,16 @@ def web_return(value: str, fallback: str) -> str:
     params = [(k, v) for k, v in entries if k in fields]
     loc = dict(params)
     if page in {"library", "upload", "resume", "settings"} and len(loc) != len(params):
+        return parsed.path
+    if (
+        page == "consents"
+        and "shareOperation" in loc
+        and (
+            len(loc) != len(params)
+            or "withdrawal" in loc
+            or not UUID_PATH.fullmatch(loc["shareOperation"])
+        )
+    ):
         return parsed.path
     if page == "settings" and not UUID_PATH.fullmatch(
         loc.get("preferenceOperation", "")

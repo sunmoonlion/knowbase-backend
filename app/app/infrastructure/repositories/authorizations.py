@@ -90,7 +90,7 @@ WITH sources AS (
             AND m.binding->>'material_id'=i.item_id::text
             AND m.binding->>'version_no'=i.version_no::text
    WHERE :view IN ('issued','audit') AND g.beneficiary=:subject
-), scoped AS (
+), records AS (
   SELECT s.*,
        coalesce((
          SELECT jsonb_agg(jsonb_build_object(
@@ -120,6 +120,42 @@ WITH sources AS (
           concat_ws('.',s.kind,s.authorization_id,s.material_id,s.version_no,
                     s.method->'path'->-1->>'call_id') AS key
      FROM sources s LEFT JOIN user_data_item a ON a.id=s.material_id
+  UNION ALL
+  SELECT c.share_id,'sharing',CASE WHEN visible THEN v.item_id END,v.version_no,
+         'knowbase',CASE WHEN visible THEN c.terms->>'use' END,
+         CASE WHEN c.sender=:subject THEN account.username END,'sharing',
+         c.revision,CASE WHEN visible THEN c.terms->>'use' END,NULL,
+         c.decided_at,c.expires_at,CASE WHEN c.ended THEN c.decided_at END,
+         NULL,NULL,NOT valid,NULL,NULL,
+         CASE WHEN visible THEN (
+           SELECT jsonb_agg(jsonb_build_object('kind',p.key,'revision',
+                    p.value->'revision') ORDER BY p.key)
+             FROM jsonb_each(c.pins) p
+         ) ELSE '[]'::jsonb END,
+         CASE WHEN visible THEN c.title END,
+         CASE WHEN c.ended THEN 'ended' WHEN c.expires_at<=:now THEN 'expired'
+              WHEN valid THEN 'active' ELSE 'unverified' END,
+         concat_ws('.','sharing',c.share_id)
+    FROM current_share c JOIN user_data_version v ON v.id=c.edition
+    LEFT JOIN auth_user account ON account.id=c.recipient_binding AND account.active
+          AND account.surface='web' AND account.subject=c.recipient
+    CROSS JOIN LATERAL (
+      SELECT account.username IS NOT NULL AND EXISTS (
+         SELECT FROM shareable_reading r
+           WHERE r.edition=c.edition AND r.pin=c.pins->r.kind) AS valid
+    ) readiness
+    CROSS JOIN LATERAL (
+      SELECT (c.sender=:subject AND c.holding IS NOT NULL AND EXISTS(
+               SELECT FROM user_data_item i WHERE i.id=v.item_id
+                  AND i.purged_at IS NULL))
+             OR :view='audit' OR
+             (valid AND NOT c.ended AND c.expires_at>:now) AS visible
+    ) exposure
+   WHERE (:view IN ('issued','audit') AND c.sender=:subject)
+      OR (:view IN ('received','audit') AND c.recipient=:subject
+             AND account.username IS NOT NULL)
+), scoped AS (
+   SELECT * FROM records s
     WHERE (cast(:kind as text) IS NULL OR s.kind=:kind)
       AND (cast(:material as uuid) IS NULL OR s.material_id=:material)
       AND (cast(:version as int) IS NULL OR s.version_no=:version)

@@ -20,6 +20,7 @@ Kind = Literal[
     "subscription",
     "run",
     "method",
+    "sharing",
     "incubate",
     "test",
 ]

@@ -3,7 +3,15 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, column, exists, func, table, text
+from sqlalchemy import (
+    ColumnElement,
+    SQLColumnExpression,
+    column,
+    exists,
+    func,
+    table,
+    text,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.user_data import not_found
@@ -14,6 +22,13 @@ _active = table("edition_limit", column("edition"), column("facet"), column("val
 
 
 _retiring = table("retiring_edition", column("edition"), column("state"))
+
+
+_released = table("released_owner_edition", column("edition"))
+
+
+def owner_retains(edition: SQLColumnExpression[UUID]) -> ColumnElement[bool]:
+    return ~exists().where(_released.c.edition == edition)
 
 
 def covers(holding, number) -> ColumnElement[bool]:

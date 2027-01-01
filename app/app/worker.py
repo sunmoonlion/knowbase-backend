@@ -113,6 +113,7 @@ import app.tasks.library_transfers  # noqa: E402, F401
 import app.tasks.ping  # noqa: E402, F401 — register tasks
 
 import_module("app.tasks.reading_indexes")
+import_module("app.tasks.reading_inbox")
 import_module("app.tasks.organization")
 import_module("app.tasks.clearance")
 
@@ -122,6 +123,7 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.organization.advance",
         "schedule": 15.0,
     },
+    "share-receipts": {"task": "app.tasks.reading_inbox.check", "schedule": 60.0},
     "reading-indexes": {"task": "app.tasks.reading_indexes.collect", "schedule": 60.0},
     "edition-clearance": {"task": "app.tasks.clearance.advance", "schedule": 30.0},
     "durable-delivery": {"task": "app.tasks.durable_delivery.pump", "schedule": 5.0},

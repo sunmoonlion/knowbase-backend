@@ -34,11 +34,17 @@ _HISTORY = text(
       THEN coalesce(s.method->>'task_id',s.reference) END AS ref,
     s.method->'path'->-1->>'call_id' AS method_call,
     CASE WHEN s.kind='processing' OR s.purpose='processing' THEN a.kind
+         WHEN s.kind='sharing' THEN s.purpose
          WHEN s.scope IN ('format','content','self','via_expert','sale')
       THEN s.scope END AS allowed,
     s.missing OR (a.operation IS NULL AND
       (s.kind='processing' OR coalesce(s.purpose='processing',false))) AS missing,
-    s.scope AS terms,a.operation,a.rule,s.renditions,s.authorization_id AS grant_key
+    CASE WHEN s.kind='sharing' THEN (
+        SELECT CASE WHEN d.terms->>'onward'='true' THEN 'permitted' ELSE 'self' END
+          FROM knowledge_share d
+         WHERE d.share_id=s.authorization_id AND d.revision=s.revision)
+        ELSE s.scope END AS terms,a.operation,a.rule,s.renditions,
+    s.authorization_id AS grant_key
   FROM scoped s LEFT JOIN reading_attempt a ON
     EXISTS (SELECT FROM user_data_version v WHERE v.id=a.version_id
       AND v.item_id=s.material_id AND v.version_no=s.version_no)
@@ -50,21 +56,37 @@ _HISTORY = text(
   SELECT r.id,r.at,r.app,
     CASE WHEN r.operation=ANY(CAST(:content AS text[])) THEN 'read'
          WHEN r.operation='format' THEN 'format' ELSE 'check' END,
-    r.version_no,coalesce(g.current,'unverified'),g.revision,g.until,
+    r.version_no,coalesce(g.current,'unverified'),coalesce(h.revision,g.revision),
+    coalesce(h.expires_at,g.until),
     r.operation,g.basis,coalesce(g.ref,r.reading->>'task'),g.method_call,
-    CASE WHEN r.reading->>'kind' IN
+    CASE WHEN h.share_id IS NOT NULL THEN r.reading->>'reading'
+         WHEN r.reading->>'kind' IN
         ('pages','facts','run_facts','table','lines','passages','organization')
          THEN r.reading->>'kind' WHEN r.operation='process' THEN g.allowed
          ELSE r.operation END,
-    (r.version_no IS NULL OR g.id IS NULL OR g.missing),g.terms,
-    g.operation,g.rule,coalesce(g.renditions,'[]'::jsonb),g.grant_key,
+    (r.version_no IS NULL OR g.id IS NULL OR g.missing),
+    CASE WHEN h.share_id IS NULL THEN g.terms
+         WHEN h.terms->>'onward'='true' THEN 'permitted' ELSE 'self' END,
+    g.operation,g.rule,
+    CASE WHEN h.share_id IS NOT NULL THEN jsonb_build_array(
+        jsonb_build_object('kind',r.reading->>'reading','revision',
+                      r.reading->'pin'->'revision'))
+        ELSE coalesce(g.renditions,'[]'::jsonb) END,g.grant_key,
     CASE WHEN r.reader LIKE 'function:%' THEN substr(r.reader,10) ELSE r.id::text END
-  FROM user_data_read r LEFT JOIN rights g ON g.version=r.version_no AND (
+  FROM user_data_read r
+  LEFT JOIN knowledge_share h ON h.share_id::text=r.reading->>'share'
+     AND h.revision::text=r.reading->>'revision' AND h.recipient=r.reader
+     AND h.pins->(r.reading->>'reading')=r.reading->'pin'
+     AND EXISTS(SELECT FROM user_data_version v WHERE v.id=h.edition
+         AND v.item_id=r.item_id AND v.version_no=r.version_no AND v.sha256=r.sha256)
+  LEFT JOIN rights g ON g.version=r.version_no AND (
+    (g.purpose='sharing' AND h.share_id=g.id) OR
     (g.id=r.grant_id AND g.kind='binding') OR
     (r.grant_id IS NULL AND g.purpose='holding' AND g.id::text=r.reading->>'holding')
   )
   WHERE r.item_id=:material AND (r.version_no=:version OR r.version_no IS NULL)
-    AND (r.beneficiary=:subject OR (r.grant_id IS NULL AND r.reader=:subject
+    AND (h.sender=:subject OR r.beneficiary=:subject OR
+      (r.grant_id IS NULL AND r.reader=:subject
           AND (r.operation IN ('owner-download','format') OR r.reading IS NOT NULL)))
 ), filtered AS (
  SELECT * FROM evidence WHERE CAST(:by AS text) IS NULL OR
@@ -76,7 +98,8 @@ _HISTORY = text(
 )
 SELECT id,at,kind,version,app,purpose,basis,grant_key AS "authorization",
    revision,allowed,current,until,missing,operation,rule,renditions,
-   CASE WHEN terms='self' THEN 'denied' ELSE 'unverified' END AS transfer,
+   CASE WHEN terms='self' THEN 'denied' WHEN terms='permitted' THEN 'permitted'
+        ELSE 'unverified' END AS transfer,
    CASE WHEN length(ref)=36 AND ref ~ '^[0-9a-f-]+$' THEN ref
         WHEN ref IS NOT NULL
         THEN '…'||left(md5(CAST(:case AS text)||ref),10) END AS task,

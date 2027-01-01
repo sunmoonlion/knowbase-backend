@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import column, exists, select, table, text, true
+from sqlalchemy import select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto import disposal as m
@@ -18,9 +18,7 @@ from app.infrastructure.models.user_data import (
 )
 from app.infrastructure.repositories.library_folders import lock_folders
 from app.infrastructure.repositories.organization_source import lock_person
-from app.infrastructure.repositories.restrictions import usable
-
-_released = table("released_owner_edition", column("edition"))
+from app.infrastructure.repositories.restrictions import owner_retains, usable
 
 # Only category names go into an owner's response. The token binds the identities
 # and revisions, so replacing one reference with another is never a no-op.
@@ -40,6 +38,10 @@ _DEPENDENCIES = text("""
    FROM v JOIN user_data_holding h ON h.item_id=:item
      AND holding_covers(h.version_no,h.revoked_versions,v.version_no)
    WHERE h.ended_at IS NULL
+ UNION ALL
+ SELECT v.id,'sharing',concat_ws('/',s.share_id,s.revision,s.expires_at)
+   FROM v JOIN current_share s ON s.edition=v.id
+  WHERE NOT s.ended AND s.expires_at>:now
  UNION ALL
  SELECT v.id,CASE WHEN u.use LIKE 'app:%' THEN 'display'
                   WHEN u.use='market' THEN 'market'
@@ -152,8 +154,7 @@ async def inventory(
                 Version.item_id == item.id,
                 true()
                 if include_retiring
-                else usable(Version.id)
-                & ~exists().where(_released.c.edition == Version.id),
+                else usable(Version.id) & owner_retains(Version.id),
             )
             .order_by(Version.version_no)
         )
