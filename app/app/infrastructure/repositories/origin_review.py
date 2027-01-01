@@ -26,6 +26,7 @@ from app.application.errors.exceptions import (
 )
 from app.application.original_delivery import OriginalDelivery
 from app.application.upload_preparation import UploadPreparation
+from app.domain.authorizations import ACCESS_READS
 from app.domain.knowledge_identity import positions
 from app.domain.original_evidence import Origin
 from app.domain.semantic_catalog import fingerprint
@@ -92,12 +93,13 @@ async def describe_public(db: AsyncSession, row: Arrival) -> Source:
               (SELECT count(*) FROM user_data_holding h WHERE h.item_id=v.item_id
                   AND h.version_no=v.version_no AND h.ended_at IS NULL) AS refs,
               (SELECT count(*) FROM user_data_read r WHERE r.item_id=v.item_id
-                  AND r.version_no=v.version_no) AS reads
+                  AND r.version_no=v.version_no
+                  AND r.operation=ANY(CAST(:reads AS text[]))) AS reads
             FROM user_data_version v JOIN user_data_item i ON v.item_id=i.id
             WHERE v.id=:v AND i.owner_subject=:public
                AND i.disabled_at IS NULL AND i.purged_at IS NULL
         """),
-                dict(v=row.version_id, public=PUBLIC_OWNER),
+                dict(v=row.version_id, public=PUBLIC_OWNER, reads=ACCESS_READS),
             )
         ).one_or_none()
         if not related:

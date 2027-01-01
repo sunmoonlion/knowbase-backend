@@ -31,7 +31,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
-from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
+from app.domain.authorizations import (
+    ACCESS_READS,
+    AuthorizationPage,
+    AuthorizationQuery,
+)
 from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
 from app.domain.evidence_search import Lookup, SearchResult
 from app.domain.method_reads import (
@@ -195,16 +199,16 @@ class SqlUserRunRepository:
             query = self.active_use(subject, uuid.UUID(material_id), use, version_no)
             return await session.scalar(query) is not None
 
-    async def items_read(
+    async def filing_constraints(
         self,
         beneficiary: str,
         *,
         ref: str | None,
         session_window: tuple[datetime, datetime] | None,
     ) -> list[tuple[str, int]]:
-        """受益人真读过的（资料, 版本）：`ref` 下签过的授权（不论执行方、不论交还与否）
-        里读过的；加上 `session_window` 之间 knowbench 会话授权签下或读过的（会话授权
-        首读时签，签了就算读过）。版本按授权里钉的那一版。"""
+        """归档许可上限所受的版本约束，不作实际访问凭证。
+        保守纳入本单留痕、同期会话留痕和同期签出的会话授权。
+        """
         conditions = []
         if ref is not None:
             conditions.append(
@@ -1216,7 +1220,10 @@ class SqlUserRunRepository:
                 ),
             ),
         )
-        filters = [event.owner_subject == subject if as_owner else mine]
+        filters = [
+            event.operation.in_(ACCESS_READS),
+            event.owner_subject == subject if as_owner else mine,
+        ]
         if material_id:
             filters.append(event.item_id == uuid.UUID(material_id))
         if version_no is not None:

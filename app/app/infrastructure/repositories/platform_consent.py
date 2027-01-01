@@ -7,6 +7,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from sqlalchemy import exists, func, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.authorizations import ACCESS_READS
 from app.domain.platform_consent import (
     AffectedGrant,
     PlatformAction,
@@ -170,7 +171,11 @@ async def snapshot(
                 )
             )
     released = int(
-        await session.scalar(select(func.count()).where(Read.grant_id.in_(affected)))
+        await session.scalar(
+            select(func.count()).where(
+                Read.grant_id.in_(affected), Read.operation.in_(ACCESS_READS)
+            )
+        )
         or 0
     )
     in_flight = list(

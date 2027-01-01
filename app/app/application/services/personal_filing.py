@@ -261,7 +261,7 @@ class PersonalFilings:
     async def limits(
         self, subject: str, prov: dict[str, object]
     ) -> tuple[License, list[tuple[str, int]]]:
-        """Include the actual input set, reads by grant and overlapping session reads.
+        """Keep constraints from inputs, grant records and overlapping sessions.
         Missing provenance can only restrict use, never expand it.
         """
         set_id = prov.get("input_set_id")
@@ -277,7 +277,7 @@ class PersonalFilings:
         window = _task_window(prov)
         if window or grant_ref:
             pins.update(
-                await self.runs.items_read(
+                await self.runs.filing_constraints(
                     subject,
                     ref=str(grant_ref) if grant_ref else None,
                     session_window=window,

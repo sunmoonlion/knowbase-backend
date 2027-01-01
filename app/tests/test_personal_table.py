@@ -204,7 +204,7 @@ async def test_table_revision_and_credential_cannot_be_substituted(
         state["user"] = "alice"
         assert all(
             e["reading"] is None
-            for e in (await client.get(path + "/reads")).json()["items"]
+            for e in (await client.get(path + "/reads?version_no=1")).json()["items"]
         )
 
 

@@ -7,9 +7,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.library_search import ReadingKind, ShelfWindow
 from app.domain.reading_index import IndexStatus, Purpose
@@ -83,6 +84,25 @@ class ImpactRead(BaseModel):
     frozen_experts: list[str]
     # 钉住它、还在跑的授权几条
     active_grants: int
+
+
+ReceiptVersion = Annotated[str, Field(pattern=r"^(all|[1-9][0-9]{0,8})$")]
+
+
+class ReceiptPageParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    before: UUID | None = None
+    limit: int = Field(40, ge=1, le=100)
+
+
+class ReceiptQuery(ReceiptPageParams):
+    version_no: ReceiptVersion
+
+
+class PersonalReceiptQuery(ReceiptPageParams):
+    version_no: ReceiptVersion | None = None
+    material_id: UUID | None = None
 
 
 class ReadReceipt(BaseModel):

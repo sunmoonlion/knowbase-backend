@@ -267,7 +267,9 @@ async def test_shelf_detail_buttons_impact_and_delete(api):
     assert added["version_no"] == 2
     got = await client.get(f"{WEB}/materials/{material_id}/versions/1/content")
     assert got.content == CSV and got.headers["Content-Disposition"] == "attachment"
-    history = (await client.get(f"{WEB}/materials/{material_id}/reads")).json()
+    history = (
+        await client.get(f"{WEB}/materials/{material_id}/reads?version_no=1")
+    ).json()
     assert history["next_before"] is None
     reads = history["items"]
     assert reads[0]["version_no"] == 1 and reads[0]["mine"]
@@ -855,8 +857,23 @@ async def test_audit_pages_bind_equal_times_to_item_and_viewer(api, db):
             ]
         )
     url = f"{WEB}/materials/{material}/reads"
+    for path in (url, f"{WEB}/my-reads?material_id={material}"):
+        sep = "&" if "?" in path else "?"
+        for query in (
+            "",
+            "version_no=0",
+            "version_no=1.0",
+            "version=2",
+            "version_no=1&version_no=all",
+            "version_no=2&owner=bob",
+        ):
+            assert (await client.get(path + sep + query)).status_code == 422
+    by_version = await client.get(url, params={"version_no": 1, "limit": 2})
+    assert [r["version_no"] for r in by_version.json()["items"]] == [1, 1]
+    bad = {"version_no": 2, "before": by_version.json()["next_before"]}
+    assert (await client.get(url, params=bad)).status_code == 404
     receipts = []
-    params = {"limit": 100}
+    params = {"limit": 100, "version_no": "all"}
     while True:
         response = await client.get(url, params=params)
         assert response.status_code == 200, response.text[:120]
@@ -870,9 +887,11 @@ async def test_audit_pages_bind_equal_times_to_item_and_viewer(api, db):
     assert receipts == [str(UUID(int=i)) for i in range(507, 0, -1)]
     assert (await client.get(f"{WEB}/my-reads")).json()["items"] == []
     state["user"] = "bob"
-    assert (await client.get(url)).status_code == 404
+    assert (await client.get(url, params={"version_no": 1})).status_code == 404
     mine = (
-        await client.get(f"{WEB}/my-reads", params={"material_id": material})
+        await client.get(
+            f"{WEB}/my-reads", params={"material_id": material, "version_no": 2}
+        )
     ).json()
     assert len(mine["items"]) == 40 and all(
         item["mine"] and item["version_no"] == 2 for item in mine["items"]
@@ -964,7 +983,7 @@ async def test_open_same_material_by_version_checks_holding_without_reading(db, 
         state["user"] = "other"
         assert (await client.get(path + "?version_no=1")).status_code == 404
         state["user"] = "alice"
-        assert (await client.get(path + "/reads")).json()["items"] == []
+        assert (await client.get(path + "/reads?version_no=1")).json()["items"] == []
 
 
 async def test_trade_link_cannot_borrow_equal_version_from_another_purchase(db, api):
@@ -1243,9 +1262,9 @@ async def test_reader_rechecks_trade_and_redacts_positions_from_seller(
         "returned"
     ] == [2]
     state["user"] = "alice"
-    assert (await client.get(f"{WEB}/materials/{item.id}/reads")).json()["items"][0][
-        "reading"
-    ] is None
+    assert (await client.get(f"{WEB}/materials/{item.id}/reads?version_no=1")).json()[
+        "items"
+    ][0]["reading"] is None
 
 
 async def test_reader_text_is_inert_and_sheet_values_keep_source_positions(api):

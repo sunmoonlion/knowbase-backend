@@ -65,7 +65,9 @@ from app.interfaces.schemas.web_library import (
     ConfirmedConversion,
     ConversionStatus,
     ImpactRead,
+    PersonalReceiptQuery,
     ReadPage,
+    ReceiptQuery,
     UsageRead,
     WebEntryRead,
     WebHistoryEntry,
@@ -268,22 +270,39 @@ async def history(
     ]
 
 
+def _read_version(
+    request: Request,
+    window: ReceiptQuery | PersonalReceiptQuery,
+    material_id: UUID | None,
+) -> int | None:
+    # Material detail starts at the selected edition. Only the personal register
+    # can be opened with no material or version selected.
+    value = window.version_no
+    params = request.query_params
+    if (material_id and not value) or len(params) != len(params.multi_items()):
+        raise AppException(
+            code="read_scope_invalid", status_code=422, msg="Choose one receipt scope"
+        )
+    return int(value) if value and value != "all" else None
+
+
 @router.get("/materials/{material_id}/reads", response_model=ReadPage)
 async def reads(
     material_id: UUID,
     user: WebUser,
     runs: Runs,
-    before: UUID | None = None,
-    limit: int = Query(40, ge=1, le=100),
-):
+    request: Request,
+    query: Annotated[ReceiptQuery, Query()],
+) -> dict[str, object]:
     """Material detail, for the owner only."""
     return await _call(
         lambda: runs.reads(
             user.subject,
             str(material_id),
             as_owner=True,
-            before=str(before) if before else None,
-            limit=limit,
+            version_no=_read_version(request, query, material_id),
+            before=str(query.before) if query.before else None,
+            limit=query.limit,
         )
     )
 
@@ -292,20 +311,18 @@ async def reads(
 async def my_reads(
     user: WebUser,
     runs: Runs,
-    material_id: UUID | None = None,
-    version_no: int | None = Query(None, ge=1),
-    before: UUID | None = None,
-    limit: int = Query(40, ge=1, le=100),
-):
+    request: Request,
+    query: Annotated[PersonalReceiptQuery, Query()],
+) -> dict[str, object]:
     """My history in the library and in the detail of an acquired material."""
     return await _call(
         lambda: runs.reads(
             user.subject,
-            str(material_id) if material_id else None,
+            str(query.material_id) if query.material_id else None,
             as_owner=False,
-            version_no=version_no,
-            before=str(before) if before else None,
-            limit=limit,
+            version_no=_read_version(request, query, query.material_id),
+            before=str(query.before) if query.before else None,
+            limit=query.limit,
         )
     )
 

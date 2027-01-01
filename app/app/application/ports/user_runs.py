@@ -40,7 +40,7 @@ class UserRunRepository(Protocol):
         self, subject: str, material_id: str, use: str, version_no: int | None = None
     ) -> bool: ...
 
-    async def items_read(
+    async def filing_constraints(
         self,
         beneficiary: str,
         *,

@@ -157,3 +157,72 @@ async def test_authorization_reports_only_pinned_readings_for_this_version(world
     assert {
         str(r.material_id): [(v.kind, v.revision) for v in r.renditions] for r in rights
     } == {source.id: [("text", 1)], other.id: []}
+
+
+async def test_operator_access_follows_each_item_not_the_entire_review(world):
+    first, original = await world.upload(ALICE)
+    other, untouched = await world.upload(ALICE, "second.csv", CSV + b"2,2\n")
+    scope = (ALICE, "knowlab", "review", "two-pins")
+    await world.lib.consent_platform(*scope, [(first.id, 1), (other.id, 1)])
+    use = "platform:knowlab:review:two-pins"
+    grant = await world.runs.grant_by_service(
+        "knowlab",
+        "platform",
+        ALICE,
+        "two-pins/operator",
+        [item(v, "platform", use) for v in (original, untouched)],
+        reader_role="operator",
+    )
+
+    async def counts() -> dict[str, int | None]:
+        rows = (await page(world, kind="platform")).items
+        return {str(r.material_id): r.operator_reads for r in rows}
+
+    assert await counts() == {first.id: 0, other.id: 0}
+    for _ in range(2):
+        await world.runs.read("knowlab", "op-7", grant.id, first.id, 1, "content")
+    assert await counts() == {first.id: 2, other.id: 0}
+    assert (await world.runs.preview_platform(*scope)).released == 2
+    assert not (await page(world, BOB, kind="platform")).items
+
+
+async def test_legacy_check_is_evidence_not_a_delivery(world):
+    from uuid import UUID
+
+    from app.infrastructure.models.user_data import UserDataRead
+
+    asset, version = await world.upload(ALICE)
+    scope = (ALICE, "knowlab", "review", "checks")
+    await world.lib.consent_platform(*scope, [(asset.id, 1)])
+    grant = await world.runs.grant_by_service(
+        "knowlab",
+        "platform",
+        ALICE,
+        "checks/operator",
+        [item(version, "platform", "platform:knowlab:review:checks")],
+        reader_role="operator",
+    )
+    async with world.db() as db, db.begin():
+        check = UserDataRead(
+            at=grant.issued_at,
+            owner_subject=ALICE,
+            app="knowlab",
+            item_id=UUID(asset.id),
+            sha256=version.sha256,
+            version_no=1,
+            reader="op",
+            operation="check",
+            grant_id=UUID(grant.id),
+            beneficiary=ALICE,
+            reader_role="operator",
+        )
+        db.add(check)
+        await db.flush()
+        check_id = check.id
+    assert (await world.runs.preview_platform(*scope)).released == 0
+    [row] = (await page(world, kind="platform")).items
+    assert row.operator_reads == 0
+    for owner in (True, False):
+        assert not (await world.runs.reads(ALICE, asset.id, as_owner=owner))["items"]
+    async with world.db() as db:
+        assert (await db.get(UserDataRead, check_id)).operation == "check"

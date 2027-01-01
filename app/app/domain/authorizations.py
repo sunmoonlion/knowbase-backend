@@ -7,6 +7,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.domain.method_reads import MethodRead
 
+# A historical eligibility check proves no access. Format-only deliveries are
+# receipts, but must not be counted as opening the contents.
+CONTENT_READS = ("owner-download", "content", "purchase-copy", "rendition", "process")
+ACCESS_READS = (*CONTENT_READS, "format")
+
 AuthorizationKind = Literal[
     "display",
     "expert",

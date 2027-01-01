@@ -1651,7 +1651,7 @@ async def test_read_evidence_refers_only_to_the_actual_version(world, same_bytes
     await world.runs.read(
         "knowbench", "reader", grant.id, material.id, second.version_no, "content"
     )
-    assert await world.runs.runs.items_read(
+    assert await world.runs.runs.filing_constraints(
         ALICE, ref="version-evidence", session_window=None
     ) == [(material.id, second.version_no)]
 

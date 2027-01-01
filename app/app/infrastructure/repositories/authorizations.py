@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.authorizations import (
+    CONTENT_READS,
     Authorization,
     AuthorizationPage,
     AuthorizationQuery,
@@ -139,11 +140,13 @@ SELECT page.*,
             AND pin->>'version_no'=page.version_no::text
             AND pin->>'rendition_kind' IS NOT NULL
        ),'[]'::jsonb) AS renditions,
-       CASE WHEN process_key IS NOT NULL THEN (
+       CASE WHEN process_key IS NOT NULL AND page.material_id IS NOT NULL
+                 AND page.version_no IS NOT NULL THEN (
          SELECT count(*) FROM user_data_read r JOIN user_data_run_grant g ON
              g.id=r.grant_id
           WHERE g.beneficiary=:subject AND g.platform_use=page.process_key AND
-              r.reader_role='operator'
+              r.reader_role='operator' AND r.item_id=page.material_id AND
+              r.version_no=page.version_no AND r.operation=ANY(CAST(:reads AS text[]))
        ) END AS operator_reads
   FROM page ORDER BY inactive,deadline,authorization_id,key
 """
@@ -157,6 +160,7 @@ async def list_authorizations(
         _ROWS,
         dict(
             subject=subject,
+            reads=CONTENT_READS,
             view=query.view,
             kind=query.kind,
             material=query.material_id,
