@@ -342,7 +342,118 @@ async def test_preview_exercises_the_same_groups_before_and_after_release(editor
             change=draft["operation"], preview=preview["digest"], operation=str(uuid4())
         )
         assert (await c.post(BASE + "/publish", json=release)).status_code == 200
+        path = BASE + "/nodes/" + draft["node"]["code"]
+        assert (await c.get(path, params={"revision": rev})).status_code == 404
+        saved = (await c.get(path, params={"revision": rev + 1})).json()
+        assert saved["history"] == [rev + 1] and saved["impact"] == {"assigned": 0}
         published = (await c.get(BASE)).json()["example"]
         assert published["results"] == example["results"]
     assert {x["industry"] for x in published["groups"]} == {"ind_0021", "ind_0022"}
     assert len({x["specialty"] for x in published["groups"]}) == 2
+
+
+async def test_node_references_and_published_history_respect_scope_and_revision(
+    editor, db
+):
+    c, actor = editor
+    endpoint = BASE + "/nodes/"
+    bank = endpoint + "ind_0021?revision=1"
+    assert (await c.get(bank)).status_code == 403
+    await grant(db, actor.subject)
+    start = await c.get(bank)
+    assert start.status_code == 200, start.text
+    assert start.json() == {
+        "revision": 1,
+        "code": "ind_0021",
+        "history": [1],
+        "impact": {"assigned": 0, "research": 0, "requests": 0},
+    }
+    node = (await c.get(BASE)).json()["definition"]["industries"][0]
+    url = endpoint + node["code"]
+    for base in (1, 2):
+        change = {
+            **add(),
+            "base": base,
+            "node": {**node, "kind": "industry", "label": f"更名{base}"},
+        }
+        saved = await c.post(BASE + "/draft", json=change)
+        assert saved.status_code == 200, saved.text
+        preview = (await c.get(BASE + "/preview/" + change["operation"])).json()
+        detail = (await c.get(url, params={"revision": base})).json()
+        assert detail["impact"] == preview["impact"]
+        assert detail["history"] == list(range(base, 0, -1))
+        published = await c.post(
+            BASE + "/publish",
+            json={
+                "operation": str(uuid4()),
+                "change": change["operation"],
+                "preview": preview["digest"],
+            },
+        )
+        assert published.status_code == 200, published.text
+    assert (await c.get(url + "?revision=2")).json()["history"] == [2, 1]
+    assert (await c.get(url + "?revision=3")).json()["history"] == [3, 2, 1]
+    assert (await c.get(endpoint + "ind_0000?revision=1")).status_code == 404
+    actor.subject = "limited"
+    await grant(db, actor.subject, industry="ind_0021")
+    assert (await c.get(bank)).json()["impact"] == {}
+    assert await sql(db, "SELECT count(*) FROM classification_release") == 3
+
+
+async def test_branch_counts_distinct_items_and_rechecks_changed_impact(editor, db):
+    c, actor = editor
+    await grant(db, actor.subject)
+    proposal = add(parent="ind_0021")
+    draft = (await c.post(BASE + "/draft", json=proposal)).json()
+    child = draft["node"]["code"]
+
+    async def preview(operation):
+        return (await c.get(BASE + "/preview/" + operation)).json()
+
+    async def publish(view):
+        return await c.post(
+            BASE + "/publish",
+            json=dict(
+                operation=str(uuid4()), change=view["change"], preview=view["digest"]
+            ),
+        )
+
+    assert (await publish(await preview(draft["operation"]))).status_code == 200
+    nodes = (await c.get(BASE)).json()["definition"]["industries"]
+    bank = next(n for n in nodes if n["code"] == "ind_0021")
+    update = {
+        **add(),
+        "base": 2,
+        "node": {**bank, "kind": "industry", "label": "银行服务"},
+    }
+    assert (await c.post(BASE + "/draft", json=update)).status_code == 200
+    stale = await preview(update["operation"])
+    async with db() as session, session.begin():
+        await session.execute(
+            text("""
+            INSERT INTO user_data_item
+            (id, owner_subject, name, object_key, media_type, size_bytes, sha256,
+             content_origin, license, description_status, current_version, industry,
+             affiliations, classification_revision)
+            SELECT uuid_generate_v4(),'alice',name,name,'text/plain',1,repeat('a',64),
+                'upload','self','confirmed',1,:code,groups,2
+            FROM (VALUES ('child',jsonb_build_object(CAST(:code AS text),'[]'::jsonb)),
+            ('both',jsonb_build_object(CAST(:code AS text),'[]'::jsonb,
+                'ind_0021','[]'::jsonb))
+            ) AS facts(name,groups)
+        """),
+            dict(code=child),
+        )
+    fresh = await preview(update["operation"])
+    detail = (await c.get(BASE + "/nodes/ind_0021?revision=2")).json()
+    assert (
+        detail["impact"]
+        == fresh["impact"]
+        == {"research": 2, "assigned": 2, "requests": 0}
+    )
+    assert (await publish(stale)).status_code == 409
+    assert (
+        await sql(db, "SELECT count(*) FROM classification_notice WHERE revision=3")
+        == 0
+    )
+    assert (await publish(fresh)).status_code == 200

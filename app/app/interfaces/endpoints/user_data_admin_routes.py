@@ -46,6 +46,7 @@ from app.infrastructure.repositories import standard_work as sw
 from app.infrastructure.repositories.classification_admin import (
     DraftReceipt,
     Editor,
+    NodeReferences,
     Overview,
     Preview,
     Publication,
@@ -462,6 +463,15 @@ async def classification_overview(
 ) -> Overview:
     editor = await _call(lambda: Editor.open(db, user))
     return await _call(lambda: editor.overview(revision))
+
+
+@router.get("/classification/nodes/{code}")
+async def classification_node(
+    code: str, user: Viewer, db: DB, revision: int = Query(gt=0)
+) -> NodeReferences:
+    """词表维护人打开指定修订的节点，核对引用范围和已发布历史。"""
+    editor = await _call(lambda: Editor.open(db, user))
+    return await _call(lambda: editor.node(code, revision))
 
 
 @router.post("/classification/draft")

@@ -200,6 +200,9 @@ ACTIONS = {
     "classification_overview": [
         "knowbase.knowledge"
     ],
+    "classification_node": [
+        "knowbase.knowledge"
+    ],
     "classification_draft": [
         "knowbase.knowledge"
     ],
@@ -260,4 +263,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "0638f701875efd088f2980699ed2eae69ab7c9397f112b05556a38e405a8ae66"
+VERSION = "62328b4c1eb81fb2ab0e76db56dea3c13e1ef2f7371a429ea4efcf255873c18f"

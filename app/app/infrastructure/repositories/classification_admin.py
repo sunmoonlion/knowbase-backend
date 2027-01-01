@@ -5,7 +5,8 @@ from typing import TypedDict
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import (
@@ -98,6 +99,13 @@ class Overview(TypedDict):
     drafts: list[DraftRow]
     unconfirmed: int | None
     sync: list[Adoption]
+
+
+class NodeReferences(TypedDict):
+    revision: int
+    code: str
+    history: list[int]
+    impact: dict[str, int]
 
 
 class Preview(TypedDict):
@@ -342,6 +350,82 @@ class Editor:
         await self.db.commit()
         return result
 
+    async def node(self, code: str, revision: int) -> NodeReferences:
+        current = await catalog(self.db, revision=revision)
+        node = current.definition.nodes.get(code)
+        if not node:
+            raise NotFoundError()
+        # Include the initial import only for codes that existed then. Never list
+        # drafts or changes released after the snapshot being inspected.
+        collection = "industries" if isinstance(node, Industry) else "specialties"
+        introduced = (Release.revision == 1) & Release.definition[collection].contains(
+            [{"code": code}]
+        )
+        history = await self.db.scalars(
+            select(Release.revision)
+            .outerjoin(Change, Change.operation_id == Release.change_id)
+            .where(
+                Release.revision <= revision,
+                introduced | (Change.node["code"].astext == code),
+            )
+            .order_by(Release.revision.desc())
+        )
+        return NodeReferences(
+            revision=revision,
+            code=code,
+            history=list(history),
+            impact=await self._impact(current, node),
+        )
+
+    async def _impact(
+        self, current: Catalog, node: Industry | Specialty | Dimension
+    ) -> dict[str, int]:
+        # Only platform maintainers see counts. No names or remote estimates.
+        if "*" not in self.rights:
+            return {}
+        impact: dict[str, int] = {}
+        if isinstance(node, Dimension):
+            assigned = Item.attributes.op("?")(node.code)
+        else:
+            codes = (
+                current.expand((node.code,), type(node), True)
+                if node.active
+                else {node.code}
+            )
+            if isinstance(node, Industry):
+                impact["research"] = (
+                    await self.db.execute(
+                        select(func.count(Item.id)).where(
+                            Item.industry.in_(codes), Item.deleted_at.is_(None)
+                        )
+                    )
+                ).scalar_one()
+                impact["requests"] = (
+                    await self.db.execute(
+                        select(func.count())
+                        .select_from(Resolution)
+                        .where(
+                            or_(
+                                *(
+                                    Resolution.needs.contains([{"industry": key}])
+                                    for key in codes
+                                )
+                            )
+                        )
+                    )
+                ).scalar_one()
+                assigned = Item.affiliations.op("?|")(array(sorted(codes)))
+            else:
+                assigned = Item.affiliations[node.industry].op("?|")(
+                    array(sorted(codes))
+                )
+        impact["assigned"] = (
+            await self.db.execute(
+                select(func.count(Item.id)).where(Item.deleted_at.is_(None), assigned)
+            )
+        ).scalar_one()
+        return impact
+
     async def _review(self, operation: UUID) -> tuple[Change, Definition, Preview]:
         change = await self.db.get(Change, operation)
         if not change or not visible(change, self.rights):
@@ -355,42 +439,17 @@ class Editor:
         before: Industry | Specialty | Dimension | None = current.definition.nodes.get(
             code
         )
-        # No names of private assets or unverified remote counts in a preview.
-        impact: dict[str, int] = {}
-        if "*" in self.rights:
-            if head.node["kind"] == "dimension":
-                before = next(
-                    r.bind()
-                    for r in current.definition.policies.rules
-                    if r.code == code
-                )
-                assigned = Item.attributes.op("?")(code)
-            elif head.node["kind"] == "industry":
-                impact["research"] = (
-                    await self.db.execute(
-                        select(func.count(Item.id)).where(
-                            Item.industry == code, Item.deleted_at.is_(None)
-                        )
-                    )
-                ).scalar_one()
-                impact["requests"] = (
-                    await self.db.execute(
-                        select(func.count())
-                        .select_from(Resolution)
-                        .where(Resolution.needs.contains([{"industry": code}]))
-                    )
-                ).scalar_one()
-                assigned = Item.affiliations.op("?")(code)
-            else:
-                assigned = Item.affiliations.contains({head.node["industry"]: [code]})
-            impact["assigned"] = (
-                await self.db.execute(
-                    select(func.count(Item.id)).where(
-                        Item.deleted_at.is_(None), assigned
-                    )
-                )
-            ).scalar_one()
-        example = example_for(Catalog(head.base + 1, definition), code)
+        if head.node["kind"] == "dimension":
+            before = next(
+                r.bind() for r in current.definition.policies.rules if r.code == code
+            )
+        proposed = Catalog(head.base + 1, definition)
+        impact = (
+            await self._impact(current, before)
+            if before
+            else await self._impact(proposed, definition.nodes[code])
+        )
+        example = example_for(proposed, code)
         if example and (not all(example.results[:2]) or example.results[2]):
             raise ValidationError("Check affiliation rules", "classification_invalid")
         view = Preview(
