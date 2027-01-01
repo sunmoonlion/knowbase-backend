@@ -10,6 +10,7 @@ from pydantic import Field, model_validator
 from app.domain.standard_policy import Policy
 from app.domain.standard_rule import Rule, Strict, apply_rule
 from app.domain.statement_mapping import Mapped, printed_key
+from app.domain.statement_meaning import Citation
 from app.domain.user_data import refused
 from app.domain.user_facts import RawFact
 from app.domain.user_library import Description
@@ -29,6 +30,7 @@ class Edit(Strict):
     row: UUID
     table_digest: Digest
     rule: Rule
+    meaning: Citation
 
     @model_validator(mode="after")
     def check_base(self) -> Self:
@@ -46,6 +48,8 @@ class Draft(Strict):
     row: UUID
     table_digest: Digest
     rule: Rule
+    # Earlier signed receipts have no proof. They can be inspected but never used.
+    meaning: Citation | None = None
     digest: Digest
 
 

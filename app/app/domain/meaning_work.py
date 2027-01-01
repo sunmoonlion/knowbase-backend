@@ -206,6 +206,14 @@ class Snapshot(Summary):
 Issue = Literal["conflict", "review"]
 
 
+class FieldUse(Model):
+    version: UUID
+    drafts: int
+    facts: int
+    pending: int
+    sent: int
+
+
 class Impact(Model):
     current: UUID | None
     clearance: Digest | None
@@ -214,6 +222,8 @@ class Impact(Model):
     similar: list[Summary]
     affected: list[Summary]
     references: list[str]
+    usage: FieldUse | None = None
+    usage_digest: Digest | None = None
     sequence: int
     issues: list[Issue]
     digest: Digest
@@ -222,7 +232,14 @@ class Impact(Model):
         return fingerprint(
             self.model_dump(
                 mode="json",
-                exclude={"digest", "checked", "clearance", "issues", "sequence"},
+                exclude={
+                    "digest",
+                    "checked",
+                    "clearance",
+                    "issues",
+                    "sequence",
+                    "usage",
+                },
             )
         )
 
@@ -271,6 +288,7 @@ class Node(Model):
 
 
 class State(Model):
+    usage: FieldUse | None
     document: Document
     version: UUID
     revision: int

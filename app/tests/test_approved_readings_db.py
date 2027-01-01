@@ -13,12 +13,13 @@ from test_durable_delivery_db import db as db
 from test_user_facts_db import ALICE
 from test_user_facts_db import world as world
 
+from app.domain.statement_mapping import RULE
 from app.domain.user_facts import FactQuery
 from app.domain.user_library import PUBLIC_OWNER
 from app.domain.user_runs import GrantRequestItem, InputPin
 
 
-async def unapproved(db, material):
+async def unapproved(db, material, *, rule: str = "unapproved"):
     revision = uuid4()
     await sql(
         db,
@@ -40,11 +41,12 @@ async def unapproved(db, material):
          value,currency,period_end,duration,consolidation,derived_from,rule,page)
         SELECT :fact,:id,item_id,version_no,subject_code,chart_version,code,
           900000001,currency,period_end,duration,consolidation,derived_from,
-          'unapproved',page FROM user_data_fact
+          :rule,page FROM user_data_fact
          WHERE item_id=:mid AND code='IS.REVENUE'
          ORDER BY period_end DESC LIMIT 1
     """,
         fact=fact,
+        rule=rule,
         id=revision,
         mid=material.id,
     )
@@ -86,7 +88,10 @@ async def migrate(db, direction):
         await (await s.connection()).run_sync(_run, scripts, direction)
 
 
-async def test_switch_preserves_proven_history_without_sharing_another_pin(db, world):
+@pytest.mark.parametrize("rule", [RULE, "unapproved"])
+async def test_switch_preserves_proven_history_without_sharing_another_pin(
+    db, world, rule
+):
     item, v, original = await world.publish("600519.SH", 1500, 300, 1300)
     q = FactQuery(codes=("IS.REVENUE",))
     before = await world.runs.query_market(ALICE, q)
@@ -112,7 +117,7 @@ async def test_switch_preserves_proven_history_without_sharing_another_pin(db, w
             ref,
             [GrantRequestItem(pin, "public", PUBLIC_OWNER)],
         )
-    revision, other = await unapproved(db, item)
+    revision, other = await unapproved(db, item, rule=rule)
     await migrate(db, "downgrade")
     await migrate(db, "upgrade")
     assert await sql(db, "SELECT count(*) FROM approved_reading") == 1
@@ -136,7 +141,12 @@ async def test_switch_preserves_proven_history_without_sharing_another_pin(db, w
         op=uuid4(),
         id=revision,
     )
-    assert [r.rendition_no for r in await run("whole", q)] == [2]
+    if rule == RULE:
+        assert [r.rendition_no for r in await run("whole", q)] == [2]
+    else:
+        # An approved table alone cannot grant an unverified definition.
+        assert not await run("whole", q)
+        assert not await world.runs.query_market(ALICE, FactQuery(ids=(other,)))
     cited = [replace(r, reading_status="corrected") for r in before]
     assert await run("pinned", q) == cited
     assert not await run("pinned", FactQuery(ids=(other,)))

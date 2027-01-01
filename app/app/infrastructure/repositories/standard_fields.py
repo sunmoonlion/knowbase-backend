@@ -16,6 +16,7 @@ from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
 from app.domain.personal_table import TableRow
 from app.domain.security import Principal
 from app.domain.statement_mapping import proposed_code
+from app.domain.statement_meaning import Trace
 from app.domain.user_facts import Consolidation, RawFact, StandardFact
 from app.domain.user_library import PUBLIC_OWNER
 from app.infrastructure.models.user_data import ApprovedReading
@@ -25,10 +26,12 @@ from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataRendition as Table
 from app.infrastructure.models.user_data import UserDataVersion as Version
 from app.infrastructure.repositories.personal_table import table_row
+from app.infrastructure.repositories.standard_meanings import links, traces
 
 
 class Filters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    meaning: UUID | None = None
     material: UUID | None = None
     version: int | None = Field(None, ge=1, le=2147483647)
     edition: int | None = Field(None, ge=1, le=2147483647)
@@ -47,6 +50,7 @@ class Filters(BaseModel):
             "currency",
             "range",
             "ambiguous",
+            "meaning",
         ]
         | None
     ) = None
@@ -83,6 +87,7 @@ class FieldResult(BaseModel):
     currency: str
     rule: str
     chart: int
+    meaning: Trace | None
     rows: list[int]
 
 
@@ -255,7 +260,9 @@ async def _page(db: AsyncSession, found: Sequence[Evidence]) -> list[FieldRow]:
         .where(Raw.id.in_([m.raw.id for m in found]))
         .order_by(Standard.code, Standard.id)
     )
-    for index, result in values:
+    records = values.all()
+    meanings = await traces(db, {v.rule for _, v in records})
+    for index, result in records:
         known = result.chart_version == CHART_VERSION and result.code in CHART
         value = FieldResult(
             id=result.id,
@@ -266,6 +273,7 @@ async def _page(db: AsyncSession, found: Sequence[Evidence]) -> list[FieldRow]:
             currency=result.currency,
             rule=result.rule,
             chart=result.chart_version,
+            meaning=meanings.get(result.rule),
             rows=[n + 1 for n in result.derived_from],
         )
         mapped[result.rendition_id, index].append(value)
@@ -286,15 +294,31 @@ async def _page(db: AsyncSession, found: Sequence[Evidence]) -> list[FieldRow]:
 
 async def fields(db: AsyncSession, actor: Principal, q: Filters) -> FieldPage:
     query = readable(actor)
+    if q.meaning:
+        if actor.roles != ("knowbase.standards",):
+            raise ForbiddenError()
+        refs = links([q.meaning])
+        query = query.where(
+            Raw.id.in_(select(refs.c.origin))
+            | exists(
+                select(Standard.id).where(
+                    Standard.rendition_id == Raw.rendition_id,
+                    Standard.item_id == Raw.item_id,
+                    Standard.version_no == Raw.version_no,
+                    Standard.derived_from.contains(func.to_jsonb(Raw.ordinal)),
+                    Standard.rule.in_(select(refs.c.rule)),
+                )
+            )
+        )
     if q.material:
         query = query.where(Item.id == q.material)
     if q.version:
         query = query.where(Version.version_no == q.version)
-    else:
+    elif not q.meaning:
         query = query.where(Version.version_no == Item.current_version)
     if q.edition:
         query = query.where(Table.rendition_no == q.edition)
-    else:
+    elif not q.meaning:
         query = query.where(ApprovedReading.current)
     if q.name:
         query = query.where(Item.name.icontains(q.name, autoescape=True))

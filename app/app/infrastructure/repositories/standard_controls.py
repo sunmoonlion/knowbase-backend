@@ -21,6 +21,7 @@ from app.domain.standard_release import (
 from app.domain.standard_trial import Draft
 from app.domain.user_data import conflict
 from app.domain.user_library import PUBLIC_OWNER
+from app.infrastructure.repositories import standard_meanings
 from app.infrastructure.repositories import standard_rollback as rollback
 from app.infrastructure.repositories import standard_work as work
 from app.infrastructure.repositories.standard_batches import CALCULATE, request_batch
@@ -113,12 +114,7 @@ TASKS = """
 """
 
 
-async def progress(
-    db: AsyncSession, actor: Principal, publication: UUID, offset: int
-) -> Progress:
-    # Match the displayed counters and items, including under concurrent dispatch.
-    await work.authority(db, actor)
-    # Readers and workers both take the source before the batch row.
+async def published_draft(db: AsyncSession, publication: UUID) -> Draft:
     data = await db.scalar(
         text("""
         SELECT w.receipt FROM standard_publication p JOIN standard_work w
@@ -128,7 +124,16 @@ async def progress(
     )
     if not data:
         raise NotFoundError()
-    change = Draft.model_validate(data)
+    return Draft.model_validate(data)
+
+
+async def progress(
+    db: AsyncSession, actor: Principal, publication: UUID, offset: int
+) -> Progress:
+    # Match the displayed counters and items, including under concurrent dispatch.
+    await work.authority(db, actor)
+    # Readers and workers both take the source before the batch row.
+    change = await published_draft(db, publication)
     try:
         await work.source(db, actor, change.row)
     except NotFoundError:
@@ -161,13 +166,22 @@ async def progress(
         .all()
     )
     items = [Calculation.model_validate(r) for r in rows[:20]]
-    if current.paused or current.reversed_by or not current.can_control:
+    available = bool(
+        change
+        and not current.reversed_by
+        and standard_meanings.valid(
+            await standard_meanings.active(db), change.rule, change.meaning
+        )
+    )
+    if not available or current.paused or not current.can_control:
         items = [r.model_copy(update=dict(can_retry=False)) for r in items]
     return Progress(
         **current.model_dump(),
         items=items,
         more=len(rows) > 20,
         rule=change.rule if change else None,
+        meaning=change.meaning if change else None,
+        available=available,
         row=change.row if change else None,
     )
 
@@ -191,6 +205,8 @@ async def validate(
     failed_reason = None
     if current.reversed_by or current.last != cmd.expected:
         raise conflict("standard_changed", "The batch has changed")
+    if cmd.action in ("resume", "retry"):
+        await standard_meanings.verify(db, await published_draft(db, cmd.publication))
     if cmd.action == "retry":
         row = (
             await db.execute(
@@ -235,7 +251,7 @@ async def control(db: AsyncSession, actor: Principal, cmd: Control) -> ControlRe
         return saved
     release, _ = await validate(db, actor, cmd)
     verification = await verify_parties(db, actor, release, "publish")
-    await db.execute(text("SELECT pg_advisory_xact_lock(4912,1)"))
+    await lock_policy(db, writing=True)
     if saved := await prior():
         return saved
     release, reason = await validate(db, actor, cmd)

@@ -8,7 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.standard_release import Release, Target
 from app.infrastructure.messaging.durable_tasks import enqueue_task
 from app.infrastructure.repositories.standard_recalculation import Task, recalculate
-from app.infrastructure.repositories.statement_tables import advance, lock_policy
+from app.infrastructure.repositories.statement_tables import (
+    advance,
+    lock_policy,
+    policy,
+)
 
 DISPATCH = "standard.dispatch.v1"
 CALCULATE = "standard.recalculate.v1"
@@ -83,6 +87,17 @@ async def dispatch(db: AsyncSession, payload: dict[str, str]) -> None:
     """),
         dict(p=publication),
     ):
+        return
+    current = await policy(db)
+    if not any(e.operation == publication and e.available for e in current.rules):
+        await db.execute(
+            text("""
+            UPDATE standard_recalculation SET state='superseded',
+               reason='rule_changed',completed_at=clock_timestamp()
+             WHERE publication=:p AND state='pending'
+        """),
+            dict(p=publication),
+        )
         return
     batch = await db.execute(
         text("""

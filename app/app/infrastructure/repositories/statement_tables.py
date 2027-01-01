@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.standard_policy import Effective, Policy, revision
-from app.domain.standard_rule import Rule
+from app.domain.standard_trial import Draft
 from app.domain.statement_mapping import RULE, Mapped
 from app.domain.user_data import not_found
 from app.domain.user_facts import RawFact
@@ -19,6 +19,7 @@ from app.infrastructure.models.user_data import (
     UserDataRendition,
     UserDataVersion,
 )
+from app.infrastructure.repositories import standard_meanings
 
 
 async def current_rule(db: AsyncSession) -> str:
@@ -40,14 +41,26 @@ async def advance(db: AsyncSession, operation: uuid.UUID, previous: str) -> None
 async def policy(db: AsyncSession) -> Policy:
     rows = await db.execute(
         text("""
-        SELECT p.operation,w.receipt->'rule' AS rule
+        SELECT p.operation,w.receipt
         FROM standard_publication p JOIN standard_work w ON w.operation=p.change
         JOIN standard_revision_log l ON l.operation=p.operation
         WHERE p.reversed_by IS NULL ORDER BY l.serial
     """)
     )
-    entries = tuple(Effective(r.operation, Rule.model_validate(r.rule)) for r in rows)
-    return Policy(await current_rule(db), entries)
+    entries: list[Effective] = []
+    items = rows.all()
+    if items:
+        live = await standard_meanings.active(db)
+        for operation, receipt in items:
+            draft = Draft.model_validate(receipt)
+            entries.append(
+                Effective(
+                    operation,
+                    draft.rule,
+                    standard_meanings.valid(live, draft.rule, draft.meaning),
+                )
+            )
+    return Policy(await current_rule(db), tuple(entries))
 
 
 async def for_item(db: AsyncSession, item: UserDataItem) -> Policy:
@@ -56,10 +69,17 @@ async def for_item(db: AsyncSession, item: UserDataItem) -> Policy:
     return Policy()
 
 
-async def lock_policy(db: AsyncSession) -> None:
+async def lock_policy(db: AsyncSession, *, writing: bool = False) -> None:
     # Writers of drafts/releases take the exclusive counterpart before reading
     # the affected set. No arriving or recomputed table can cross that boundary.
-    await db.execute(text("SELECT pg_advisory_xact_lock_shared(4912,1)"))
+    await db.execute(text("SELECT pg_advisory_xact_lock_shared(4909,3)"))
+    await db.execute(
+        text(
+            "SELECT pg_advisory_xact_lock(4912,1)"
+            if writing
+            else "SELECT pg_advisory_xact_lock_shared(4912,1)"
+        )
+    )
 
 
 async def insert_reading(

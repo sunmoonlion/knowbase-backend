@@ -903,6 +903,7 @@ class UserDataFact(Base):
     page: Mapped[int | None] = mapped_column(Integer)
 
     __table_args__ = (
+        Index("ix_user_data_fact_rule", "rule"),
         Index("ix_user_data_fact_rendition", "rendition_id"),
         Index("ix_user_data_fact_subject_code", "subject_code", "code", "period_end"),
         Index("ix_user_data_fact_code_period", "code", "period_end"),

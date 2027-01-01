@@ -20,20 +20,15 @@ from app.domain.semantic_catalog import CatalogConflict, fingerprint, normalize_
 from app.infrastructure.models.semantic_catalog import SemanticConcept
 from app.infrastructure.repositories.classification import catalog
 from app.infrastructure.repositories.meaning_access import Access, permissions
+from app.infrastructure.repositories.meaning_releases import HEADERS, TABLES, released
 from app.infrastructure.repositories.semantic_catalog import SemanticCatalogRepository
+from app.infrastructure.repositories.standard_references import usage
 
-_HEADERS = """
- SELECT a.operation,v.batch,v.code,v.context,v.version,v.term,v.revision,
-        v.kind,v.document->>'name' AS name,v.digest,a.action,a.created_at
-"""
-_TABLES = """
- FROM semantic_action a JOIN semantic_revision v ON v.version=a.version
-"""
 _RECEIPT = (
-    _HEADERS
+    HEADERS
     + """,v.document,a.reason,a.actor,a.base,a.preview AS impact,
      p.sequence,p.digest AS manifest """
-    + _TABLES
+    + TABLES
     + """
  LEFT JOIN semantic_publication p ON p.event=a.operation
  WHERE v.context=ANY(CAST(:contexts AS varchar[]))
@@ -56,7 +51,7 @@ def summary(item: m.Summary) -> m.Summary:
 @dataclass(frozen=True)
 class Workspace:
     db: AsyncSession
-    actor: str
+    user: Principal
     scopes: dict[str, Access]
 
     @classmethod
@@ -67,7 +62,7 @@ class Workspace:
             # Serialize preview checks, operation numbers, edits and release sequence.
             await db.execute(text("SELECT pg_advisory_xact_lock(4909,3)"))
         allowed = await permissions(db, user, write=write, governance=True)
-        return cls(db, user.subject, {a.origin.context: a for a in allowed.values()})
+        return cls(db, user, {a.origin.context: a for a in allowed.values()})
 
     async def sources(self, focus: m.Anchor | None) -> list[m.Source]:
         visible = [
@@ -139,8 +134,8 @@ class Workspace:
     async def history(self, record: m.Receipt) -> list[m.Summary]:
         rows = await self.db.execute(
             text(
-                _HEADERS
-                + _TABLES
+                HEADERS
+                + TABLES
                 + """
           WHERE v.context=:ctx AND v.term=:term ORDER BY a.step DESC
         """
@@ -157,7 +152,7 @@ class Workspace:
              JOIN semantic_revision v USING(version)
               WHERE v.term=:term AND a.action IN ('save','submit') AND a.actor=:actor)
         """),
-            dict(term=record.term, actor=self.actor),
+            dict(term=record.term, actor=self.user.subject),
         )
         result: list[m.Action] = []
         action = record.action
@@ -192,8 +187,8 @@ class Workspace:
           WHERE v.context=ANY(CAST(:contexts AS varchar[]))
           ORDER BY v.term,v.revision DESC,a.step DESC)
         """
-            + _HEADERS
-            + _TABLES
+            + HEADERS
+            + TABLES
             + """
           JOIN heads h ON h.operation=a.operation
           WHERE (CAST(:kind AS text) IS NULL OR v.kind=:kind)
@@ -227,27 +222,7 @@ class Workspace:
     async def released(self, context: str) -> list[m.Snapshot]:
         if context not in self.scopes:
             raise ForbiddenError()
-        # A retired version must not resurrect its predecessor.
-        rows = await self.db.execute(
-            text(
-                """
-           WITH newest AS (
-             SELECT DISTINCT ON (v.term) a.operation
-             FROM semantic_publication p JOIN semantic_action a ON a.operation=p.event
-             JOIN semantic_revision v USING(version)
-             WHERE p.context=:ctx ORDER BY v.term,v.revision DESC,p.sequence DESC)
-        """
-                + _HEADERS
-                + ",v.document"
-                + _TABLES
-                + """
-          JOIN newest n ON n.operation=a.operation
-          WHERE a.action='publish' ORDER BY v.kind,v.term
-        """
-            ),
-            dict(ctx=context),
-        )
-        return [m.Snapshot.model_validate(r) for r in rows.mappings()]
+        return await released(self.db, context)
 
     async def states(
         self, current: m.Receipt, enabled: dict[UUID, m.Snapshot]
@@ -265,12 +240,17 @@ class Workspace:
             dict(ctx=current.context, term=current.term),
         )
         result: list[m.State] = []
-        for revision, version, op, seq, manifest, digest, doc in rows:
+        entries = rows.all()
+        uses = await usage(
+            self.db, self.user, current.context, [r.version for r in entries]
+        )
+        for revision, version, op, seq, manifest, digest, doc in entries:
             if fingerprint(manifest) != digest:
                 raise ServiceUnavailableError(code="catalog_unavailable")
             state = m.State.model_validate(
                 dict(
                     revision=revision,
+                    usage=uses[version][0] if version in uses else None,
                     version=version,
                     operation=op,
                     sequence=seq,

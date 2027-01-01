@@ -124,7 +124,7 @@ async def recalculate(db: AsyncSession, task: Task) -> Outcome:
         return Outcome("failed", "original_rows")
     current = await policy(db)
     entry = next((r for r in current.rules if r.operation == task.publication), None)
-    if not entry:
+    if not entry or not entry.available:
         return Outcome("superseded", "rule_changed")
     now = datetime.now(UTC)
     template = Rendition(

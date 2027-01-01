@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from standard_staff_stub import registry as registry
 from test_classification_admin import editor as editor
 from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
@@ -21,7 +22,6 @@ from test_standard_publication_db import (
     step,
 )
 from test_standard_release_db import RELEASE
-from test_standard_release_db import registry as registry
 from test_standard_work_db import submit
 from test_user_facts_db import world as world
 

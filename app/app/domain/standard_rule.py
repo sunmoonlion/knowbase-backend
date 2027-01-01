@@ -146,7 +146,13 @@ def targets(statement: str) -> list[str]:
 
 
 def apply_rule(
-    rule: Rule, revision: str, raw: list[RawFact], doc: Description, prior: Mapped
+    rule: Rule,
+    revision: str,
+    raw: list[RawFact],
+    doc: Description,
+    prior: Mapped,
+    *,
+    available: bool = True,
 ) -> Mapped:
     """Replace only the same observation. Competing evidence never wins by order."""
     groups: dict[tuple[date | None, str | None], dict[str, list[int]]] = defaultdict(
@@ -170,13 +176,18 @@ def apply_rule(
         participants = tuple(i for k in keys for i in bucket.get(k, ()))
         if not bucket.get(keys[0]):
             continue
-        if any(len(v) > 1 for v in bucket.values()):
+        if not available:
+            result = "meaning"
+        elif any(len(v) > 1 for v in bucket.values()):
             result = "ambiguous"
         elif len(bucket) != len(keys):
             result = "source"
         else:
             result = rule.calculate(raw, doc, participants, revision)
-        if previous and previous.derived_from == participants:
+        if previous and (not available or previous.derived_from == participants):
+            if not available:
+                for index in previous.derived_from:
+                    issues[index] = "meaning"
             del facts[dest]
         elif previous and isinstance(result, StandardFact):
             result = "ambiguous"
@@ -185,7 +196,7 @@ def apply_rule(
                 issues[index] = "ambiguous"
         if isinstance(result, str):
             for index in participants:
-                if issues.get(index) == "unmapped" or len(keys) == 1:
+                if not available or issues.get(index) == "unmapped" or len(keys) == 1:
                     issues[index] = result
         else:
             facts[dest] = result

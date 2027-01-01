@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 import test_user_facts_db as facts
 from sqlalchemy.exc import DBAPIError
+from standard_staff_stub import registry as registry
 from test_classification_admin import editor as editor
 from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
@@ -19,9 +20,6 @@ from test_standard_release_db import (
     impact,
     operator,
     proposed,
-)
-from test_standard_release_db import (
-    registry as registry,
 )
 from test_standard_work_db import RECEIPT, SAVE, TRY, counts, submit, trial
 from test_user_facts_db import world as world
@@ -404,7 +402,7 @@ async def test_new_independent_publication_invalidates_preview_and_survives_roll
     user.subject = "editor"
     other, _, table = await world.publish("600085.SH", 1500, 300, 1300)
     [row] = (await client.get(FIELDS, params=dict(material=other.id))).json()["rows"]
-    rule = (await client.get(RECEIPT + first["draft"])).json()["rule"]
+    change = (await client.get(RECEIPT + first["draft"])).json()
     modified = await submit(
         client,
         SAVE,
@@ -414,7 +412,8 @@ async def test_new_independent_publication_invalidates_preview_and_survives_roll
             row=row["raw"]["id"],
             base=first["revision"],
             table_digest=table.sha256,
-            rule=rule | dict(subject="600085.SH"),
+            meaning=change["meaning"],
+            rule=change["rule"] | dict(subject="600085.SH"),
         ),
     )
     assert (await submit(client, TRY, trial(modified)))["passed"]
@@ -488,3 +487,75 @@ async def test_progress_cannot_block_a_consumer_while_waiting_for_its_source(
     finally:
         proceed.set()
         await pending
+
+
+@pytest.mark.parametrize("when", ["pending", "sent", "applied"])
+async def test_withdraw_axis_stops_future_effects_without_replacing_the_receipt(
+    editor, db, world, monkeypatch, registry, when
+):
+    from test_meaning_work import WORK, act, commit_body, decide, inspect
+
+    client, user = editor
+    command = await approved(editor, db, world, monkeypatch, all_subjects=True)
+    release = await submit(client, RELEASE, command)
+    shown = await progress(client, release)
+    assert shown["available"]
+    pin = shown["meaning"]
+    axis = pin["dimensions"][0]["axis"]
+    event = await sql(
+        db,
+        "SELECT operation FROM semantic_action WHERE action='publish' AND version=:v",
+        v=axis,
+    )
+    source = (await client.get(WORK + "/" + str(event))).json()
+    change = decide(source, "block")
+    first = await commit_body(client, change)
+    if when != "pending":
+        await step(db, DISPATCH)
+        assert (await client.post(WORK, json=first)).status_code == 409
+    if when == "applied":
+        await step(db, CALCULATE)
+    preview = await inspect(client, change)
+    assert preview["usage"] == dict(
+        version=axis,
+        drafts=1,
+        facts=int(when == "applied"),
+        pending=int(when == "pending"),
+        sent=int(when == "sent"),
+    )
+    before = await counts(db)
+    blocked = await act(client, change)
+    assert blocked["impact"]["usage_digest"] == preview["usage_digest"]
+    assert await counts(db) == before
+    assert not (await progress(client, release))["available"]
+    if when != "applied":
+        await step(db, DISPATCH if when == "pending" else CALCULATE)
+        assert not await message(db, CALCULATE)
+        assert (await progress(client, release))["superseded"] == 1
+        assert await counts(db) == before
+    else:
+        desk = (await client.get(WORK, params={"operation": event})).json()
+        assert desk["states"][0]["usage"] == preview["usage"]
+        links = {"status": "all", "meaning": axis}
+        result = await client.get(FIELDS, params=links)
+        assert result.status_code == 200, result.text
+        rows = result.json()["rows"]
+        assert len(rows) == 2
+        [fact] = [v for row in rows for v in row["results"]]
+        assert fact["meaning"]["pin"] == pin and not fact["meaning"]["available"]
+        assert fact["value"].startswith("15000000")
+        assert not await world.runs.query_market("alice", FactQuery(ids=(fact["id"],)))
+        user.roles = ("knowbase.intake",)
+        assert (await client.get(FIELDS, params=links)).status_code == 403
+        user.roles = ("knowbase.standards",)
+    query = FactQuery(codes=("IS.REVENUE",))
+    rows = await world.runs.query_market("alice", query)
+    assert len(rows) == 1 and rows[0].period_end.year == 2024
+    _, _, new = await world.publish("600060.SH", 2300, 40, 2100)
+    assert new.detail["mapping_issues"]["meaning"] == 1
+    assert len(await world.runs.query_market("alice", query)) == 2
+    await sql(db, "UPDATE user_data_item SET disabled_at=now()")
+    assert not (await client.get(WORK, params={"operation": event})).json()["states"][
+        0
+    ]["usage"]
+    assert (await client.get(WORK + "/" + blocked["operation"])).json() == blocked

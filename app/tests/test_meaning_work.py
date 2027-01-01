@@ -3,12 +3,12 @@
 import asyncio
 from uuid import uuid4
 
+from standard_staff_stub import registry as registry
 from test_classification_admin import editor as editor
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
 from test_meaning_import import BASE as IMPORTS
 from test_meaning_import import confirm, preview, standard
-from test_standard_release_db import registry as registry
 
 WORK = "/api/admin/v1/user-data/meaning-work"
 

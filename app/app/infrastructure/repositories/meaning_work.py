@@ -22,6 +22,7 @@ from app.domain.semantic_catalog import CatalogConflict, fingerprint
 from app.infrastructure.external.standard_staff import check_staff, require_separation
 from app.infrastructure.repositories.classification import catalog
 from app.infrastructure.repositories.meaning_desk import Workspace, stale, summary
+from app.infrastructure.repositories.standard_references import usage
 from app.infrastructure.semantic_foundation import approved_index
 
 DOCUMENT = TypeAdapter(m.Document)
@@ -219,7 +220,20 @@ async def inspect(
     """),
         dict(ctx=source.context),
     )
+    relevant = (
+        head.version
+        if head and change.action in ("retire", "block")
+        else prior.version
+        if prior
+        else None
+    )
+    uses = await usage(
+        work.db, work.user, source.context, [relevant] if relevant else []
+    )
+    affected, stamp = uses.get(relevant, (None, None)) if relevant else (None, None)
     impact = m.Impact(
+        usage=affected,
+        usage_digest=stamp,
         current=prior.version if prior else None,
         dependencies=[summary(visible[k]) for k in doc.dependencies() if k in visible],
         similar=await peers(work, source, doc, term, editing=change.action == "save"),
@@ -236,7 +250,7 @@ async def inspect(
             issues.append("review")
     digest = fingerprint(
         [
-            work.actor,
+            work.user.subject,
             origin.permission,
             source.digest,
             change.model_dump(mode="json"),
@@ -270,7 +284,7 @@ async def receipt(
     ).one_or_none()
     if not row:
         return None
-    if row.actor != work.actor or row.request_digest != digest:
+    if row.actor != work.user.subject or row.request_digest != digest:
         raise stale()
     result = await work.read(command.operation)
     access = work.scopes[result.context]
@@ -354,12 +368,12 @@ async def save(
             op=op,
             version=version,
             base=change.base,
-            actor=work.actor,
+            actor=work.user.subject,
             mandate=access.mandate,
             action=change.action,
             reason=change.reason,
             digest=digest,
-            preview=impact.model_dump_json(),
+            preview=impact.model_dump_json(exclude={"usage"}),
         ),
     )
     if head and change.action in EVENTS:

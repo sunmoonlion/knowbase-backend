@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
-from app.domain.chart_of_accounts import CHART, standard_unit
+from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
 from app.domain.evidence_search import Lookup, SearchResult
 from app.domain.method_reads import (
     MethodRead,
@@ -608,6 +608,16 @@ class SqlUserRunRepository:
                 UserDataItem.subject_code, table.period_end.desc(), table.id
             )
         async with self._sessions()() as session:
+            if query.layer == "standard":
+                await statement_tables.lock_policy(session)
+                releases = await statement_tables.policy(session)
+                stmt = stmt.where(
+                    UserDataFact.rule.in_(releases.permitted()),
+                    UserDataFact.chart_version == CHART_VERSION,
+                    UserDataFact.subject_code.is_not_distinct_from(
+                        UserDataItem.subject_code
+                    ),
+                )
             rows = await session.execute(stmt.limit(query.limit))
             out: list[FactRow] = []
             for fact, item, rendition, disclosed, status in rows.all():

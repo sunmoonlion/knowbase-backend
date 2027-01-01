@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.statement_meaning import Trace
 from app.domain.statement_quality import Check
 
 
@@ -57,6 +58,7 @@ class TableRow(BaseModel):
     cell: str | None = None
     rule: str | None = None
     chart_version: int | None = None
+    meaning: Trace | None = None
 
 
 class TablePage(BaseModel):

@@ -9,6 +9,7 @@ from pydantic import Field, StrictBool, model_validator
 
 from app.domain.standard_rule import Rule, Strict
 from app.domain.standard_trial import Digest, Version
+from app.domain.statement_meaning import Citation
 
 
 class Reference(Strict):
@@ -144,6 +145,8 @@ class Calculation(Strict):
 class Progress(Summary):
     row: UUID | None
     rule: Rule | None
+    meaning: Citation | None
+    available: bool
     items: list[Calculation]
     more: bool
 

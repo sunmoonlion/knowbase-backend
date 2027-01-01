@@ -3,15 +3,21 @@
 import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
+from typing import TypedDict
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from standard_staff_stub import registry_service
 from test_classification_admin import editor as editor
 from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
 from test_durable_delivery_db import db as db
+from test_meaning_work import paper, publish, setup_source
 from test_standard_fields_db import BASE, FIELDS, correct, issue
+from test_user_facts_db import World
 from test_user_facts_db import world as world
 
 from app.domain.standard_trial import Edit
@@ -26,19 +32,110 @@ RECEIPT = BASE + "/receipts/"
 RULES = BASE + "/rules"
 
 
-async def prepare(editor, db, world, monkeypatch):
+class RuleInput(TypedDict):
+    account_revision: str
+    account_digest: str
+    document: str
+    subject: str | None
+    statement: str
+    scope: str
+    start: str
+    until: str | None
+    except_on: list[str]
+    inputs: list[dict[str, str]]
+    target: str
+    formula: str
+    precision: int
+    reason: str
+
+
+class Pin(TypedDict):
+    version: str
+    publication: str
+    digest: str
+    role: str
+    dimensions: list[dict[str, str]]
+
+
+class Change(TypedDict):
+    operation: str
+    meaning: Pin
+    version: int
+    base: str
+    row: str
+    table_digest: str
+    rule: RuleInput
+
+
+class Sample(TypedDict):
+    values: list[str | None]
+    expected: str | None
+
+
+class TrialInput(TypedDict):
+    operation: str
+    draft: str
+    version: int
+    digest: str
+    samples: dict[str, Sample]
+    history: str
+
+
+async def prepare(
+    editor: tuple[AsyncClient, SimpleNamespace],
+    db: async_sessionmaker[AsyncSession],
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Change:
     client, user = editor
     user.roles = ("knowbase.standards",)
     issue(monkeypatch, label="本期营业收入")
     await world.publish("600519.SH", 1500, 300, 1300)
     [row] = (await client.get(FIELDS)).json()["rows"]
-    return dict(
+    with monkeypatch.context() as patch:
+        registry_service(patch)
+        source = await setup_source(editor, db)
+        role = await publish(editor, source, paper(since="2020-01-01"))
+        axis = await publish(
+            editor,
+            source,
+            paper(
+                "报表口径",
+                kind="dimension",
+                domain="合并范围",
+                comparison="exact",
+                identity=True,
+                values=["group", "parent"],
+            ),
+        )
+        term = await publish(
+            editor,
+            source,
+            paper(
+                "营业收入",
+                kind="term",
+                roles=[role["version"]],
+                dimensions=[dict(version=axis["version"], need="required")],
+            ),
+        )
+    user.subject = "editor"
+    await sql(db, "DELETE FROM standard_authority")
+    return Change(
+        meaning=Pin(
+            version=term["version"],
+            publication=term["operation"],
+            digest=term["digest"],
+            role=role["version"],
+            dimensions=[
+                dict(axis=axis["version"], field="consolidation", value="group")
+            ],
+        ),
         operation=str(uuid4()),
         version=0,
         base=RULE,
         row=row["raw"]["id"],
         table_digest=row["table_digest"],
-        rule=dict(
+        rule=RuleInput(
             account_revision=ACCOUNTS.revision,
             account_digest=ACCOUNTS.digest,
             document="annual_report",
@@ -65,8 +162,8 @@ async def allow(db, user):
     )
 
 
-def trial(draft):
-    return dict(
+def trial(draft) -> TrialInput:
+    return TrialInput(
         operation=str(uuid4()),
         draft=draft["draft"],
         version=draft["version"],
@@ -116,7 +213,7 @@ async def test_draft_and_trials_require_separate_authority_and_expectations(
         draft["draft"] == draft["operation"] == change["operation"]
         and draft["version"] == 1
     )
-    assert draft["rule"] == change["rule"]
+    assert draft["rule"] == change["rule"] and draft["meaning"] == change["meaning"]
     rules = (await client.get(RULES)).json()
     assert rules["drafts"] == [draft] and rules["can_draft"]
     assert rules["active"]["合并利润表"]["营业收入"]["code"] == "IS.REVENUE"
@@ -312,3 +409,68 @@ async def test_new_public_version_blocks_a_trial_but_keeps_the_receipt(
         "can_draft"
     ] is False
     assert await counts(db) == before
+
+
+async def test_mapping_requires_released_meaning_before_any_write(
+    editor, db, world, monkeypatch
+):
+    client, actor = editor
+    change = await prepare(editor, db, world, monkeypatch)
+    await allow(db, actor)
+    before = await counts(db)
+    old = {k: v for k, v in change.items() if k != "meaning"}
+    result = await client.post(SAVE, json=old)
+    assert result.status_code == 422, result.text
+    assert not await sql(db, "SELECT count(*) FROM standard_work")
+    assert before == await counts(db)
+
+
+async def test_pins_and_periods_are_bound_before_draft_and_trial(
+    editor, db, world, monkeypatch
+):
+    from test_meaning_work import WORK, act, decide
+
+    client, actor = editor
+    change = await prepare(editor, db, world, monkeypatch)
+    before = await counts(db)
+    options = BASE + "/choices/" + change["row"]
+    assert (await client.get(options)).json()["definitions"] == []
+    await allow(db, actor)
+    pin = change["meaning"]
+    [option] = (await client.get(options)).json()["definitions"]
+    assert option["pin"] == pin and option["role"] == "报告主体"
+    assert option["axes"] == ["报表口径"] and option["since"] == "2020-01-01"
+    dimension = pin["dimensions"][0]
+    for wrong in (
+        dict(version=pin["role"]),
+        dict(publication=str(uuid4())),
+        dict(digest="e" * 64),
+        dict(role=pin["version"]),
+        dict(dimensions=[]),
+        dict(dimensions=[dimension | {"value": "parent"}]),
+        dict(dimensions=[dimension | {"field": "duration"}]),
+        dict(dimensions=[dimension, dimension]),
+    ):
+        assert (
+            await client.post(SAVE, json=change | {"meaning": pin | wrong})
+        ).status_code == 409
+    for field, value in (("start", "2019-12-31"), ("target", "IS.TOTAL_REVENUE")):
+        assert (
+            await client.post(
+                SAVE, json=change | {"rule": change["rule"] | {field: value}}
+            )
+        ).status_code == 409
+    assert not await sql(db, "select count(*) from standard_work")
+    assert await counts(db) == before
+    draft = await submit(client, SAVE, change)
+    await sql(
+        db, "UPDATE standard_authority SET can_publish=true WHERE subject='editor'"
+    )
+    issued = (await client.get(WORK + "/" + pin["publication"])).json()
+    decision = await act(client, decide(issued, "retire"))
+    assert decision["impact"]["usage_digest"] and decision["impact"]["usage"] is None
+    assert (await client.get(options)).json()["definitions"] == []
+    assert (await client.post(TRY, json=trial(draft))).status_code == 409
+    assert (await client.get(RECEIPT + draft["operation"])).json() == draft
+    assert await sql(db, "SELECT count(*) FROM standard_work") == 1
+    assert before == await counts(db)

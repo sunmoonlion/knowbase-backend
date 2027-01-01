@@ -11,6 +11,7 @@ from app.application.dto.standard_check import Separation
 from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.domain.security import Principal
 from app.domain.semantic_catalog import fingerprint
+from app.domain.standard_policy import Policy
 from app.domain.standard_release import ControlReceipt, Release, ReviewReceipt
 from app.domain.standard_rule import Operand, targets
 from app.domain.standard_trial import (
@@ -22,9 +23,11 @@ from app.domain.standard_trial import (
     run_trial,
 )
 from app.domain.statement_mapping import ACCOUNTS, NAMES
+from app.domain.statement_meaning import Definition, definition
 from app.domain.user_data import conflict, refused
 from app.domain.user_facts import RawFact
 from app.infrastructure.models.user_data import ApprovedReading
+from app.infrastructure.repositories import standard_meanings
 from app.infrastructure.repositories.standard_fields import (
     Account,
     Evidence,
@@ -33,7 +36,11 @@ from app.infrastructure.repositories.standard_fields import (
     source,
     stored_rows,
 )
-from app.infrastructure.repositories.statement_tables import current_rule, policy
+from app.infrastructure.repositories.statement_tables import (
+    current_rule,
+    lock_policy,
+    policy,
+)
 from app.infrastructure.repositories.user_library import item_description
 
 
@@ -46,9 +53,10 @@ class Choices(BaseModel):
     base: str
     account_digest: str
     account_revision: str
-    targets: list[Account]
+    definitions: list[Definition]
     can_draft: bool
     revision: Revision | None
+    current: bool
     inputs: list[Operand]
 
 
@@ -153,16 +161,31 @@ async def selected_table(db: AsyncSession, source: Evidence) -> bool:
 
 
 async def choices(db: AsyncSession, actor: Principal, row: UUID) -> Choices:
-    granted = (await authority(db, actor)).can_draft
+    rights = await authority(db, actor)
+    granted = rights.can_draft
     evidence = await source(db, actor, row)
     selected = evidence.raw
     raw = await original(db, evidence)
+    live = (
+        await standard_meanings.active(db)
+        if granted or rights.can_review or rights.can_publish
+        else {}
+    )
+    codes = targets(selected.statement_label or "")
+    previous = await latest(db, field=row)
+    baseline = await policy(db)
     return Choices(
-        base=await current_rule(db),
+        base=baseline.base,
         account_digest=ACCOUNTS.digest,
         account_revision=ACCOUNTS.revision,
-        targets=[
-            Account.from_code(code) for code in targets(selected.statement_label or "")
+        definitions=[
+            option
+            for ref in live.values()
+            if ref.code in codes
+            if (option := definition(ref, live, evidence.item.doc_type or ""))
+            and selected.period_end
+            and (not option.since or selected.period_end >= option.since)
+            and (not option.until or selected.period_end <= option.until)
         ],
         can_draft=granted
         and await selected_table(db, evidence)
@@ -183,7 +206,16 @@ async def choices(db: AsyncSession, actor: Principal, row: UUID) -> Choices:
                 selected.consolidation,
             )
         ],
-        revision=await latest(db, field=row),
+        revision=previous,
+        current=bool(
+            previous
+            and previous.current.base == baseline.base
+            and standard_meanings.valid(
+                live, previous.current.rule, previous.current.meaning
+            )
+            and draft_digest(previous.current, evidence, baseline)
+            == previous.current.digest
+        ),
     )
 
 
@@ -274,14 +306,16 @@ async def verify(db: AsyncSession, evidence: Evidence, base: str, digest: str) -
         raise conflict("standard_changed", "Review this version and its rule again")
 
 
-def draft_digest(change: Edit | Draft, evidence: Evidence) -> str:
+def draft_digest(change: Edit | Draft, evidence: Evidence, baseline: Policy) -> str:
     return fingerprint(
         dict(
             base=change.base,
+            permitted=sorted(baseline.permitted()),
             table=change.table_digest,
             row=str(change.row),
             description=item_description(evidence.item).as_dict(),
             rule=change.rule.model_dump(mode="json"),
+            meaning=change.meaning.model_dump(mode="json") if change.meaning else None,
         )
     )
 
@@ -289,12 +323,13 @@ def draft_digest(change: Edit | Draft, evidence: Evidence) -> str:
 async def save(db: AsyncSession, actor: Principal, command: Edit) -> Draft:
     evidence = await source(db, actor, command.row)
     await verify(db, evidence, command.base, command.table_digest)
+    await standard_meanings.verify(db, command)
     current = await latest(db, field=command.row)
     if (current.current.draft if current else None) != command.draft or (
         current.current.version if current else 0
     ) != command.version:
         raise conflict("standard_changed", "Review the other editor's revision")
-    digest = draft_digest(command, evidence)
+    digest = draft_digest(command, evidence, await policy(db))
     if current and current.current.digest == digest:
         raise refused("standard_unchanged", "No change to the draft")
     inputs(
@@ -311,6 +346,7 @@ async def save(db: AsyncSession, actor: Principal, command: Edit) -> Draft:
         row=command.row,
         table_digest=command.table_digest,
         rule=command.rule,
+        meaning=command.meaning,
         digest=digest,
     )
 
@@ -318,7 +354,7 @@ async def save(db: AsyncSession, actor: Principal, command: Edit) -> Draft:
 async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> Receipt:
     # A short editorial transaction serializes revision checks, uniqueness and
     # receipts across both actions. No worker or external call runs under it.
-    await db.execute(text("SELECT pg_advisory_xact_lock(4912,1)"))
+    await lock_policy(db, writing=True)
     if not (await authority(db, actor)).can_draft:
         raise ForbiddenError()
     request = fingerprint(command.model_dump(mode="json"))
@@ -334,12 +370,14 @@ async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> R
         row = change.row
         evidence = await source(db, actor, row)
         await verify(db, evidence, change.base, change.table_digest)
+        baseline = await policy(db)
         if (
             command.version != change.version
             or command.digest != change.digest
-            or draft_digest(change, evidence) != change.digest
+            or draft_digest(change, evidence, baseline) != change.digest
         ):
             raise conflict("standard_changed", "Run examples against the current draft")
+        await standard_meanings.verify(db, change)
         result = run_trial(
             command,
             change.rule,
@@ -347,7 +385,7 @@ async def submit(db: AsyncSession, actor: Principal, command: Edit | Trial) -> R
             evidence.raw.ordinal,
             item_description(evidence.item),
             row,
-            await policy(db),
+            baseline,
         )
     await record(db, actor, result, row, request)
     await db.commit()

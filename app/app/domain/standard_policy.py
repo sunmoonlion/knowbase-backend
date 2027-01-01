@@ -25,6 +25,7 @@ def revision(operation: UUID) -> str:
 class Effective:
     operation: UUID
     rule: Rule
+    available: bool
 
 
 @dataclass(frozen=True)
@@ -32,10 +33,20 @@ class Policy:
     base: str = RULE
     rules: tuple[Effective, ...] = ()
 
+    def permitted(self) -> set[str]:
+        return {RULE, *(revision(e.operation) for e in self.rules if e.available)}
+
     def map(self, raw: list[RawFact], doc: Description) -> Mapped:
         mapped = standardize(raw, doc)
         for entry in self.rules:
-            mapped = apply_rule(entry.rule, revision(entry.operation), raw, doc, mapped)
+            mapped = apply_rule(
+                entry.rule,
+                revision(entry.operation),
+                raw,
+                doc,
+                mapped,
+                available=entry.available,
+            )
         return mapped
 
     def render(

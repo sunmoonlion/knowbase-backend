@@ -1,11 +1,11 @@
 """Rule approval covers a specific successful trial and exact affected copies."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.exc import DBAPIError
+from standard_staff_stub import registry as registry
 from test_classification_admin import editor as editor
 from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
@@ -22,10 +22,6 @@ from test_standard_work_db import (
     trial,
 )
 from test_user_facts_db import world as world
-
-from app.application.dto.standard_check import PATH, StandardCheck
-from app.application.errors.exceptions import ServiceUnavailableError
-from app.infrastructure.external import standard_staff
 
 IMPACT = BASE + "/impact/"
 REVIEW = BASE + "/reviews"
@@ -100,38 +96,6 @@ async def operator(db, user, subject="verifier", *, review=True, publish=False):
         r=review,
         p=publish,
     )
-
-
-@pytest.fixture
-def registry(monkeypatch):
-    replies = []
-
-    class Service:
-        calls = replies
-        eligible = True
-        mismatch = False
-        delay = 0
-        available = True
-
-        async def request_json(self, method, path, *, operation_id, json_body):
-            assert method == "POST" and path == PATH
-            check = StandardCheck.model_validate(json_body)
-            assert operation_id == str(check.trial)
-            replies.append(check)
-            if not self.available:
-                raise ServiceUnavailableError()
-            return dict(
-                eligible=self.eligible,
-                request="0" * 64 if self.mismatch else check.digest(),
-                revisions=list(range(1, len(check.participants) + 1))
-                if self.eligible
-                else [],
-                checked_at=datetime.now(UTC) - timedelta(seconds=self.delay),
-            )
-
-    service = Service()
-    monkeypatch.setattr(standard_staff, "service_client", lambda *args: service)
-    return service
 
 
 async def test_competing_reviews_bind_all_public_versions_and_recheck_the_scope(

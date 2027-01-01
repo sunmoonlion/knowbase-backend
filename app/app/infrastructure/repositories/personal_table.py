@@ -16,6 +16,7 @@ from app.infrastructure.models.user_data import UserDataFact as Standard
 from app.infrastructure.models.user_data import UserDataFactRaw as Raw
 from app.infrastructure.models.user_data import UserDataRendition as Rendition
 from app.infrastructure.repositories.library_search import page_window
+from app.infrastructure.repositories.standard_meanings import traces
 
 
 def table_row(row: Raw | Standard, number: int) -> TableRow:
@@ -160,6 +161,11 @@ async def query(db: AsyncSession, entry: ListedEntry, q: TableWindow) -> TablePa
         .offset(offset)
         .limit(q.limit)
     )
+    results = [table_row(row, n) for row, n in rows]
+    meanings = await traces(db, {r.rule for r in results if r.rule})
+    for result in results:
+        if result.rule:
+            result.meaning = meanings.get(result.rule)
     checks = recorded_checks(pin.detail)
     return TablePage(
         holding_id=UUID(holding),
@@ -172,7 +178,7 @@ async def query(db: AsyncSession, entry: ListedEntry, q: TableWindow) -> TablePa
         checks=checks,
         source_of=q.source_of,
         layer=q.layer,
-        rows=[table_row(row, n) for row, n in rows],
+        rows=results,
         scanned=scanned,
         total=total,
         offset=offset,

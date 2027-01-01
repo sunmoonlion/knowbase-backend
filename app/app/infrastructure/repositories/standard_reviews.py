@@ -28,6 +28,7 @@ from app.domain.statement_mapping import printed_key
 from app.domain.user_data import conflict
 from app.infrastructure.external.standard_staff import check_staff, require_separation
 from app.infrastructure.models.user_data import ApprovedReading
+from app.infrastructure.repositories import standard_meanings
 from app.infrastructure.repositories import standard_work as work
 from app.infrastructure.repositories.standard_batches import plan
 from app.infrastructure.repositories.standard_fields import (
@@ -40,7 +41,7 @@ from app.infrastructure.repositories.standard_fields import (
     source,
     source_row,
 )
-from app.infrastructure.repositories.statement_tables import lock_policy
+from app.infrastructure.repositories.statement_tables import lock_policy, policy
 from app.infrastructure.repositories.user_library import item_description
 
 
@@ -124,7 +125,8 @@ async def proposal(
         )
     evidence = await source(db, actor, change.row)
     await work.verify(db, evidence, change.base, change.table_digest)
-    if work.draft_digest(change, evidence) != change.digest:
+    await standard_meanings.verify(db, change)
+    if work.draft_digest(change, evidence, await policy(db)) != change.digest:
         raise conflict("standard_changed", "Review this source and draft again")
     return change, trial
 
@@ -323,7 +325,7 @@ async def decide(
     current = await scope(db, actor, command.draft)
     validate(current, command)
     verification = await verify_parties(db, actor, current.ref, action)
-    await db.execute(text("SELECT pg_advisory_xact_lock(4912,1)"))
+    await lock_policy(db, writing=True)
     if saved := await prior():
         return saved
     current = await scope(db, actor, command.draft)

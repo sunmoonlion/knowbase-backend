@@ -16,6 +16,7 @@ from app.infrastructure.repositories.standard_fields import (
     stored_rows,
     stored_values,
 )
+from app.infrastructure.repositories.standard_meanings import traces
 
 
 async def body(db: AsyncSession, rendition: UUID) -> TextReading | None:
@@ -54,6 +55,19 @@ async def review(
     if reading.kind == "table":
         raw, issues = await stored_rows(db, reading, item, version)
         values = await stored_values(db, reading, item, version)
+        relevant = {
+            v.rule
+            for v in values
+            if not key
+            or (
+                v.period_end == key.period_end
+                and v.consolidation == key.consolidation
+                and v.duration == key.duration
+                and v.code in key.codes
+            )
+        }
+        if any(not item.available for item in (await traces(db, relevant)).values()):
+            return "mapping", ()
         return delivery_review(reading.detail, raw, values, issues, key)
     if reading.kind == "text":
         content = await body(db, reading.id)
