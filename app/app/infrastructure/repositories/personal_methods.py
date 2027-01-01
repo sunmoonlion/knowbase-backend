@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import ScalarSelect
 
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
-from app.domain.classification import Catalog, Selection
+from app.domain.classification import Selection
 from app.domain.library_search import (
     HeldMethod,
     MethodPage,
@@ -24,6 +24,7 @@ from app.domain.personal_methods import (
     Source,
     fingerprint,
 )
+from app.domain.specialty_display import affiliation_paths
 from app.domain.user_data import conflict, refused
 from app.infrastructure.models.personal_methods import MethodClassification as Tag
 from app.infrastructure.models.personal_methods import MethodOrigin as Origin
@@ -125,24 +126,6 @@ def _assignment(row: Tag | None) -> MethodAssignment | None:
     return MethodAssignment.model_validate(row, from_attributes=True)
 
 
-def _paths(current: Catalog, groups: dict[str, list[str]]) -> list[str]:
-    def path(code: str) -> str:
-        labels = []
-        node = current.definition.nodes[code]
-        while True:
-            labels.append(node.label)
-            if node.parent is None:
-                break
-            node = current.definition.nodes[node.parent]
-        return " / ".join(reversed(labels))
-
-    return [
-        path(industry) + (" / " + path(topic) if topic else "")
-        for industry, topics in groups.items()
-        for topic in topics or [""]
-    ]
-
-
 async def author_classification(
     db: AsyncSession,
     author_operation: UUID,
@@ -217,7 +200,7 @@ async def author_classification(
                 revision=edit.expected_revision + 1,
                 classification_revision=current.revision,
                 affiliations=groups,
-                paths=_paths(current, groups),
+                paths=affiliation_paths(current, groups),
                 created_at=held.updated_at,
             )
             db.add(row)
