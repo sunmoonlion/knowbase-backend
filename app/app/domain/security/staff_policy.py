@@ -102,6 +102,22 @@ ACTIONS = {
         "knowbase.standards",
         "knowbase.knowledge"
     ],
+    "meaning_desk": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
+    "meaning_impact": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
+    "decide_meaning": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
+    "meaning_receipt": [
+        "knowbase.standards",
+        "knowbase.knowledge"
+    ],
     "public_holdings": [
         "knowbase.intake",
         "knowbase.contribution"
@@ -232,4 +248,4 @@ PAGES = {
         "knowbase.erase"
     ]
 }
-VERSION = "2e7071ebf3fc996619703a991ceb14847f3675537c9971fea4f94c01ffc4c2ce"
+VERSION = "0514cdbaed2daa560f192d2f864ea9e9bab93e8927443079527462cbfc3e3f4d"

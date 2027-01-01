@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from app.application.dto.standard_check import PATH, SCOPE, Separation, StandardCheck
 from app.application.errors.exceptions import (
     BadRequestError,
+    ForbiddenError,
     ServiceUnavailableError,
     UnauthorizedError,
 )
@@ -33,3 +34,14 @@ async def check_staff(request: StandardCheck) -> Separation:
     ):
         raise ServiceUnavailableError(code="standard_check_mismatch")
     return verdict
+
+
+def require_separation(check: StandardCheck | None, proof: Separation) -> None:
+    """Recheck the evidence after acquiring the local write lock."""
+    if (
+        not check
+        or not proof.eligible
+        or check.digest() != proof.request
+        or (datetime.now(UTC) - proof.checked_at).total_seconds() > 15
+    ):
+        raise ForbiddenError()

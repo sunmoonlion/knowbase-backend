@@ -17,10 +17,11 @@ from app.application.dto.origin_review import (
     Resolution,
     Review,
 )
-from app.application.errors.exceptions import NotFoundError
+from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain import meaning_import as mi
+from app.domain import meaning_work as mw
 from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.classification_edit import Edit, Publish
 from app.domain.security import Principal
@@ -33,6 +34,7 @@ from app.domain.standard_trial import Trial
 from app.domain.user_data import QUOTA_BYTES
 from app.domain.vocabulary import VOCAB_VERSION
 from app.infrastructure.repositories import meaning_import as imports
+from app.infrastructure.repositories import meaning_work as governance
 from app.infrastructure.repositories import semantic_directory as sd
 from app.infrastructure.repositories import standard_controls as sc
 from app.infrastructure.repositories import standard_fields as sf
@@ -45,6 +47,7 @@ from app.infrastructure.repositories.classification_admin import (
     Preview,
     Publication,
 )
+from app.infrastructure.repositories.meaning_desk import Workspace
 from app.infrastructure.repositories.origin_review import Assigned, OriginReview
 from app.infrastructure.repositories.reading_decision import (
     Accept,
@@ -271,6 +274,36 @@ async def public_holdings(
 
 # The vocabulary editor uses the same live staff checks as the other operations.
 DB = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+@router.get("/meaning-work")
+async def meaning_desk(
+    filters: Annotated[mw.Filter, Query()], user: Viewer, db: DB
+) -> mw.Desk:
+    """词表与分类按经办范围选已收条目，查当前稿、历史和处理权限。"""
+    return await (await Workspace.open(db, user)).desk(filters)
+
+
+@router.post("/meaning-work/preview")
+async def meaning_impact(change: mw.Change, user: Viewer, db: DB) -> mw.Impact:
+    """每项治理决定前对照原文、同名项、依赖和受影响的引用。"""
+    return await governance.preview(db, user, change)
+
+
+@router.post("/meaning-work")
+async def decide_meaning(command: mw.Confirm, user: Viewer, db: DB) -> mw.Receipt:
+    """维护人和复核人在原稿确认变更，发布和停用随决定登记序号。"""
+    try:
+        return await governance.decide(db, user, command)
+    except NotFoundError as exc:
+        # Losing access after preview is a rejection, not a field error.
+        raise ForbiddenError() from exc
+
+
+@router.get("/meaning-work/{operation}")
+async def meaning_receipt(operation: UUID, user: Viewer, db: DB) -> mw.Receipt:
+    """换端和中断后按原号核对当时的决定。"""
+    return await (await Workspace.open(db, user)).read(operation)
 
 
 @router.get("/meaning-imports")

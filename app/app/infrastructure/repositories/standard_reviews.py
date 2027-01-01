@@ -1,7 +1,7 @@
 """One decision per trial and complete, revalidated set of affected tables."""
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -26,7 +26,7 @@ from app.domain.standard_release import (
 from app.domain.standard_trial import Draft, TrialReceipt
 from app.domain.statement_mapping import printed_key
 from app.domain.user_data import conflict
-from app.infrastructure.external.standard_staff import check_staff
+from app.infrastructure.external.standard_staff import check_staff, require_separation
 from app.infrastructure.models.user_data import ApprovedReading
 from app.infrastructure.repositories import standard_work as work
 from app.infrastructure.repositories.standard_batches import plan
@@ -281,12 +281,7 @@ async def verify_current(
     verification: Separation,
 ) -> None:
     check = await inquiry(db, actor, ref, action)
-    if (
-        not check
-        or check.digest() != verification.request
-        or (datetime.now(UTC) - verification.checked_at).total_seconds() > 15
-    ):
-        raise ForbiddenError()
+    require_separation(check, verification)
 
 
 def validate(current: Scope, command: Review | Publication) -> None:
