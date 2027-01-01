@@ -15,7 +15,9 @@ def generated() -> Iterator[tuple[Path, str]]:
     for app in ("knowlab", "knowbench"):
         root = WORKSPACE / f"{app}-app"
         backend = root / f"{app}-backend/app"
-        target = root / f"{app}-web-frontend/app"
+        targets = [root / f"{app}-web-frontend/app"]
+        if app == "knowbench":
+            targets.append(root / "knowbench-admin-frontend/app")
         lock = {"contract": "knowbase/specialty-display/v1"}
         source = "app/domain/specialty_display.py"
         content = "#" + NOTICE + (APP / source).read_text()
@@ -27,17 +29,23 @@ def generated() -> Iterator[tuple[Path, str]]:
             "components/common/specialty-filters.tsx",
         ):
             content = "//" + NOTICE + (WEB / name).read_text()
-            yield target / name, content
+            for target in targets:
+                if "admin-frontend" in target.parent.name and name.endswith(
+                    "specialty-filters.tsx"
+                ):
+                    continue
+                yield target / name, content
             lock[name] = hashlib.sha256(content.encode()).hexdigest()
         for locale in ("zh-CN", "en"):
             path = Path("messages") / f"{locale}.json"
             labels = json.loads((WEB / path).read_text())["specialty"]
-            messages = json.loads((target / path).read_text())
-            messages["specialty"] = labels
-            yield (
-                target / path,
-                json.dumps(messages, ensure_ascii=False, indent=2) + "\n",
-            )
+            for target in targets:
+                messages = json.loads((target / path).read_text())
+                messages["specialty"] = labels
+                yield (
+                    target / path,
+                    json.dumps(messages, ensure_ascii=False, indent=2) + "\n",
+                )
             lock[f"specialty_{locale}"] = hashlib.sha256(
                 encoded(labels).encode()
             ).hexdigest()
