@@ -4,9 +4,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
-from app.application.dto.disposal import Receipt, State, Strict, Version
+from app.application.dto.disposal import Plan, Receipt, State, Step, Strict, Version
 from app.domain.user_runs import Process
 
 Basis = Literal["rights", "privacy", "safety", "retention"]
@@ -59,8 +59,63 @@ class Decline(Command):
     reason: Literal["unfounded", "insufficient"]
 
 
+SpecialEffect = Literal["erase", "release"]
+Authority = Annotated[str, Field(min_length=1, max_length=96, pattern=r"^[\w./-]+$")]
+
+
+class RequestSpecial(Command):
+    action: Literal["request_special"]
+    reason: Literal["privacy"]
+    authority: Authority
+    effect: SpecialEffect
+    until: AwareDatetime
+
+
+class Approve(Command):
+    action: Literal["approve"]
+    reason: Literal["verified", "narrowed"]
+    application: UUID
+    effect: SpecialEffect
+    until: AwareDatetime
+
+
+class Execute(Command):
+    action: Literal["execute", "resume"]
+    reason: Literal["confirmed"]
+    approval: UUID
+
+
+class ReturnSpecial(Command):
+    action: Literal["return_special"]
+    reason: Literal["insufficient", "expired", "changed"]
+
+
+class Mandate(BaseModel):
+    operation: UUID
+    authority: Authority
+    effect: SpecialEffect
+    until: AwareDatetime
+
+
+class Special(BaseModel):
+    plan: Plan
+    application: Mandate | None
+    approval: Mandate | None
+    changed: bool
+    remaining: list[Step]
+
+
 Decision = Annotated[
-    Disable | Reading | Purpose | Release | Decline, Field(discriminator="action")
+    Disable
+    | Reading
+    | Purpose
+    | Release
+    | Decline
+    | RequestSpecial
+    | Approve
+    | Execute
+    | ReturnSpecial,
+    Field(discriminator="action"),
 ]
 
 
@@ -84,6 +139,7 @@ class Workspace(BaseModel):
     record: UUID | None
     record_revision: int | None
     source: str
+    special: Special | None
 
 
 class Result(Receipt):
@@ -91,6 +147,7 @@ class Result(Receipt):
     next_case: UUID | None
     versions: list[int]
     value: str | None
+    mandate: Mandate | None
 
 
 class Update(BaseModel):
@@ -105,3 +162,4 @@ class Progress(BaseModel):
     revision: int
     state: State
     updates: list[Update]
+    steps: list[Step]

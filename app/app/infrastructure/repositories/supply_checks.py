@@ -8,9 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import AppException, NotFoundError
 from app.domain.processing_order import CopyCheck, CopyReceipt
-from app.infrastructure.repositories.clearance_steps import lock_supply, mark
+from app.infrastructure.repositories.clearance_steps import (
+    CURRENT_APPROVAL,
+    DEADLINE,
+    lock_supply,
+    mark,
+)
 
-_CHECK = """
+_CHECK = f"""
  SELECT s.operation,s.record,s.edition,s.source AS arrival,
         t.version_no,c.item_id AS material_id,t.digest,
         h.owner,h.handoff,h.origin_revision,
@@ -19,7 +24,8 @@ _CHECK = """
  JOIN disposal_case c ON c.id=s.record
  JOIN disposal_target t USING(record,edition)
  JOIN knowledge_arrival h ON h.id=s.source AND h.version_id=t.edition
- JOIN disposal_action a ON a.record=c.id AND a.state='clearing'
+ JOIN disposal_action a ON a.record=c.id AND a.state='clearing' AND a.kind<>'resume'
+ {CURRENT_APPROVAL}
  WHERE s.part='supply' AND h.realm<>'disclosure'
    AND h.owner=c.subject AND h.sha256=t.digest AND h.origin_revision IS NOT NULL
 """
@@ -29,8 +35,9 @@ async def pending(db: AsyncSession, after: UUID, limit: int) -> list[CopyCheck]:
     rows = await db.execute(
         text(
             _CHECK
-            + """
+            + f"""
       AND c.state='clearing' AND s.state='waiting'
+      AND (c.kind<>'special' OR {DEADLINE}>clock_timestamp())
       AND s.operation>:after ORDER BY s.operation LIMIT :limit
     """
         ),
@@ -70,7 +77,9 @@ async def confirm(
                     text(
                         _CHECK
                         + """
-            AND c.state='clearing' AND s.state='waiting' AND s.operation=:op
+            AND (c.state='clearing' OR
+                 (c.kind='special' AND c.state IN ('held','review','approved')))
+            AND s.state='waiting' AND s.operation=:op
         """
                     ),
                     dict(op=operation),

@@ -21,11 +21,15 @@ WITH sources AS (
          coalesce(h.version_no,v.version_no) AS version_no,
          NULL::text AS app,h.basis AS purpose,h.ref AS reference,h.basis,
          NULL::int AS revision,h.license AS scope,NULL::text AS reader_role,
-         h.created_at,NULL::timestamptz AS expires_at,h.ended_at,
+         h.created_at,NULL::timestamptz AS expires_at,
+         least(release.at,h.ended_at) AS ended_at,
          NULL::text AS process_key,NULL::jsonb AS method,false AS missing,
          NULL::timestamptz AS starts_at,NULL::text AS input_set_id
     FROM user_data_holding h
     LEFT JOIN user_data_version v ON h.item_id=v.item_id AND h.version_no IS NULL
+    LEFT JOIN released_owner_edition release ON release.item_id=h.item_id
+     AND release.version_no=coalesce(h.version_no,v.version_no)
+     AND h.id=ANY(release.holdings)
    WHERE :view IN ('received','audit') AND h.subject=:subject
   UNION ALL
   SELECT u.id,
@@ -59,7 +63,7 @@ WITH sources AS (
          (u.use LIKE 'app:%' AND (u.version_no IS NULL OR NOT EXISTS (
             SELECT 1 FROM user_data_holding h WHERE h.subject=:subject
              AND h.item_id=u.item_id AND h.ended_at IS NULL
-             AND (h.version_no IS NULL OR h.version_no=u.version_no)
+             AND holding_covers(h.version_no,h.revoked_versions,u.version_no)
          ))),
          CASE WHEN u.use LIKE 'subscription:%' THEN
            cast(u.scope->>'starts_on' as date)::timestamp AT TIME ZONE 'UTC' END,NULL
@@ -103,7 +107,7 @@ WITH sources AS (
                          AND (a.owner_subject=:subject OR EXISTS (
                            SELECT 1 FROM user_data_holding h WHERE h.subject=:subject
                              AND h.item_id=a.id AND h.ended_at IS NULL
-                             AND (h.version_no IS NULL OR h.version_no=s.version_no)))
+                    AND holding_covers(h.version_no,h.revoked_versions,s.version_no)))
                     THEN a.name END AS name,
           CASE WHEN s.ended_at IS NOT NULL THEN 'ended'
                WHEN s.expires_at<=:now THEN 'expired'

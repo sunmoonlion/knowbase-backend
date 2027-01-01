@@ -20,7 +20,7 @@ _TABLE = """
             AND r.sha256=v.sha256
           LEFT JOIN user_data_holding h ON h.id::text=r.reading->>'holding'
             AND h.subject=r.reader AND h.item_id=r.item_id AND h.ended_at IS NULL
-            AND (h.version_no IS NULL OR h.version_no=r.version_no)
+            AND holding_covers(h.version_no,h.revoked_versions,r.version_no)
           LEFT JOIN user_data_run_grant g ON g.id=r.grant_id
             AND g.beneficiary=r.beneficiary AND g.scope='content'
             AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()

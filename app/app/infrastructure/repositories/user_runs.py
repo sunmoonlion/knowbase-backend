@@ -110,6 +110,7 @@ from app.infrastructure.repositories import (
     statement_tables,
 )
 from app.infrastructure.repositories.reading_indexes import record_indexes
+from app.infrastructure.repositories.restrictions import covers
 from app.infrastructure.repositories.user_library import (
     _rendition,
     _renditions,
@@ -1423,7 +1424,7 @@ class SqlUserRunRepository:
             UserDataHolding.item_id == UserDataItem.id,
             UserDataHolding.subject == subject,
             UserDataHolding.ended_at.is_(None),
-            or_(UserDataHolding.version_no.is_(None), UserDataHolding.version_no == 1),
+            covers(UserDataHolding, 1),
         )
         rows = await session.execute(
             select(
@@ -1478,7 +1479,7 @@ class SqlUserRunRepository:
                 i.provenance["can_retain"].astext.is_distinct_from("false"),
                 h.subject == subject,
                 h.ended_at.is_(None),
-                or_(h.version_no.is_(None), h.version_no == v.version_no),
+                covers(h, v.version_no),
             )
             .order_by(i.id, v.version_no, h.id)
             .with_for_update(read=True)

@@ -109,7 +109,7 @@ _SCOPES = """
                AND (i.deleted_at IS NULL OR EXISTS (
                    SELECT FROM user_data_holding h WHERE h.item_id=i.id
                      AND h.subject<>i.owner_subject AND h.ended_at IS NULL
-                     AND (h.version_no IS NULL OR h.version_no=v.version_no)))
+                     AND holding_covers(h.version_no,h.revoked_versions,v.version_no)))
                THEN v.size_bytes END AS bytes_used,
              CASE WHEN i.owner_subject<>:public THEN CAST(:quota AS bigint) END
                AS quota_bytes

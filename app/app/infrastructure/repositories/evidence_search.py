@@ -65,7 +65,8 @@ async def _authorized(db: AsyncSession, target: Target, at: datetime) -> str:
     if item.basis in {"display", "reference"} and not await db.scalar(
         text("""
         SELECT 1 FROM user_data_holding
-        WHERE item_id=:k AND subject=:s AND (version_no IS NULL OR version_no=:n)
+        WHERE item_id=:k AND subject=:s
+          AND holding_covers(version_no,revoked_versions,:n)
           AND ended_at IS NULL AND (:b='display' OR basis='reference') FOR SHARE
     """),
         args,

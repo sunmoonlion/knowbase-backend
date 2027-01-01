@@ -467,6 +467,7 @@ class Holding:
     ref: str | None = None  # 交易编号、需求依据编号
     ended_at: datetime | None = None
     end_reason: str | None = None
+    revoked_versions: tuple[int, ...] = ()
 
     @property
     def active(self) -> bool:
@@ -477,7 +478,9 @@ class Holding:
         return CATEGORY_OF_BASIS[self.basis]
 
     def covers(self, version_no: int) -> bool:
-        return self.version_no is None or self.version_no == version_no
+        return (
+            self.version_no is None or self.version_no == version_no
+        ) and version_no not in self.revoked_versions
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,7 @@ import hashlib
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Integer, Select, cast, exists, func, or_, select, text
+from sqlalchemy import Integer, Select, cast, exists, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.upload_preparation import UploadPreparation
@@ -30,7 +30,7 @@ from app.infrastructure.models.library_intake import UploadItem as Row
 from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataVersion as Version
-from app.infrastructure.repositories.restrictions import usable
+from app.infrastructure.repositories.restrictions import covers, usable
 
 
 def expired(row: Row, now: datetime) -> bool:
@@ -162,7 +162,7 @@ def visible_versions(subject: str) -> Select[tuple[Item, Version]]:
         Holding.subject == subject,
         Holding.item_id == Item.id,
         Holding.ended_at.is_(None),
-        or_(Holding.version_no.is_(None), Holding.version_no == Version.version_no),
+        covers(Holding, Version.version_no),
     )
     return (
         select(Item, Version)

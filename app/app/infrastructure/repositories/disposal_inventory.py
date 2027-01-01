@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select, text, true
+from sqlalchemy import column, exists, select, table, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto import disposal as m
@@ -19,6 +19,8 @@ from app.infrastructure.models.user_data import (
 from app.infrastructure.repositories.library_folders import lock_folders
 from app.infrastructure.repositories.organization_source import lock_person
 from app.infrastructure.repositories.restrictions import usable
+
+_released = table("released_owner_edition", column("edition"))
 
 # Only category names go into an owner's response. The token binds the identities
 # and revisions, so replacing one reference with another is never a no-op.
@@ -36,13 +38,19 @@ _DEPENDENCIES = text("""
                   WHEN h.subject=:owner THEN 'own' ELSE 'holding' END AS effect,
         concat_ws('/',h.id,h.subject,h.license,h.basis,h.ref,h.version_no) AS token
    FROM v JOIN user_data_holding h ON h.item_id=:item
-     AND (h.version_no IS NULL OR h.version_no=v.version_no)
+     AND holding_covers(h.version_no,h.revoked_versions,v.version_no)
    WHERE h.ended_at IS NULL
  UNION ALL
  SELECT v.id,CASE WHEN u.use LIKE 'app:%' THEN 'display'
                   WHEN u.use='market' THEN 'market'
                   WHEN u.use LIKE 'expert:%@%' THEN 'frozen'
                   WHEN u.use LIKE 'expert:%' THEN 'expert'
+                  WHEN u.use='processing:'||CAST(v.id AS text) AND u.subject=:owner
+                    AND u.version_no=v.version_no
+                    AND u.scope->'by_reading'=to_jsonb(true)
+                    AND EXISTS(SELECT FROM reading_attempt a
+                               WHERE a.version_id=v.id AND a.basis=u.id)
+                    THEN 'processing_permission'
                   WHEN u.use LIKE 'processing:%' THEN 'processing'
                   WHEN u.use LIKE 'subscription:%' THEN 'subscription'
                   ELSE 'use' END,
@@ -58,7 +66,7 @@ _DEPENDENCIES = text("""
  SELECT id,'frozen',grant_id::text FROM grants WHERE basis='frozen_binding'
  UNION ALL
  SELECT v.id,'method',o.id::text FROM v JOIN user_data_holding h
-    ON h.item_id=:item AND (h.version_no IS NULL OR h.version_no=v.version_no)
+    ON h.item_id=:item AND holding_covers(h.version_no,h.revoked_versions,v.version_no)
     JOIN personal_method_origin o ON o.holding_id=h.id
  UNION ALL
  SELECT v.id,'trial',o.item_id::text FROM v JOIN user_data_output o
@@ -97,7 +105,8 @@ _DEPENDENCIES = text("""
         concat_ws('/',d.id,d.kind,d.revision)
    FROM v JOIN disposal_target t ON t.edition=v.id
      JOIN disposal_case d ON d.id=t.record
-   WHERE d.kind<>'recycle' AND d.state NOT IN ('restored','returned','cleared')
+   WHERE d.kind<>'recycle' AND d.id IS DISTINCT FROM CAST(:current AS uuid)
+     AND d.state NOT IN ('restored','returned','cleared','retained')
  UNION ALL
  SELECT v.id,'cycle',concat_ws('/',d.id,d.revision,d.state)
    FROM v JOIN disposal_target t ON t.edition=v.id JOIN disposal_case d ON d.id=t.record
@@ -123,6 +132,7 @@ async def inventory(
     policy_days: int | None = None,
     lock: bool = False,
     include_retiring: bool = False,
+    current: UUID | None = None,
 ) -> Inventory:
     if subject and lock:
         await lock_person(db, subject)
@@ -140,7 +150,10 @@ async def inventory(
             select(Version)
             .where(
                 Version.item_id == item.id,
-                true() if include_retiring else usable(Version.id),
+                true()
+                if include_retiring
+                else usable(Version.id)
+                & ~exists().where(_released.c.edition == Version.id),
             )
             .order_by(Version.version_no)
         )
@@ -154,7 +167,9 @@ async def inventory(
     ):
         raise NotFoundError()
     owner = item.owner_subject
-    rows = await db.execute(_DEPENDENCIES, dict(item=key, owner=owner, now=now))
+    rows = await db.execute(
+        _DEPENDENCIES, dict(item=key, owner=owner, now=now, current=current)
+    )
     effects: dict[UUID, set[m.Effect]] = {v.id: set() for v in versions}
     tokens = []
     holds = set()

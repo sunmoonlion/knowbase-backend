@@ -13,6 +13,7 @@ from app.application.errors.exceptions import (
     NotFoundError,
 )
 from app.domain.semantic_catalog import fingerprint
+from app.infrastructure.repositories import clearance, special_clearance
 from app.infrastructure.repositories.disposal_actions import (
     INTAKE,
     RESTORE,
@@ -126,7 +127,23 @@ async def inspect(a: Assigned, case: UUID, revision: int, at: datetime) -> Inspe
         )
         if not rev:
             raise NotFoundError()
-    scope = await inventory(a.db, row.item_id, at, lock=True)
+    scope = await inventory(
+        a.db,
+        row.item_id,
+        at,
+        lock=True,
+        include_retiring=bool(row.record and row.source_state != "restore_review"),
+        current=None if row.source_state == "restore_review" else row.record,
+    )
+    special = await special_clearance.terms(
+        a.db,
+        scope,
+        row.source_state,
+        row.reason,
+        row.version_id,
+        row.version_no,
+        row.record,
+    )
     current = (
         await a.db.execute(
             text("""
@@ -149,6 +166,7 @@ async def inspect(a: Assigned, case: UUID, revision: int, at: datetime) -> Inspe
             row.reason,
             row.source_state,
             scope.view.preview,
+            special.model_dump(mode="json") if special else None,
         ]
     )
     return Inspection(
@@ -166,6 +184,7 @@ async def inspect(a: Assigned, case: UUID, revision: int, at: datetime) -> Inspe
             record=row.record,
             record_revision=rev,
             source=row.source_state,
+            special=special,
         ),
         row.version_id,
     )
@@ -184,7 +203,7 @@ async def result(a: Assigned, operation: UUID) -> m.Result:
             await a.db.execute(
                 text("""
       SELECT e.case_id AS "case",c.evidence->>'next_case' AS next_case,
-             c.evidence->>'value' AS value,ARRAY(
+             c.evidence->>'value' AS value,c.evidence->'mandate' AS mandate,ARRAY(
                 SELECT version_no FROM disposal_target t
                  WHERE t.record=c.record ORDER BY version_no) AS versions
        FROM data_case_event e JOIN disposal_action c ON c.operation=e.operation
@@ -346,6 +365,10 @@ async def decide(a: Assigned, case: UUID, cmd: m.Decision, at: datetime) -> m.Re
             raise AppException("dependency_changed", 409)
         if isinstance(cmd, m.Release):
             await _release(a, i, cmd, at, signature)
+        elif isinstance(cmd, (m.RequestSpecial, m.Approve, m.ReturnSpecial, m.Execute)):
+            await special_clearance.decide(
+                actor, i.scope, i.view, i.edition, cmd, at, signature
+            )
         else:
             await _restrict(a, i, cmd, at, signature)
         await a.finish(case, cmd.revision, cmd.operation, cmd.reason)
@@ -382,4 +405,5 @@ async def progress(a: Assigned, key: UUID) -> m.Progress:
         revision=events[0]["revision"],
         state=events[0]["state"],
         updates=[m.Update.model_validate(e) for e in events],
+        steps=await clearance.steps(a.db, key),
     )

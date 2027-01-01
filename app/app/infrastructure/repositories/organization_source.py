@@ -75,7 +75,7 @@ async def resolve(
                i.content_origin, i.owner_subject
           FROM user_data_version v JOIN user_data_item i ON i.id=v.item_id
           JOIN user_data_holding h ON h.item_id=v.item_id AND h.subject=:owner
-           AND (h.version_no IS NULL OR h.version_no=v.version_no)
+           AND holding_covers(h.version_no,h.revoked_versions,v.version_no)
          WHERE i.id=:m AND v.version_no=:n AND h.ended_at IS NULL
            AND i.disabled_at IS NULL AND i.deleted_at IS NULL AND i.purged_at IS NULL
            AND (CAST(:holding AS uuid) IS NULL OR h.id=:holding)

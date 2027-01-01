@@ -31,6 +31,7 @@ Effect = Literal[
     "grant",
     "subscription",
     "processing",
+    "processing_permission",
     "organization",
     "knowledge",
     "index",
@@ -148,6 +149,7 @@ class Receipt(BaseModel):
 
 
 class Record(BaseModel):
+    kind: Literal["recycle", "special"]
     record: UUID
     material: UUID
     revision: int

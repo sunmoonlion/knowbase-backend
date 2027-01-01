@@ -199,11 +199,10 @@ class UserLibraryService:
         """所有者看全部版本；买家只看到交易那一版。"""
         material, holding = await self._held_version(subject, material_id, None)
         versions = await self.repo.versions(material.id)
-        if holding.version_no is None:
+        if holding.version_no is None and not holding.revoked_versions:
             return versions
         holdings = await self.repo.holdings_of(subject, material.id)
-        allowed = {h.version_no for h in holdings}
-        return [v for v in versions if v.version_no in allowed]
+        return [v for v in versions if any(h.covers(v.version_no) for h in holdings)]
 
     async def history(self, subject: str, material_id: str) -> list[dict[str, object]]:
         material = await self._owned(subject, material_id)
@@ -1057,7 +1056,7 @@ class UserLibraryService:
             raise not_found()
         holdings = await self.repo.holdings_of(subject, material.id)
         owner = next((h for h in holdings if h.version_no is None), None)
-        if owner is not None:
+        if owner is not None and (version_no is None or owner.covers(version_no)):
             return material, owner
         if not holdings:
             raise not_found()

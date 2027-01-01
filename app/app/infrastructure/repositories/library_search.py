@@ -49,7 +49,11 @@ from app.infrastructure.models.user_data import UserDataRendition as Rendition
 from app.infrastructure.models.user_data import UserDataUse as Use
 from app.infrastructure.models.user_data import UserDataVersion as Version
 from app.infrastructure.repositories.classification import catalog
-from app.infrastructure.repositories.restrictions import permitted_reading, usable
+from app.infrastructure.repositories.restrictions import (
+    covers,
+    permitted_reading,
+    usable,
+)
 
 
 def page_window(
@@ -96,10 +100,7 @@ async def lock_materials(
                 usable(Version.id),
                 Holding.subject == subject,
                 Holding.ended_at.is_(None),
-                or_(
-                    Holding.version_no.is_(None),
-                    Holding.version_no == Version.version_no,
-                ),
+                covers(Holding, Version.version_no),
                 tuple_(Version.item_id, Version.version_no).in_(pins),
             )
             .order_by(Version.item_id, Version.version_no, Holding.id)
@@ -124,18 +125,13 @@ def held_versions(
                     == func.coalesce(Holding.version_no, Item.current_version)
                 )
                 if version_no is None
-                else (
-                    (Version.version_no == version_no)
-                    & (
-                        Holding.version_no.is_(None)
-                        | (Holding.version_no == version_no)
-                    )
-                )
+                else Version.version_no == version_no
             ),
         )
         .where(
             Holding.subject == owner,
             Holding.ended_at.is_(None),
+            covers(Holding, Version.version_no),
             usable(Version.id),
             Item.disabled_at.is_(None),
             Item.purged_at.is_(None),
@@ -161,7 +157,7 @@ def listed_versions(owner: str, version_no: int | None = None):
         claim.item_id == other.item_id,
         claim.subject == owner,
         claim.ended_at.is_(None),
-        claim.version_no.is_(None) | (claim.version_no == other.version_no),
+        covers(claim, other.version_no),
     )
     count = (
         select(func.count())

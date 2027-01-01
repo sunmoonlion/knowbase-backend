@@ -303,7 +303,12 @@ async def hold(
     evidence: dict[str, object],
     now: datetime,
 ) -> m.Receipt:
-    case = await enqueue(a.db, "retention_review", edition, "retention", record=key)
+    source, reason = (
+        ("restriction_review", "privacy")
+        if action == "expired"
+        else ("retention_review", "retention")
+    )
+    case = await enqueue(a.db, source, edition, reason, record=key)
     await a.db.execute(
         text("UPDATE disposal_case SET review_at=:now WHERE id=:id"),
         dict(id=key, now=now),

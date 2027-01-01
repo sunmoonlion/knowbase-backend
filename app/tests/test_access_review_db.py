@@ -26,20 +26,28 @@ ROOT = "http://knowbase/api/admin/v1/user-data"
 AUDIT = "knowbase.audit"
 
 
-async def problem(db, world, monkeypatch):
-    m, _ = await place_file(db, world.lib, "alice", "private.pdf", b"%PDF-1.7\nprivate")
-    await world.lib.consent_processing(
-        "alice", m.id, 1, await choose(world.lib, "alice", m.id, 1, "table")
+async def problem(db, world, monkeypatch, *, base=None):
+    m, v = await place_file(
+        db, world.lib, "alice", "private.pdf", b"%PDF-1.7\nprivate", base=base
     )
-    grant = await claim(world.runs, m.id, "table")
+    n = v.version_no
+    await world.lib.consent_processing(
+        "alice", m.id, n, await choose(world.lib, "alice", m.id, n, "table")
+    )
+    grant = await claim(world.runs, m.id, "table", version=n)
     await world.runs.write_facts(
         "knowfeed", grant.id, FACTS_VERSION, facts.statements(1500, 300, 1300, ok=False)
     )
+    case, actor = await quality_case(db, monkeypatch)
+    return case, actor, m, grant
+
+
+async def quality_case(db, monkeypatch):
     case, actor = await assigned(db, monkeypatch, "reading_quality")
     monkeypatch.setattr(
         desk, "get_postgres", lambda: SimpleNamespace(session_factory=db)
     )
-    return case, actor, m, grant
+    return case, actor
 
 
 async def person(example, name="auditor", role=AUDIT):

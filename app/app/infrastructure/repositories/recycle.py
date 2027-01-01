@@ -249,14 +249,15 @@ async def restore(
 
 
 _RECORDS = """
-    SELECT c.id AS record,c.item_id AS material,c.revision,c.state,c.started,
+    SELECT c.id AS record,c.kind,c.item_id AS material,c.revision,c.state,
+           coalesce(a.at,c.started) AS started,
            c.due,c.review_at,
            CASE WHEN i.purged_at IS NULL THEN i.name END AS name,
            CASE WHEN i.purged_at IS NULL THEN ARRAY(
               SELECT f.name FROM library_folder f WHERE f.id=ANY(c.folders)
                 AND f.subject=c.subject ORDER BY f.name,f.id
            ) ELSE '{}'::varchar[] END AS folders,
-           (i.deleted_at=c.started AND i.disabled_at IS NULL
+           (c.kind='recycle' AND i.deleted_at=c.started AND i.disabled_at IS NULL
              AND i.purged_at IS NULL AND cardinality(c.holdings)>0
              AND (c.state IN ('recycled','held') OR
                 (c.state='stopped' AND NOT EXISTS(
@@ -264,7 +265,9 @@ _RECORDS = """
                     s.state NOT IN ('stopped','released','cleared','retained'))))
              ) IS TRUE AS recoverable
     FROM disposal_case c JOIN user_data_item i ON i.id=c.item_id
-    WHERE c.subject=:owner AND i.owner_subject=c.subject AND c.kind='recycle'
+    LEFT JOIN disposal_action a ON a.record=c.id AND a.kind='execute'
+    WHERE c.subject=:owner AND i.owner_subject=c.subject AND
+        (c.kind='recycle' OR (c.kind='special' AND a.record IS NOT NULL))
 """
 
 
@@ -346,7 +349,8 @@ async def detail(a: Actions, key: UUID, now: datetime) -> m.Detail:
         versions=versions,
         clearance=decision,
         steps=progress,
-        stoppable=row["state"] == "clearing"
+        stoppable=row["kind"] == "recycle"
+        and row["state"] == "clearing"
         and any(
             s.part == "original" and s.state in ("waiting", "failed") for s in progress
         ),

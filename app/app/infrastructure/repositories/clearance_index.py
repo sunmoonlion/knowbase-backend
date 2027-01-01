@@ -1,6 +1,7 @@
 """Pin the issued document before losing local text. Never delete a dataset."""
 
 import hashlib
+from collections.abc import Callable
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
@@ -116,7 +117,12 @@ async def verify_all(db: AsyncSession, record: UUID, edition: UUID) -> None:
 
 
 async def check(
-    db: AsyncSession, key: UUID, edition: UUID, tag: str | None, *, erase: bool = False
+    db: AsyncSession,
+    key: UUID,
+    edition: UUID,
+    tag: str | None,
+    *,
+    before_erase: Callable[[], None] | None = None,
 ) -> str | None:
     if not tag:
         raise ProviderProtocolError("Missing document receipt")
@@ -155,9 +161,10 @@ async def check(
         ):
             raise ProviderProtocolError("Unexpected web index receipt")
         async with web_index.web_index(settings, writer=True) as client:
-            if erase:
+            if before_erase:
                 if not doc.revision:
                     raise ProviderProtocolError("Unverified web revision")
+                before_erase()
                 await web_index.erase(client, doc.reading, doc.revision)
                 return None
             rev = await web_index.revision(client, doc.reading, doc.digest)
@@ -202,7 +209,8 @@ async def check(
         await client.verify_document_content(
             dataset, document, size=doc.size, sha256=doc.digest
         )
-        if erase:
+        if before_erase:
+            before_erase()
             await client.erase_document(dataset, document)
         return tag
     finally:

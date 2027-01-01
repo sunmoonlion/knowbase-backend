@@ -114,6 +114,8 @@ async def retire_current(
         FROM (
            SELECT previous.* FROM user_data_version previous
            WHERE previous.item_id=:id AND previous.version_no<:version
+             AND NOT EXISTS(SELECT FROM released_owner_edition s
+                 WHERE s.edition=previous.id)
              AND NOT EXISTS(SELECT FROM retiring_edition e
                  WHERE e.edition=previous.id AND e.state='cleared')
              ORDER BY previous.version_no DESC LIMIT 1

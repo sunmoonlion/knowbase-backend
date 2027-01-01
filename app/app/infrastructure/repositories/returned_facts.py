@@ -54,7 +54,7 @@ async def evidence(
             text("""
             SELECT id FROM user_data_holding
             WHERE subject=:s AND item_id=:k AND basis='reference' AND ended_at IS NULL
-              AND (version_no IS NULL OR version_no=:v)
+              AND holding_covers(version_no,revoked_versions,:v)
             ORDER BY created_at,id LIMIT 1 FOR SHARE
         """),
             args,

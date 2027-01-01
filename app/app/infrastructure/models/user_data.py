@@ -315,6 +315,9 @@ class UserDataHolding(Base):
     )
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     end_reason: Mapped[str | None] = mapped_column(String(40))
+    revoked_versions: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer), server_default="{}"
+    )
 
     __table_args__ = (
         CheckConstraint(

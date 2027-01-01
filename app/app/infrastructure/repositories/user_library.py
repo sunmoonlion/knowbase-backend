@@ -96,7 +96,11 @@ from app.infrastructure.repositories.knowledge_arrivals import (
 )
 from app.infrastructure.repositories.member_pins import pin_members
 from app.infrastructure.repositories.reading_corrections import corrected
-from app.infrastructure.repositories.restrictions import permitted_reading, usable
+from app.infrastructure.repositories.restrictions import (
+    covers,
+    permitted_reading,
+    usable,
+)
 
 
 def _rendition(row: UserDataRendition, current: bool) -> Rendition:
@@ -210,6 +214,7 @@ def _holding(row: UserDataHolding) -> Holding:
         ref=row.ref,
         ended_at=row.ended_at,
         end_reason=row.end_reason,
+        revoked_versions=tuple(row.revoked_versions or ()),
     )
 
 
@@ -688,6 +693,7 @@ class SqlUserLibraryRepository:
                     viewer.item_id == item.id,
                     viewer.subject == item.owner_subject,
                     viewer.version_no.is_(None),
+                    covers(viewer, version.version_no),
                     viewer.ended_at.is_(None),
                 ),
             )
@@ -1290,10 +1296,7 @@ class SqlUserLibraryRepository:
                     holding.item_id == item.id,
                     holding.subject == subject,
                     holding.ended_at.is_(None),
-                    or_(
-                        holding.version_no.is_(None),
-                        holding.version_no == shown.version_no,
-                    ),
+                    covers(holding, shown.version_no),
                 ),
             )
             .where(
@@ -1543,9 +1546,7 @@ def covering_holding(buyer, key, version):
         UserDataHolding.subject == buyer,
         UserDataHolding.item_id == key,
         UserDataHolding.ended_at.is_(None),
-        or_(
-            UserDataHolding.version_no.is_(None), UserDataHolding.version_no == version
-        ),
+        covers(UserDataHolding, version),
     )
 
 

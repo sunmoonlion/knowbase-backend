@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, column, exists, table, text
+from sqlalchemy import ColumnElement, column, exists, func, table, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.user_data import not_found
@@ -14,6 +14,10 @@ _active = table("edition_limit", column("edition"), column("facet"), column("val
 
 
 _retiring = table("retiring_edition", column("edition"), column("state"))
+
+
+def covers(holding, number) -> ColumnElement[bool]:
+    return func.holding_covers(holding.version_no, holding.revoked_versions, number)
 
 
 def usable(edition) -> ColumnElement[bool]:

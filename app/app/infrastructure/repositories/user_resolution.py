@@ -45,7 +45,11 @@ from app.infrastructure.models.user_data import (
 )
 from app.infrastructure.repositories import reading_content
 from app.infrastructure.repositories.classification import catalog
-from app.infrastructure.repositories.restrictions import permitted_reading
+from app.infrastructure.repositories.restrictions import (
+    covers,
+    permitted_reading,
+    usable,
+)
 
 
 def _resolution(row: UserDataResolution) -> Resolution:
@@ -157,6 +161,8 @@ class SqlUserResolutionRepository:
                         UserDataVersion.version_no == number,
                         and_(UserDataHolding.version_no.is_(None), shown),
                     ),
+                    covers(UserDataHolding, UserDataVersion.version_no),
+                    usable(UserDataVersion.id),
                 ),
             )
             .where(
@@ -289,6 +295,8 @@ class SqlUserResolutionRepository:
                         UserDataVersion.version_no == number,
                         and_(UserDataHolding.version_no.is_(None), shown),
                     ),
+                    covers(UserDataHolding, UserDataVersion.version_no),
+                    usable(UserDataVersion.id),
                 ),
             )
             .where(

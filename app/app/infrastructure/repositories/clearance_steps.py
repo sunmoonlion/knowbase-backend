@@ -1,7 +1,7 @@
 """Claim durable steps. Once a DELETE might have left, only observe that object."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -44,14 +44,31 @@ class Job:
     key: str
     digest: str
     attempts: int
+    special: bool
+    revision: int
+    deadline: datetime | None
+
+    def lapsed(self, at: datetime) -> bool:
+        return self.special and (self.deadline is None or at >= self.deadline)
 
 
-_SELECT = """
+# The last execution (including a renewal) controls new work. A previously
+# issued copy check remains identified by the original request.
+CURRENT_APPROVAL = """
+   LEFT JOIN disposal_action approval ON approval.record=c.id
+     AND approval.revision=c.revision
+     AND approval.kind IN ('execute','resume') AND approval.duty='knowbase.erase'
+"""
+DEADLINE = "CAST(approval.evidence->'mandate'->>'until' AS timestamptz)"
+
+_SELECT = f"""
  SELECT s.operation,s.record,s.edition,s.part,s.source,s.state,s.attempt,s.tag,
         c.subject,c.item_id AS item,t.version_no AS version,t.object_key AS key,
-        t.digest,s.attempts
+        t.digest,s.attempts,c.kind='special' AS special,c.revision,
+        {DEADLINE} AS deadline
    FROM disposal_step s JOIN disposal_case c ON c.id=s.record
    JOIN disposal_target t USING(record,edition)
+   {CURRENT_APPROVAL}
 """
 
 
@@ -171,8 +188,13 @@ async def pick(db: AsyncSession, at: datetime) -> Job | None:
             await db.execute(
                 text(
                     _SELECT
-                    + """
-        WHERE c.state IN ('clearing','stopped') AND s.due<=:at
+                    + f"""
+        WHERE (c.kind='special' AND c.state='clearing'
+            AND s.state IN ('waiting','failed')
+            AND ({DEADLINE} IS NULL OR {DEADLINE}<=:current))
+           OR ((c.state IN ('clearing','stopped') OR
+                 (c.kind='special' AND s.state IN ('executing','unknown')))
+            AND s.due<=:at
           AND s.part<>'supply'
           AND NOT EXISTS(SELECT FROM disposal_step copy WHERE copy.record=s.record
             AND copy.edition=s.edition AND copy.part='supply'
@@ -180,12 +202,12 @@ async def pick(db: AsyncSession, at: datetime) -> Job | None:
           AND (s.part='original' OR EXISTS(
            SELECT FROM disposal_step original WHERE original.record=s.record
             AND original.edition=s.edition AND original.part='original'
-            AND original.state IN ('cleared','retained')))
+            AND original.state IN ('cleared','retained'))))
         ORDER BY s.due,s.record,t.version_no,s.part
         LIMIT 1 FOR UPDATE OF c,s SKIP LOCKED
     """
                 ),
-                dict(at=at),
+                dict(at=at, current=max(at, datetime.now(UTC))),
             )
         )
         .mappings()
@@ -200,13 +222,35 @@ async def identify(db: AsyncSession, job: Job, objects: UserObjects) -> str | No
     return await objects.identify(job.key, job.digest)
 
 
+async def expired(db: AsyncSession, job: Job, at: datetime) -> bool:
+    current = max(at, datetime.now(UTC))
+    if not job.lapsed(current):
+        return False
+    await clearance.hold(
+        Actions(db, "knowbase", "worker"),
+        job.record,
+        uuid4(),
+        job.revision,
+        "expired",
+        fingerprint([str(job.record), job.revision, "expired"]),
+        job.edition,
+        {"reason": "approval_expired"},
+        current,
+    )
+    return True
+
+
 async def prepare(
     db: AsyncSession, job: Job, objects: UserObjects, at: datetime
 ) -> str | None:
     if job.state in {"executing", "unknown"}:
         await observe(db, job, objects, at)
         return None
-    scope = await inventory(db, job.item, at, lock=True, include_retiring=True)
+    if await expired(db, job, at):
+        return None
+    scope = await inventory(
+        db, job.item, at, lock=True, include_retiring=True, current=job.record
+    )
     plan = clearance.plan(scope, job.record, 0)
     entry = next(v for v in plan.versions if v.version == job.version)
     version = next(v for v in scope.versions if v.id == job.edition)
@@ -228,6 +272,8 @@ async def prepare(
             await mark(db, job, "failed", "temporary_unverified", at, due=at + _RECHECK)
             return None
     if job.part not in ("original", "index"):
+        if await expired(db, job, at):
+            return None
         await clearance_local.apply(db, job.part, job.edition, job.subject, at)
         await mark(
             db, job, "released" if job.part == "relations" else "cleared", "local", at
@@ -261,6 +307,8 @@ async def prepare(
     if not tag:
         await mark(db, job, "unknown", "missing_before_start", at)
         return None
+    if await expired(db, job, at):
+        return None
     await mark(db, job, "executing", "intent", at, tag=tag, due=at + _RECHECK)
     return tag
 
@@ -291,18 +339,29 @@ async def observe(
             await mark(db, job, "unknown", "still_present", at, due=at + _RECHECK)
 
 
+class _ExpiredBeforeSend(Exception):
+    """The intent was saved, but no external write has been made."""
+
+
 async def dispatch(
     sessions: Sessions, job: Job, objects: UserObjects, tag: str, at: datetime
 ) -> None:
-    uncertain = False
+    def authorize() -> None:
+        if job.lapsed(max(at, datetime.now(UTC))):
+            raise _ExpiredBeforeSend
+
+    uncertain = unsent = False
     try:
         if job.part == "index":
             async with sessions() as snapshot:
                 await clearance_index.check(
-                    snapshot, job.source, job.edition, tag, erase=True
+                    snapshot, job.source, job.edition, tag, before_erase=authorize
                 )
         else:
+            authorize()
             await objects.erase(job.key, tag)
+    except _ExpiredBeforeSend:
+        unsent = True
     except (UserDataError, TimeoutError, ProviderError):
         uncertain = True
     async with sessions() as db, db.begin():
@@ -324,7 +383,12 @@ async def dispatch(
         )
         if row:
             issued = Job(**row)
-            if uncertain:
+            if unsent:
+                now = max(at, datetime.now(UTC))
+                await mark(db, issued, "waiting", "approval_expired", now, due=now)
+                if issued.revision == job.revision:
+                    await expired(db, issued, now)
+            elif uncertain:
                 await mark(
                     db, issued, "unknown", "no_confirmation", at, due=at + _RECHECK
                 )

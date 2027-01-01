@@ -39,7 +39,8 @@ async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
         JOIN user_data_version v ON v.id=a.version_id AND v.sha256=a.sha256
         JOIN user_data_item i ON i.id=v.item_id AND a.owner=i.owner_subject
         JOIN user_data_holding h ON h.item_id=i.id AND h.subject=:subject
-          AND h.ended_at IS NULL AND (h.version_no IS NULL OR h.version_no=v.version_no)
+          AND h.ended_at IS NULL
+          AND holding_covers(h.version_no,h.revoked_versions,v.version_no)
         WHERE a.handoff=:handoff AND a.decision<>'review' AND a.sha256=:sha
           AND i.id::text=:item AND v.version_no=:version
           AND i.disabled_at IS NULL AND i.deleted_at IS NULL AND i.purged_at IS NULL

@@ -23,6 +23,7 @@ from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataRead
 from app.infrastructure.models.user_data import UserDataVersion as Version
+from app.infrastructure.repositories.restrictions import covers
 from app.infrastructure.repositories.user_library import content_version
 
 PAGE_SIZE = 20
@@ -51,7 +52,7 @@ def _public(subject: str, gate: PublicGate) -> ColumnElement[bool]:
         Holding.subject == PUBLIC_OWNER,
         Holding.basis == "collect",
         Holding.ended_at.is_(None),
-        or_(Holding.version_no.is_(None), Holding.version_no == Version.version_no),
+        covers(Holding, Version.version_no),
     )
 
 
