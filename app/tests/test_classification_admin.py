@@ -345,7 +345,10 @@ async def test_preview_exercises_the_same_groups_before_and_after_release(editor
         path = BASE + "/nodes/" + draft["node"]["code"]
         assert (await c.get(path, params={"revision": rev})).status_code == 404
         saved = (await c.get(path, params={"revision": rev + 1})).json()
-        assert saved["history"] == [rev + 1] and saved["impact"] == {"assigned": 0}
+        assert saved["history"] == [rev + 1] and saved["impact"] == {
+            "assigned": 0,
+            "methods": 0,
+        }
         published = (await c.get(BASE)).json()["example"]
         assert published["results"] == example["results"]
     assert {x["industry"] for x in published["groups"]} == {"ind_0021", "ind_0022"}
@@ -366,7 +369,7 @@ async def test_node_references_and_published_history_respect_scope_and_revision(
         "revision": 1,
         "code": "ind_0021",
         "history": [1],
-        "impact": {"assigned": 0, "research": 0, "requests": 0},
+        "impact": {"assigned": 0, "research": 0, "requests": 0, "methods": 0},
     }
     node = (await c.get(BASE)).json()["definition"]["industries"][0]
     url = endpoint + node["code"]
@@ -444,12 +447,37 @@ async def test_branch_counts_distinct_items_and_rechecks_changed_impact(editor, 
         """),
             dict(code=child),
         )
+    from test_personal_methods import notice
+
+    from app.domain.method_classification import AuthorEdit
+    from app.domain.personal_methods import HoldingNotice
+    from app.infrastructure.repositories.personal_methods import (
+        author_classification,
+        receive,
+    )
+
+    async with db() as session:
+        note = HoldingNotice.model_validate(notice())
+        held = await receive(session, "author", note)
+        for index, keys in enumerate(([child], ["ind_0021", child])):
+            await author_classification(
+                session,
+                note.operation,
+                edit=AuthorEdit(
+                    operation=uuid4(),
+                    expected_revision=index,
+                    classification_revision=2,
+                    payload_sha256=held.payload_sha256,
+                    service_industries=tuple(keys),
+                    specialties=(),
+                ),
+            )
     fresh = await preview(update["operation"])
     detail = (await c.get(BASE + "/nodes/ind_0021?revision=2")).json()
     assert (
         detail["impact"]
         == fresh["impact"]
-        == {"research": 2, "assigned": 2, "requests": 0}
+        == {"research": 2, "assigned": 2, "requests": 0, "methods": 1}
     )
     assert (await publish(stale)).status_code == 409
     assert (

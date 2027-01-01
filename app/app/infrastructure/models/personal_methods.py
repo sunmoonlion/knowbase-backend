@@ -61,3 +61,27 @@ class MethodOrigin(UUIDMixin, Base):
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     notice: Mapped[dict] = mapped_column(JSONB)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class MethodClassification(Base):
+    __tablename__ = "personal_method_classification"
+    __table_args__ = (
+        UniqueConstraint("holding_id", "revision", name="uq_method_classification"),
+        CheckConstraint(
+            "revision > 0 AND request_digest ~ '^sha256:[0-9a-f]{64}$' "
+            "AND jsonb_typeof(affiliations) = 'object' "
+            "AND jsonb_typeof(paths) = 'array'",
+            name="ck_method_classification",
+        ),
+    )
+    operation: Mapped[UUID] = mapped_column(primary_key=True)
+    holding_id: Mapped[UUID] = mapped_column(ForeignKey("personal_method.id"))
+    origin_id: Mapped[UUID] = mapped_column(ForeignKey("personal_method_origin.id"))
+    request_digest: Mapped[str] = mapped_column(String(71))
+    revision: Mapped[int]
+    classification_revision: Mapped[int] = mapped_column(
+        ForeignKey("classification_release.revision")
+    )
+    affiliations: Mapped[dict[str, list[str]]] = mapped_column(JSONB)
+    paths: Mapped[list[str]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

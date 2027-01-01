@@ -5,6 +5,7 @@ from typing import Literal, Self, get_args
 from uuid import UUID
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -14,7 +15,16 @@ from pydantic import (
 )
 
 from app.domain.attribute_rules import AttributeFilter
-from app.domain.classification import Filter
+from app.domain.classification import Filter, IndustryCode, SpecialtyCode
+from app.domain.method_classification import MethodAssignment
+from app.domain.personal_methods import (
+    Closed,
+    Description,
+    DescriptionFields,
+    Kind,
+    Reference,
+    Source,
+)
 from app.domain.user_library import CATEGORY_OF_BASIS, Basis, ShelfEntry
 from app.domain.vocabulary import (
     DOC_CLASSES,
@@ -38,6 +48,46 @@ class ListedEntry(ShelfEntry):
     visible_version_count: int
     shown: tuple[str, ...]
     ready_readings: tuple[ReadingKind, ...]
+
+
+class MethodQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    kind: Kind | None = None
+    source: Source | None = None
+    q: str = Field(default="", max_length=200)
+    order: Literal["recent", "name"] = "recent"
+    limit: int = Field(default=30, ge=1, le=50)
+    cursor: str | None = Field(default=None, min_length=1, max_length=100)
+    method_id: UUID | None = None
+    version: int | None = Field(default=None, ge=1, le=2147483647)
+    classification: Json[Filter] | None = None
+
+
+class MethodSummary(Reference):
+    classification: MethodAssignment | None
+    title: Description
+    purpose: Description
+    id: UUID
+    sources: list[Source]
+    updated_at: AwareDatetime
+    conflict: bool
+    eligibility: Literal["unverified"] = "unverified"
+
+
+class HeldMethod(MethodSummary, DescriptionFields):
+    pass
+
+
+class VisibleBranches(Closed):
+    revision: int
+    services: dict[IndustryCode, list[SpecialtyCode]]
+
+
+class MethodPage(Closed):
+    classification_pending: int
+    items: list[MethodSummary]
+    total: int
+    next_cursor: str | None
 
 
 class ShelfQuery(BaseModel):

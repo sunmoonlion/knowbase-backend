@@ -1,12 +1,9 @@
 """Preserve material identities and evidence when adopting industry codes."""
 
-from importlib import util
-
 import pytest
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
 from test_durable_delivery_db import db as db
 
@@ -15,13 +12,16 @@ from app.domain.semantic_catalog import fingerprint
 
 
 def migration(connection: Connection, action: str) -> None:
-    path = ROOT / "alembic/versions/20261231_0045_classification.py"
-    spec = util.spec_from_file_location(path.stem, path)
-    assert spec and spec.loader
-    module = util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    with Operations.context(MigrationContext.configure(connection)):
-        getattr(module, action)()
+    # Revert dependants before their release table. Each downgrade retains
+    # its own evidence checks, including author classification receipts.
+    releases = ROOT / "alembic/versions/20261231_0045_classification.py"
+    methods = ROOT / "alembic/versions/20270101_0074_method_classification.py"
+    steps = {
+        "seed": [releases],
+        "downgrade": [methods, releases],
+        "upgrade": [releases, methods],
+    }
+    _run(connection, steps[action], action)
 
 
 async def test_industry_import_and_downgrade(

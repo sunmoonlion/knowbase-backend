@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import (
     ColumnElement,
     Integer,
+    Select,
     and_,
     case,
     cast,
@@ -26,7 +27,7 @@ from sqlalchemy.orm import aliased
 
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
 from app.domain.attribute_rules import Predicate
-from app.domain.classification import Condition
+from app.domain.classification import Catalog, Condition, Filter
 from app.domain.document_dimensions import filter_fields
 from app.domain.library_search import READING_KINDS, ShelfQuery, ShelfWindow
 from app.domain.user_data import conflict, refused
@@ -105,7 +106,9 @@ async def lock_materials(
     ).all()
 
 
-def held_versions(owner: str, version_no: int | None = None):
+def held_versions(
+    owner: str, version_no: int | None = None
+) -> Select[tuple[Item, Holding, Version]]:
     return (
         select(Item, Holding, Version)
         .join_from(Item, Holding, Holding.item_id == Item.id)
@@ -229,6 +232,29 @@ def _attribute(test: Predicate) -> ColumnElement[bool]:
             return Item.attributes[test.field].astext == test.value
 
 
+def classification_decision(
+    current: Catalog, selected: Filter, *, method_groups: ColumnElement | None = None
+) -> ColumnElement[bool]:
+    if selected.revision != current.revision:
+        raise conflict("classification_changed", "check the current classification")
+    try:
+        plan = current.plan(selected.choices)
+    except ValueError as error:
+        raise refused(
+            "classification_invalid", "check classification filters"
+        ) from error
+    if method_groups is not None:
+        if any(c.industries for c in plan.alternatives):
+            raise refused("classification_invalid", "method has no research industry")
+        return case(
+            (
+                method_groups.is_not(None),
+                or_(*(_group(c, method_groups) for c in plan.alternatives)),
+            )
+        )
+    return or_(*map(_classification, plan.alternatives))
+
+
 def _classification(condition: Condition) -> ColumnElement[bool]:
     # SQL NULL preserves the same three outcomes as Catalog.decide through AND/OR.
     tests = []
@@ -247,16 +273,16 @@ def _classification(condition: Condition) -> ColumnElement[bool]:
             Review.after["classification_revision"].as_integer().is_not(None),
         )
         verified = known & (~imported | reviewed)
-        tests.append(case((verified, _group(condition))))
+        tests.append(case((verified, _group(condition, Item.affiliations.expression))))
     return and_(*tests)
 
 
-def _group(condition: Condition) -> ColumnElement[bool]:
+def _group(condition: Condition, affiliations: ColumnElement) -> ColumnElement[bool]:
     if condition.unclassified:
-        return Item.affiliations == {}
+        return affiliations == {}
 
-    group = func.jsonb_each(Item.affiliations).table_valued("key", "value")
-    query = select(1).select_from(group).correlate(Item)
+    group = func.jsonb_each(affiliations).table_valued("key", "value")
+    query = select(1).select_from(group)
     if condition.services:
         query = query.where(group.c.key.in_(condition.services))
     if condition.specialties:
@@ -317,16 +343,14 @@ async def search(db: AsyncSession, owner: str, p: ShelfQuery):
     decision: ColumnElement[bool] = true()
     if p.classification or p.attributes:
         current = await catalog(db)
-        for selected in (p.classification, p.attributes):
-            if selected and selected.revision != current.revision:
-                raise conflict(
-                    "classification_changed", "check the current classification"
-                )
+        if p.classification:
+            decision = classification_decision(current, p.classification)
         try:
-            if p.classification:
-                plan = current.plan(p.classification.choices)
-                decision = or_(*map(_classification, plan.alternatives))
             if p.attributes:
+                if p.attributes.revision != current.revision:
+                    raise conflict(
+                        "classification_changed", "check the current classification"
+                    )
                 tests = filter_fields(
                     current.definition.fields,
                     class_of(p.doc_type or p.doc_class),

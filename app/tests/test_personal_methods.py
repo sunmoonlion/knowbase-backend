@@ -1,6 +1,7 @@
 """Only the two accountable source services can supply evidence for a held version."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -180,3 +181,155 @@ async def test_filter_page_and_version_identity_are_personal(api):
     user.subject = "alice"
     await c.post(INTERNAL + "/author", json=notice())
     assert (await c.get(WEB, params=more)).status_code == 409
+
+
+async def test_method_filters_do_not_ignore_classification_or_guess_missing_evidence(
+    api,
+):
+    client, user, *_ = api
+    async with client:
+        item = await client.post(INTERNAL + "/author", json=notice())
+        assert item.status_code == 200
+
+        async def fetch(condition, revision=1):
+            return await client.get(
+                WEB,
+                params={
+                    "classification": json.dumps(
+                        {"revision": revision, "choices": [condition]}
+                    )
+                },
+            )
+
+        bank = {"services": ["ind_0021"]}
+        result = await fetch(bank)
+        assert result.status_code == 200
+        assert result.json()["total"] == 0
+        assert result.json()["classification_pending"] == 1
+        assert (await fetch({"unclassified": True})).json()["total"] == 0
+        assert (await fetch({"industry": "ind_0021"})).status_code == 422
+        assert (await fetch({"services": ["ind_9999"]})).status_code == 422
+        assert (await fetch({"unknown": True})).status_code == 422
+        assert (await fetch(bank, 2)).status_code == 409
+        assert (
+            await client.get(WEB, params={"specialty": "授信评估"})
+        ).status_code == 422
+        user.subject = "another"
+        result = await fetch(bank)
+        assert result.json()["total"] == result.json()["classification_pending"] == 0
+
+
+async def test_method_tags_are_scoped_to_the_authors_origin_and_recovered_by_operation(
+    api, db
+):
+    from sqlalchemy import text
+
+    c, user, caller, _ = api
+    n = notice()
+    initial = (await c.post(INTERNAL + "/author", json=n)).json()
+    victim = notice(method_id=n["method_id"], author=n["author"], subject="reader")
+    market = (await c.post(INTERNAL + "/market", json=victim)).json()
+    branches = "/api/web/v1/library/classification-branches"
+    assert (await c.get(branches)).json() == {"revision": 1, "services": {}}
+    detail = WEB + "/" + initial["holding_id"]
+    path = INTERNAL + "/author/" + n["operation"] + "/classification"
+    body = dict(
+        operation=str(uuid4()),
+        expected_revision=0,
+        classification_revision=1,
+        payload_sha256=initial["payload_sha256"],
+        service_industries=["ind_0021"],
+        specialties=[],
+    )
+    assert (await c.get(path)).json()["assignment"] is None
+    assert (
+        await c.get(path, params={"operation": body["operation"]})
+    ).status_code == 404
+    assert (
+        await c.post(path.replace(n["operation"], victim["operation"]), json=body)
+    ).status_code == 404
+    caller.caller = "knowmart"
+    assert (await c.post(path, json=body)).status_code == 403
+    assert (await c.get(path)).status_code == 403
+    caller.caller = "knowlab"
+    for change, status in [
+        (dict(expected_revision=1), 409),
+        (dict(payload_sha256=market["payload_sha256"]), 409),
+        (dict(specialties=["spc_1111"]), 422),
+        (dict(service_industries=["ind_0021"] * 2), 422),
+        (dict(industry="ind_0021"), 422),
+        (dict(classification_revision=2), 409),
+    ]:
+        assert (await c.post(path, json={**body, **change})).status_code == status
+    assert (await c.get(path)).json()["assignment"] is None
+    a, b = await asyncio.gather(*(c.post(path, json=body) for _ in range(2)))
+    assert a.status_code == b.status_code == 200, a.text
+    original = a.json()
+    assert original == b.json() and original["operation"] == body["operation"]
+    assert (
+        await c.post(path, json={**body, "service_industries": []})
+    ).status_code == 409
+    assert (await c.get(detail)).json()["classification"] == original["assignment"]
+    assert (await c.get(branches)).json() == {
+        "revision": 1,
+        "services": {"ind_0021": []},
+    }
+    assert original["assignment"] == dict(
+        revision=1,
+        classification_revision=1,
+        affiliations={"ind_0021": []},
+        paths=["银行"],
+    )
+
+    def read(key):
+        return {"classification": json.dumps({"revision": 1, "choices": [key]})}
+
+    assert (await c.get(WEB, params=read({"services": ["ind_0021"]}))).json()[
+        "total"
+    ] == 1
+    assert (await c.get(WEB, params=read({"services": ["ind_0022"]}))).json()[
+        "total"
+    ] == 0
+    user.subject = "reader"
+    assert (await c.get(branches)).json()["services"] == {}
+    for key in ({"services": ["ind_0021"]}, {"unclassified": True}):
+        page = (await c.get(WEB, params=read(key))).json()
+        assert page["total"] == 0 and page["classification_pending"] == 1
+    assert (await c.get(WEB + "/" + market["holding_id"])).json()[
+        "classification"
+    ] is None
+    user.subject = "alice"
+    results = await asyncio.gather(
+        *(
+            c.post(
+                path,
+                json={
+                    **body,
+                    "operation": str(uuid4()),
+                    "expected_revision": 1,
+                    "service_industries": [],
+                },
+            )
+            for _ in range(2)
+        )
+    )
+    assert sorted(r.status_code for r in results) == [200, 409]
+    assert (await c.get(path)).json()["assignment"]["revision"] == 2
+    assert (await c.get(branches)).json()["services"] == {}
+    assert (await c.get(WEB, params=read({"unclassified": True}))).json()["total"] == 1
+    assert (
+        await c.get(path, params={"operation": body["operation"]})
+    ).json() == original
+    assert (await c.post(path, json=body)).json() == original
+    assert (await c.get(INTERNAL + "/author/" + n["operation"])).json() == initial
+    async with db() as session:
+        assert (
+            await session.scalar(
+                text("select count(*) from personal_method_classification")
+            )
+            == 2
+        )
+    await c.post(INTERNAL + "/author", json={**n, "digest": "sha256:" + "e" * 64})
+    assert (await c.get(path)).status_code == 409
+    assert (await c.post(path, json=body)).status_code == 409
+    assert (await c.get(WEB)).json()["items"][0]["classification"] is None

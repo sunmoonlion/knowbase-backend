@@ -50,6 +50,7 @@ from app.infrastructure.models.user_data import (
     UserDataResolution as Resolution,
 )
 from app.infrastructure.repositories.classification import catalog
+from app.infrastructure.repositories.personal_methods import tagged_methods
 
 CONSUMERS = ("knowbench", "knowfeed", "knowlab", "knowmart")
 
@@ -414,11 +415,19 @@ class Editor:
                         )
                     )
                 ).scalar_one()
-                assigned = Item.affiliations.op("?|")(array(sorted(codes)))
+            keys = array(sorted(codes))
+            versions = tagged_methods().subquery()
+            if isinstance(node, Industry):
+                assigned = Item.affiliations.op("?|")(keys)
+                matches = versions.c.affiliations.op("?|")(keys)
             else:
-                assigned = Item.affiliations[node.industry].op("?|")(
-                    array(sorted(codes))
+                assigned = Item.affiliations[node.industry].op("?|")(keys)
+                matches = versions.c.affiliations[node.industry].op("?|")(keys)
+            impact["methods"] = (
+                await self.db.execute(
+                    select(func.count()).select_from(versions).where(matches)
                 )
+            ).scalar_one()
         impact["assigned"] = (
             await self.db.execute(
                 select(func.count(Item.id)).where(Item.deleted_at.is_(None), assigned)

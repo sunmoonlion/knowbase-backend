@@ -1,22 +1,24 @@
 """KnowLab freeze and KnowMart acquisition evidence, read by the owner's library."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import ForbiddenError
-from app.domain.personal_methods import (
+from app.domain.library_search import (
     HeldMethod,
-    HoldingNotice,
-    HoldingReceipt,
-    Kind,
     MethodPage,
-    Source,
+    MethodQuery,
+    VisibleBranches,
 )
+from app.domain.method_classification import AuthorEdit, AuthorView
+from app.domain.personal_methods import HoldingNotice, HoldingReceipt
 from app.domain.security import Principal
 from app.infrastructure.repositories.personal_methods import (
+    author_classification,
+    branches,
     method_detail,
     methods,
     receipt,
@@ -28,6 +30,7 @@ from app.infrastructure.security.relation_auth import (
     require_purchase_service,
 )
 from app.infrastructure.storage.postgres import get_db_session
+from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.http.internal.host_guard import internal_host_only
 from app.interfaces.http.middleware.auth import get_web_current_user
 
@@ -68,6 +71,26 @@ async def author_receipt(operation: UUID, db: DB) -> HoldingReceipt:
     return await receipt(db, "author", operation)
 
 
+@internal.get(
+    "/author/{author_operation}/classification", dependencies=[Depends(author)]
+)
+async def read_method_classification(
+    author_operation: UUID, db: DB, operation: UUID | None = None
+) -> AuthorView:
+    """KnowLab opens a held version or looks up its original classification receipt."""
+    return await author_classification(db, author_operation, operation=operation)
+
+
+@internal.post(
+    "/author/{author_operation}/classification", dependencies=[Depends(author)]
+)
+async def classify_method(
+    author_operation: UUID, body: AuthorEdit, db: DB
+) -> AuthorView:
+    """KnowLab sends a decision only after checking the author and frozen version."""
+    return await _call(lambda: author_classification(db, author_operation, edit=body))
+
+
 @internal.post("/market", dependencies=[Depends(buyer)])
 async def record_buyer(n: HoldingNotice, db: DB) -> HoldingReceipt:
     if n.subject == n.author:
@@ -83,31 +106,17 @@ async def buyer_receipt(operation: UUID, db: DB) -> HoldingReceipt:
 router.include_router(internal)
 
 
+@router.get("/web/v1/library/classification-branches")
+async def visible_branches(db: DB, user: Web) -> VisibleBranches:
+    """The library's industry tree shows only this holder's visible branches."""
+    return await _call(lambda: branches(db, user.subject))
+
+
 @router.get("/web/v1/library/methods")
 async def list_methods(
-    db: DB,
-    user: Web,
-    kind: Kind | None = None,
-    source: Source | None = None,
-    q: Annotated[str, Query(max_length=200)] = "",
-    order: Literal["recent", "name"] = "recent",
-    limit: Annotated[int, Query(ge=1, le=50)] = 30,
-    cursor: Annotated[str | None, Query(max_length=100)] = None,
-    method_id: UUID | None = None,
-    version: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
+    db: DB, user: Web, query: Annotated[MethodQuery, Query()]
 ) -> MethodPage:
-    return await methods(
-        db,
-        user.subject,
-        kind=kind,
-        source=source,
-        q=q.strip(),
-        order=order,
-        limit=limit,
-        cursor=cursor,
-        method_id=method_id,
-        version=version,
-    )
+    return await _call(lambda: methods(db, user.subject, query))
 
 
 @router.get("/web/v1/library/methods/{holding_id}")

@@ -55,24 +55,3 @@ class HoldingReceipt(Reference):
 def fingerprint(document: object) -> str:
     encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
-
-
-# Personal web views
-class MethodSummary(Reference):
-    title: Description
-    purpose: Description
-    id: UUID
-    sources: list[Source]
-    updated_at: AwareDatetime
-    conflict: bool
-    eligibility: Literal["unverified"] = "unverified"
-
-
-class HeldMethod(MethodSummary, DescriptionFields):
-    pass
-
-
-class MethodPage(Closed):
-    items: list[MethodSummary]
-    total: int
-    next_cursor: str | None
