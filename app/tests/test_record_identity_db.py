@@ -392,6 +392,8 @@ async def test_read_and_cite_only_the_held_position_even_after_correction(
     assert len(result.rows) == 2
     row = result.rows[0]
     assert row.member and not row.member.corrected and row.number == 2
+    assert row.values[result.members.value_column] == "5.00"
+    assert row.values[result.members.unit_column] == "元"
     pins = await sql(
         db,
         "SELECT reading->'members' FROM user_data_read WHERE id=:id",

@@ -87,6 +87,8 @@ class MemberPin(BaseModel):
 
 
 class MemberSet(BaseModel):
+    value_column: int = Field(ge=0, lt=200)
+    unit_column: int = Field(ge=0, lt=200)
     kind: str
     label: str
     policy: str

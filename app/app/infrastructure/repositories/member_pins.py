@@ -13,7 +13,8 @@ async def pin_members(db: AsyncSession, version: UUID, page: ReadingPage) -> Non
     release = (
         await db.execute(
             text("""
-        SELECT r.operation,r.policy,r.digest,r.receipt,c.label
+        SELECT r.operation,r.policy,r.digest,r.receipt,c.label,
+               r.mapping->'columns' AS slots
           FROM knowledge_arrival a
           JOIN data_case d ON d.source_id=a.id AND d.source_state='member_review'
           LEFT JOIN knowledge_member_review r
@@ -46,6 +47,8 @@ async def pin_members(db: AsyncSession, version: UUID, page: ReadingPage) -> Non
         )
     ).one()
     page.members = MemberSet(
+        value_column=release.slots["value"],
+        unit_column=release.slots["unit"],
         kind=receipt["kind"],
         label=release.label,
         policy=release.policy,
@@ -60,7 +63,7 @@ async def pin_members(db: AsyncSession, version: UUID, page: ReadingPage) -> Non
     pins = await db.execute(
         text("""
         SELECT m.id,m.fact_id,m.position, m.observed_at,
-             m.evidence->>'value' IS NULL AS empty,
+             m.evidence->>'value' AS value,m.evidence->>'unit' AS unit,
              m.previous IS NOT NULL AND m.evidence->'value' IS DISTINCT FROM
                  p.evidence->'value' AS corrected
           FROM knowledge_member m LEFT JOIN knowledge_member p ON p.id=m.previous
@@ -75,11 +78,20 @@ async def pin_members(db: AsyncSession, version: UUID, page: ReadingPage) -> Non
         ),
     )
     for pin in pins:
-        positions[pin.position].member = MemberPin(
+        row = positions[pin.position]
+        value, unit = page.members.value_column, page.members.unit_column
+        if (
+            max(value, unit) >= len(row.values)
+            or value == unit
+            or row.values[value] != (pin.value or "")
+            or row.values[unit] != pin.unit
+        ):
+            raise not_found("member")
+        row.member = MemberPin(
             id=pin.id,
             fact=pin.fact_id,
             observed_at=pin.observed_at,
-            empty=pin.empty,
+            empty=pin.value is None,
             corrected=pin.corrected,
         )
     if any(r.member is None for r in positions.values()):
