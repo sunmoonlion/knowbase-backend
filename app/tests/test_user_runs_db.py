@@ -1515,7 +1515,12 @@ async def test_completed_recent_rows_do_not_hide_older_work(world):
             "knowfeed", grant.id, "text", "text-1", b"ready"
         )
     [order] = await world.runs.pending_processing("knowfeed", limit=1)
-    assert (order.owner, order.material_id, order.version_no) == (ALICE, waiting.id, 1)
+    assert (order.owner, order.material_id, order.version_no, order.kind) == (
+        ALICE,
+        waiting.id,
+        1,
+        "text",
+    )
 
 
 async def test_purge_removes_research_authorship_fields(world):

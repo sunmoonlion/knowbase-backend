@@ -382,6 +382,26 @@ async def test_detail_target_cannot_be_changed_or_borrowed(api, db) -> None:
     assert (await client.get(url + "/review")).status_code == 404
     assert (await client.get(url.rsplit("/", 1)[0])).status_code == 404
     state["user"] = "alice"
+    await sql(
+        db,
+        "update user_data_holding set ended_at=now(),end_reason='withdrawal' "
+        "where item_id=:mid",
+        mid=base["material_id"],
+    )
+    staged = set(services.library.objects.data)
+    denied = await client.post(
+        url + "/save",
+        json={
+            "action": "append",
+            "material_id": base["material_id"],
+            "expected_version": 1,
+            "review": stamp["review"],
+            "process": True,
+        },
+    )
+    assert denied.status_code == 404
+    assert not (await review(client, url))["candidates"]
+    assert set(services.library.objects.data) == staged
     assert await sql(db, "select count(*) from user_data_version") == 2
     assert await sql(db, "select count(*) from reading_attempt") == 0
     assert (await client.get(url.rsplit("/", 1)[0])).json()[0]["base"] == base
