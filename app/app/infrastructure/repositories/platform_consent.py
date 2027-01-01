@@ -18,13 +18,13 @@ from app.domain.platform_consent import (
 from app.domain.user_data import conflict, not_found
 from app.domain.user_runs import RunGrant, denied
 from app.infrastructure.models.user_data import (
-    UserDataPlatformAccess as Access,
-)
-from app.infrastructure.models.user_data import (
     UserDataPlatformDecision as Decision,
 )
 from app.infrastructure.models.user_data import (
     UserDataRead as Read,
+)
+from app.infrastructure.models.user_data import (
+    UserDataRunAccess as Access,
 )
 from app.infrastructure.models.user_data import (
     UserDataRunGrant as Grant,

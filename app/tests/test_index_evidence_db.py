@@ -3,7 +3,7 @@
 from uuid import UUID
 
 import pytest
-from display_support import set_display
+from display_support import set_display, withdraw_input
 from index_support import publish_indexes
 from intake_support import place_file
 from reading_support import claim
@@ -119,7 +119,7 @@ async def test_hybrid_search_records_only_returned_slice_and_does_not_expand_sco
         )
         == 1
     )
-    await world.runs.revoke_by_user("alice", grants[0].id)
+    await withdraw_input(world.runs, "alice", grants[0])
     limited = await world.facts(**q)
     assert limited["materials_searched"] == 1 and len(provider.calls[-1][1]) == 1
 
@@ -134,7 +134,7 @@ async def test_bad_provider_scope_or_late_revocation_cannot_release_passages(
 
     async def interrupt():
         if fault == "revoked":
-            await world.runs.revoke_by_user("alice", grant.id)
+            await withdraw_input(world.runs, "alice", grant)
         if fault == "timeout":
             raise ProviderTimeoutError("unknown")
 

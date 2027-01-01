@@ -5,6 +5,7 @@ import json
 from uuid import uuid4
 
 import httpx
+from display_support import withdraw_input
 from fastapi import FastAPI
 from joserfc import jwt
 from test_durable_delivery_db import db as db
@@ -111,5 +112,5 @@ async def test_query_facts_ticket_and_live_grant(db):
             await send(request | {"digest": "sha256:" + "0" * 64})
         ).status_code == 409
         assert (await send(request, sub="bob")).json()["output"]["facts"] == []
-        await world.runs.revoke_by_user("alice", grant.id)
+        await withdraw_input(world.runs, "alice", grant)
         assert (await send(request)).json()["output"]["facts"] == []

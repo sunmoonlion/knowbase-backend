@@ -623,8 +623,10 @@ class UserDataPlatformDecision(Base):
     )
 
 
-class UserDataPlatformAccess(Base):
-    __tablename__ = "user_data_platform_access"
+class UserDataRunAccess(Base):
+    __tablename__ = "user_data_run_access"
+    item_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    version_no: Mapped[int | None] = mapped_column(Integer)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     grant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("user_data_run_grant.id"))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -633,8 +635,19 @@ class UserDataPlatformAccess(Base):
 
     __table_args__ = (
         CheckConstraint("(finished_at IS NULL) = (released IS NULL)"),
+        CheckConstraint(
+            "(item_id IS NULL)=(version_no IS NULL)", name="access_item_pair"
+        ),
+        ForeignKeyConstraint(
+            ["grant_id", "item_id", "version_no"],
+            [
+                "user_data_run_grant_item." + col
+                for col in ("grant_id", "item_id", "version_no")
+            ],
+            name="access_item",
+        ),
         Index(
-            "platform_access_pending",
+            "run_access_pending",
             "grant_id",
             postgresql_where=text("finished_at IS NULL"),
         ),
@@ -704,6 +717,12 @@ class UserDataRunGrantItem(Base):
     basis_ref: Mapped[str] = mapped_column(String(160), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoke_record: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    withdrawal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), unique=True
+    )
+    withdrawal_preview: Mapped[dict[str, object] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
     revoked_readings: Mapped[list[str]] = mapped_column(
         ARRAY(Text), server_default="{}"
     )
@@ -715,6 +734,13 @@ class UserDataRunGrantItem(Base):
             "basis IN ('display', 'frozen_binding', 'platform', 'processing',"
             " 'reference', 'public')",
             name="ck_user_data_run_grant_item_basis",
+        ),
+        CheckConstraint(
+            "num_nonnulls(revoke_record,withdrawal_id)="
+            "(revoked_at IS NOT NULL)::integer "
+            "AND (withdrawal_id IS NULL)=(withdrawal_preview IS NULL) "
+            "AND jsonb_typeof(withdrawal_preview)='object'",
+            name="grant_restriction_check",
         ),
         Index("ix_user_data_run_grant_item_item", "item_id"),
     )

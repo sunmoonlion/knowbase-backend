@@ -127,6 +127,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20270102_0082_recusal.py",
         "20270102_0083_sharing.py",
         "20270102_0084_share_inbox.py",
+        "20270102_0085_run_items.py",
     ]
     previous = None
     for path in revisions:

@@ -57,12 +57,5 @@ class MethodReadReceipt(MethodParentRequest):
     released: int = Field(ge=0)
 
 
-class MethodWithdrawal(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    operation_id: UUID
-    revision: int = Field(ge=1, strict=True)
-    preview_id: UUID
-
-
 class MethodReadLookup(BaseModel):
     receipt: MethodReadReceipt | None

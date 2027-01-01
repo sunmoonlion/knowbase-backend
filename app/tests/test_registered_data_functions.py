@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 import jsonschema
 import pytest
-from display_support import set_display
+from display_support import set_display, withdraw_input
 from disposal_support import restrict
 from fastapi import FastAPI
 from intake_support import place_file
@@ -420,7 +420,7 @@ async def test_registered_input_list_is_scoped_to_each_task_or_session(world):
     ]
     assert (await listing(session=other_chat.id)) == {"inputs": []}
     assert (await listing(run=chat.id))["inputs"] == []
-    await world.runs.revoke_by_user("alice", grant.id)
+    await withdraw_input(world.runs, "alice", grant)
     assert (await listing(run="first-task"))["inputs"] == []
     await restrict(world.db, world.lib, second.id)
     assert (await listing(run="second-task"))["inputs"] == []
@@ -561,8 +561,8 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
     from app.domain.method_reads import (
         MethodParentRequest,
         MethodReadConsent,
-        MethodWithdrawal,
     )
+    from app.domain.run_consent import ReadWithdrawal
     from app.domain.user_data import UserDataError
 
     material, version = await place_file(
@@ -672,7 +672,7 @@ async def test_owner_pinned_method_read_survives_restart_and_rechecks_revocation
     leaf = scope["path"][-1]["call_id"]
     original = await world.runs.method_receipt("alice", "knowbench", leaf)
     assert original is not None
-    action = MethodWithdrawal(
+    action = ReadWithdrawal(
         operation_id=uuid4(), revision=parent.revision, preview_id=original.preview_id
     )
     with pytest.raises(UserDataError):
@@ -876,7 +876,7 @@ async def test_material_read_requires_live_scoped_grant_for_approved_reread(worl
         name="read_input", run=session.id, material_id=material.id, what="original"
     )
     [grant] = await world.runs.session_grants("alice", "knowbench", session.id)
-    await world.runs.revoke_by_user("alice", grant.id)
+    await withdraw_input(world.runs, "alice", grant)
     assert "error" in await read(existing_only=True)
     assert await world.runs.session_grants("alice", "knowbench", session.id) == []
 

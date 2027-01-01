@@ -4,6 +4,8 @@ from uuid import uuid4
 
 from app.domain.display import DisplayDecision, DisplayRequest, PreferenceDecision
 from app.domain.library_search import MaterialTarget
+from app.domain.run_consent import ReadWithdrawal, RunTarget
+from app.domain.user_data import Owner
 
 
 async def set_display(lib, subject, material_id, app, visible=True, version_no=1):
@@ -33,3 +35,23 @@ async def choose_display(
             revision=revision, operation_id=uuid4(), upload=upload, collected=collected
         ),
     )
+
+
+async def withdraw_input(runs, subject, grant):
+    [item] = grant.items
+    target = RunTarget(
+        grant_id=grant.id, material_id=item.material_id, version_no=item.version_no
+    )
+    owner = Owner(subject, grant.executor_app)
+    current = await runs.run_use(owner, target)
+    result = await runs.run_use(
+        owner,
+        target,
+        ReadWithdrawal(
+            operation_id=uuid4(),
+            revision=current.revision,
+            preview_id=current.preview_id,
+        ),
+    )
+    assert result.state == "revoked"
+    return result

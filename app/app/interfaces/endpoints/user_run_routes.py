@@ -24,7 +24,6 @@ from app.domain.method_reads import (
     MethodParentRequest,
     MethodReadLookup,
     MethodReadReceipt,
-    MethodWithdrawal,
 )
 from app.domain.personal_filing import Delivery, Filing
 from app.domain.processing_order import (
@@ -34,6 +33,7 @@ from app.domain.processing_order import (
     ProcessingProgress,
     SourceReturn,
 )
+from app.domain.run_consent import ReadWithdrawal, RunTarget, RunUse
 from app.domain.user_data import Owner
 from app.domain.user_library import Rendition
 from app.domain.user_runs import (
@@ -251,13 +251,33 @@ async def end_session(
     await _call(lambda: service.end_session(owner.subject, owner.app, session_id))
 
 
-@router.delete("/run-grants/{grant_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def revoke_by_user(
-    grant_id: str,
+_RUN_ITEM = "/run-grants/{grant_id}/materials/{material_id}/versions/{version_no}/use"
+
+
+async def _no_selection_query(request: Request) -> None:
+    if request.query_params:
+        raise AppException("material_target_invalid", 422)
+
+
+@router.get(_RUN_ITEM, dependencies=[Depends(_no_selection_query)])
+async def run_use(
+    target: RunTarget = Depends(),
     owner: Owner = Depends(require_user_owner),
     service: UserRunService = Depends(get_user_run_service),
-):
-    await _call(lambda: service.revoke_by_user(owner.subject, grant_id))
+) -> RunUse:
+    """KnowBench checks the original signed input, including the last withdrawal."""
+    return await _call(lambda: service.run_use(owner, target))
+
+
+@router.post(_RUN_ITEM + "/withdraw", dependencies=[Depends(_no_selection_query)])
+async def withdraw_run_item(
+    decision: ReadWithdrawal,
+    target: RunTarget = Depends(),
+    owner: Owner = Depends(require_user_owner),
+    service: UserRunService = Depends(get_user_run_service),
+) -> RunUse:
+    """The original run can return one version without ending unrelated inputs."""
+    return await _call(lambda: service.run_use(owner, target, decision))
 
 
 @router.get(
@@ -437,14 +457,15 @@ async def approve_method_read(
 @router.post(
     "/run-grants/{grant_id}/method-read-consents/{call_id}/withdraw",
     response_model=MethodReadReceipt,
+    dependencies=[Depends(_no_selection_query)],
 )
 async def revoke_method_read(
     grant_id: UUID,
     call_id: UUID,
-    withdrawal: MethodWithdrawal,
+    withdrawal: ReadWithdrawal,
     owner: Owner = Depends(require_user_owner),
     service: UserRunService = Depends(get_user_run_service),
-):
+) -> MethodReadReceipt:
     """Withdraw one previewed path from the KnowBench material card."""
     return await _call(
         lambda: service.revoke_method_read(

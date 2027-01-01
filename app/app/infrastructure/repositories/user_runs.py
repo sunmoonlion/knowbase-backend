@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
 from typing import cast
@@ -41,7 +42,6 @@ from app.domain.method_reads import (
     MethodRead,
     MethodReadConsent,
     MethodReadReceipt,
-    MethodWithdrawal,
 )
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
@@ -52,7 +52,8 @@ from app.domain.processing_order import (
     ProcessingProgress,
     SourceReturn,
 )
-from app.domain.user_data import UserDataError, check_size, conflict, not_found
+from app.domain.run_consent import ReadWithdrawal, RunTarget, RunUse
+from app.domain.user_data import Owner, UserDataError, check_size, conflict, not_found
 from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
     PUBLIC_OWNER,
@@ -85,11 +86,11 @@ from app.infrastructure.models.user_data import (
     UserDataMethodRead,
     UserDataOutput,
     UserDataPage,
-    UserDataPlatformAccess,
     UserDataPlatformDecision,
     UserDataRead,
     UserDataReleasedRef,
     UserDataRendition,
+    UserDataRunAccess,
     UserDataRunGrant,
     UserDataRunGrantItem,
     UserDataSession,
@@ -107,6 +108,7 @@ from app.infrastructure.repositories import (
     reading_returns,
     restrictions,
     returned_facts,
+    run_consent,
     statement_tables,
 )
 from app.infrastructure.repositories.reading_indexes import record_indexes
@@ -151,6 +153,9 @@ def _grant(row: UserDataRunGrant, items: list[UserDataRunGrantItem]) -> RunGrant
         revoked_at=row.revoked_at,
         revoke_reason=row.revoke_reason,
         method_only=row.method_only,
+        multiple_versions=frozenset(
+            str(key) for key, n in Counter(i.item_id for i in items).items() if n > 1
+        ),
     )
 
 
@@ -697,6 +702,8 @@ class SqlUserRunRepository:
                     "append_not_allowed", "this run does not take more data midway"
                 )
             await platform_consent.lock_scope(session, grant.beneficiary)
+            if grant.process == "session":
+                await run_consent.require_session(session, grant)
             excluded = await restrictions.lock_inputs(
                 session, input_set, grant.process, order.kind if order else None
             )
@@ -900,7 +907,7 @@ class SqlUserRunRepository:
         subject: str,
         grant_id: str,
         call_id: str,
-        withdrawal: MethodWithdrawal,
+        withdrawal: ReadWithdrawal,
         now: datetime,
     ) -> MethodReadReceipt:
         async with self._sessions()() as session, session.begin():
@@ -1161,11 +1168,17 @@ class SqlUserRunRepository:
                 )
             if access_id is not None:
                 attempt = await session.get(
-                    UserDataPlatformAccess, access_id, with_for_update=True
+                    UserDataRunAccess, access_id, with_for_update=True
                 )
-                if not attempt or attempt.grant_id != key or attempt.finished_at:
+                if (
+                    not attempt
+                    or attempt.grant_id != key
+                    or attempt.finished_at
+                    or attempt.item_id != uuid.UUID(material_id)
+                    or attempt.version_no != version_no
+                ):
                     raise conflict(
-                        "attempt_changed", "platform access was already resolved"
+                        "attempt_changed", "run access changed or was already resolved"
                     )
                 attempt.released = True
                 attempt.finished_at = at
@@ -1674,23 +1687,45 @@ class SqlUserRunRepository:
                 )
             ]
 
-    async def begin_platform_access(self, grant: RunGrant, at: datetime) -> uuid.UUID:
+    async def run_use(
+        self,
+        owner: Owner,
+        target: RunTarget,
+        decision: ReadWithdrawal | None,
+        clock: Callable[[], datetime],
+    ) -> RunUse:
+        async with self._sessions()() as session, session.begin():
+            return await run_consent.run_use(session, owner, target, decision, clock)
+
+    async def begin_run_access(
+        self, grant: RunGrant, item: GrantItem, at: datetime
+    ) -> uuid.UUID:
         async with self._sessions()() as session, session.begin():
             key = uuid.UUID(grant.id)
             await platform_consent.check_release(session, key, grant.beneficiary, at)
+            material = uuid.UUID(item.material_id)
+            await restrictions.require_branch(
+                session, key, material, item.version_no, None
+            )
             access_id = uuid.uuid4()
             session.add(
-                UserDataPlatformAccess(id=access_id, grant_id=key, started_at=at)
+                UserDataRunAccess(
+                    id=access_id,
+                    grant_id=key,
+                    item_id=material,
+                    version_no=item.version_no,
+                    started_at=at,
+                )
             )
             return access_id
 
-    async def fail_platform_access(self, access_id: uuid.UUID, at: datetime) -> None:
+    async def fail_run_access(self, access_id: uuid.UUID, at: datetime) -> None:
         async with self._sessions()() as session, session.begin():
             await session.execute(
-                update(UserDataPlatformAccess)
+                update(UserDataRunAccess)
                 .where(
-                    UserDataPlatformAccess.id == access_id,
-                    UserDataPlatformAccess.finished_at.is_(None),
+                    UserDataRunAccess.id == access_id,
+                    UserDataRunAccess.finished_at.is_(None),
                 )
                 .values(finished_at=at, released=False)
             )

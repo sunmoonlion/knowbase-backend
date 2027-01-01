@@ -217,6 +217,8 @@ class RunGrant:
     revoke_reason: str | None = None
 
     method_only: bool = False
+    # Keep the original ambiguity even after the visible items shrink.
+    multiple_versions: frozenset[str] = frozenset()
 
     def active(self, now: datetime) -> bool:
         return self.revoked_at is None and now < self.expires_at
@@ -226,7 +228,9 @@ class RunGrant:
         found = [i for i in self.items if i.material_id == material_id]
         if version_no is not None:
             found = [i for i in found if i.version_no == version_no]
-        if len(found) > 1:
+        if len(found) > 1 or (
+            found and version_no is None and material_id in self.multiple_versions
+        ):
             raise refused("version_required", "say which version to read")
         return found[0] if found else None
 

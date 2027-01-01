@@ -13,14 +13,14 @@ from app.domain.method_reads import (
     MethodNode,
     MethodParentRequest,
     MethodRead,
-    MethodWithdrawal,
 )
+from app.domain.run_consent import ReadWithdrawal
 from app.domain.user_data import UserDataError
 from app.domain.user_runs import GrantRequestItem, InputPin
 
 
 def withdraw(receipt):
-    return MethodWithdrawal(
+    return ReadWithdrawal(
         operation_id=uuid4(), revision=receipt.revision, preview_id=receipt.preview_id
     )
 
@@ -125,7 +125,7 @@ async def test_hiding_candidates_preserves_signed_paths_but_grants_no_new_ones(w
             "alice", "knowbench", parent.id, another_path(first)
         )
     await world.runs.consent_method_read("alice", "knowbench", parent.id, first)
-    await world.runs.revoke_by_user("alice", parent.id)
+    await world.runs.release("knowbench", parent.id)
     assert "error" in await read(world, first)
     assert "error" in await read(world, second)
 
@@ -142,7 +142,7 @@ async def test_issuance_rechecks_under_lock(world, monkeypatch, boundary):
 
     async def change(*args, **kwargs):
         if boundary == "parent_withdrawn":
-            await world.runs.revoke_by_user("alice", parent.id)
+            await world.runs.release("knowbench", parent.id)
         else:
             await set_display(world.lib, "alice", material, "knowbench", visible=False)
         return await insert(*args, **kwargs)
@@ -246,7 +246,7 @@ async def test_receipt_is_a_lookup_after_hide_revoke_or_lost_reply(world):
     assert (
         await lookup("alice", "knowbench", str(first.read.path[-1].call_id))
     ).state == "active"
-    await world.runs.revoke_by_user("alice", parent.id)
+    await world.runs.release("knowbench", parent.id)
     assert (
         await lookup("alice", "knowbench", str(first.read.path[-1].call_id))
     ).state == "revoked"

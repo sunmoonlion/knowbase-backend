@@ -23,7 +23,6 @@ from app.domain.method_reads import (
     MethodParentRequest,
     MethodReadLookup,
     MethodReadReceipt,
-    MethodWithdrawal,
 )
 from app.domain.personal_filing import Delivery, Filing
 from app.domain.processing_order import (
@@ -37,6 +36,7 @@ from app.domain.processing_order import (
     SourceReturn,
 )
 from app.domain.reading_reference import ReadingReference
+from app.domain.run_consent import ReadWithdrawal, RunUse
 from app.interfaces.schemas import user_facts as facts
 from app.interfaces.schemas import user_library as models
 from app.interfaces.schemas import user_resolution as resolution
@@ -98,7 +98,8 @@ MODELS: tuple[type[BaseModel], ...] = (
     models.BindingChecksRead,
     MethodReadLookup,
     MethodReadReceipt,
-    MethodWithdrawal,
+    ReadWithdrawal,
+    RunUse,
     MethodParentRequest,
     runs.GrantItemIn,
     runs.RunGrantIn,

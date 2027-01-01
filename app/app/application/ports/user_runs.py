@@ -12,7 +12,6 @@ from app.domain.evidence_search import Lookup, SearchResult
 from app.domain.method_reads import (
     MethodReadConsent,
     MethodReadReceipt,
-    MethodWithdrawal,
 )
 from app.domain.personal_filing import Filing
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
@@ -23,6 +22,8 @@ from app.domain.processing_order import (
     ProcessingProgress,
     SourceReturn,
 )
+from app.domain.run_consent import ReadWithdrawal, RunTarget, RunUse
+from app.domain.user_data import Owner
 from app.domain.user_facts import FactQuery, FactRow, RawFact
 from app.domain.user_library import (
     ContentVersion,
@@ -32,7 +33,14 @@ from app.domain.user_library import (
     Rendition,
 )
 from app.domain.user_readings import Page, TextReading
-from app.domain.user_runs import InputPin, InputSet, Output, RunGrant, Session
+from app.domain.user_runs import (
+    GrantItem,
+    InputPin,
+    InputSet,
+    Output,
+    RunGrant,
+    Session,
+)
 
 
 class UserRunRepository(Protocol):
@@ -145,7 +153,7 @@ class UserRunRepository(Protocol):
         subject: str,
         grant_id: str,
         call_id: str,
-        withdrawal: MethodWithdrawal,
+        withdrawal: ReadWithdrawal,
         now: datetime,
     ) -> MethodReadReceipt: ...
 
@@ -272,13 +280,19 @@ class UserRunRepository(Protocol):
         self, subject: str, operation_id: uuid.UUID | None = None
     ) -> list[PlatformReceipt]: ...
 
-    async def begin_platform_access(
-        self, grant: RunGrant, at: datetime
+    async def run_use(
+        self,
+        owner: Owner,
+        target: RunTarget,
+        decision: ReadWithdrawal | None,
+        clock: Callable[[], datetime],
+    ) -> RunUse: ...
+
+    async def begin_run_access(
+        self, grant: RunGrant, item: GrantItem, at: datetime
     ) -> uuid.UUID: ...
 
-    async def fail_platform_access(
-        self, access_id: uuid.UUID, at: datetime
-    ) -> None: ...
+    async def fail_run_access(self, access_id: uuid.UUID, at: datetime) -> None: ...
 
     async def authorizations(
         self, subject: str, query: AuthorizationQuery, at: datetime

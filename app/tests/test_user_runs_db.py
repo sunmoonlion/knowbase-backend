@@ -15,7 +15,7 @@ from datetime import date, timedelta
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from display_support import set_display
+from display_support import set_display, withdraw_input
 from disposal_support import complete_clearance, into_bin, restrict
 from intake_support import place_file, stage_file
 from reading_support import choose, claim, historical_revision
@@ -292,7 +292,7 @@ async def test_frozen_binding_reads_the_authors_version_for_the_beneficiary(worl
         and reads[0]["grant_id"] is None
     )
     assert not {"reader", "beneficiary"}.intersection(reads[0])
-    await world.runs.revoke_by_user(BOB, grant.id)
+    await withdraw_input(world.runs, BOB, grant)
     mine = (await world.runs.reads(BOB, material.id, as_owner=False))["items"]
     assert len(mine) == 1 and mine[0]["receipt_id"] == reads[0]["receipt_id"]
     assert mine[0]["reference"] == "task-9" and mine[0]["revision"] == grant.revision
@@ -602,9 +602,7 @@ async def test_platform_scope_serializes_preview_failure_release_and_replay(
         403,
         "grant_inactive",
     )
-    assert (
-        await sql(world.db, "select released from user_data_platform_access") is False
-    )
+    assert await sql(world.db, "select released from user_data_run_access") is False
     assert not await sql(world.db, "select count(*) from user_data_read")
     assert len(await world.runs.platform_receipts(ALICE)) == 1
     assert not await world.runs.platform_process("knowlab", ALICE, "review", "race")
@@ -1748,7 +1746,7 @@ async def test_display_change_checks_concurrent_task_and_keeps_signed_grant(worl
             403,
             "not_shown",
         )
-    await world.runs.revoke_by_user(ALICE, grant.id)
+    await withdraw_input(world.runs, ALICE, grant)
     await refused(
         world.runs.read("knowbench", "runner", grant.id, material.id, 1, "content"),
         403,

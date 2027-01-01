@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -38,7 +38,6 @@ from app.domain.method_reads import (
     MethodRead,
     MethodReadConsent,
     MethodReadReceipt,
-    MethodWithdrawal,
 )
 from app.domain.platform_consent import PlatformAction, PlatformPreview, PlatformReceipt
 from app.domain.processing_order import (
@@ -49,9 +48,11 @@ from app.domain.processing_order import (
     SourceReturn,
 )
 from app.domain.public_access import PublicGate
+from app.domain.run_consent import ReadWithdrawal, RunTarget, RunUse
 from app.domain.semantic_catalog import fingerprint
 from app.domain.user_data import (
     FormatView,
+    Owner,
     UserDataError,
     check_size,
     clean_name,
@@ -98,6 +99,7 @@ from app.domain.user_runs import (
     BASES_OF,
     DISPLAY_APP_OF,
     SCOPE_OF,
+    SERVICE_PROCESSES,
     SESSION_HINT_AT,
     SESSION_TTL,
     USER_PROCESSES,
@@ -200,9 +202,14 @@ class UserRunService:
             raise refused(
                 "app_invalid", f"a {process} runs in {DISPLAY_APP_OF[process]}"
             )
+        expires = None
+        if process == "session":
+            session = await self._own_session(subject, app, ref)
+            ref, expires = session.id, session.expires_at
         return await self._issue(
             process,
             executor_app=app,
+            absolute_expiry=expires,
             beneficiary=subject,
             issued_by=subject,
             ref=ref,
@@ -281,11 +288,12 @@ class UserRunService:
                 "method_parent_changed",
                 "the original parent grant cannot cover this request",
             )
-        return await self._method_read_grant(subject, grants[0].id, read)
+        parent, _ = await self._method_read_grant(subject, grants[0].id, read)
+        return parent
 
     async def _method_read_grant(
         self, subject: str, grant_id: str, read: MethodRead
-    ) -> RunGrant:
+    ) -> tuple[RunGrant, GrantItem]:
         grant = await self.runs.get_grant(grant_id)
         if (
             grant is None
@@ -308,7 +316,7 @@ class UserRunService:
             or item.basis_ref != "app:knowbench"
         ):
             raise denied("method_read_denied", "this material has no owner delegation")
-        return grant
+        return grant, item
 
     async def consent_method_read(
         self, subject: str, app: str, grant_id: str, consent: MethodReadConsent
@@ -317,7 +325,7 @@ class UserRunService:
             raise denied(
                 "method_read_denied", "this executor cannot delegate a method read"
             )
-        grant = await self._method_read_grant(subject, grant_id, consent.read)
+        grant, _ = await self._method_read_grant(subject, grant_id, consent.read)
         if not self.now() < consent.expires_at <= grant.expires_at:
             raise denied(
                 "method_read_expiry", "consent must fall within the parent grant"
@@ -330,7 +338,7 @@ class UserRunService:
         app: str,
         grant_id: str,
         call_id: str,
-        withdrawal: MethodWithdrawal,
+        withdrawal: ReadWithdrawal,
     ) -> MethodReadReceipt:
         if app != "knowbench":
             raise not_found("grant")
@@ -350,7 +358,7 @@ class UserRunService:
             raise denied(
                 "method_read_denied", "method read is outside the approved scope"
             )
-        grant = await self._method_read_grant(subject, grant_id, read)
+        grant, item = await self._method_read_grant(subject, grant_id, read)
         version = await self.library.version(str(read.material_id), read.version_no)
         if (
             version is None
@@ -366,8 +374,7 @@ class UserRunService:
             result = await self._read_granted(
                 grant,
                 "method:" + call_id,
-                str(read.material_id),
-                read.version_no,
+                item,
                 "content",
             )
             success = True
@@ -541,7 +548,6 @@ class UserRunService:
         version = await self.library.version(material.id, number)
         if version is None:
             raise not_found("version")
-        remaining = int((session.expires_at - now).total_seconds())
         grant = await self._issue(
             "session",
             executor_app=app,
@@ -556,7 +562,8 @@ class UserRunService:
                 )
             ],
             reader_role="app",
-            ttl_seconds=max(remaining, 1),
+            ttl_seconds=None,
+            absolute_expiry=session.expires_at,
             appendable=True,
         )
         total = len(await self.runs.grant_ids(executor_app=app, ref=session.id))
@@ -634,15 +641,20 @@ class UserRunService:
 
     # —— 撤、交还 ——
 
-    async def revoke_by_user(self, subject: str, grant_id: str) -> None:
-        grant = await self.runs.get_grant(grant_id)
-        if grant is None or grant.beneficiary != subject:
+    async def run_use(
+        self, owner: Owner, target: RunTarget, decision: ReadWithdrawal | None = None
+    ) -> RunUse:
+        if owner.app not in ("knowbench", "knowlab"):
             raise not_found("grant")
-        await self.runs.revoke([grant.id], self.now(), "user")
+        return await self.runs.run_use(owner, target, decision, self.now)
 
     async def revoke_by_service(self, caller: str, grant_id: str) -> None:
         grant = await self.runs.get_grant(grant_id)
-        if grant is None or grant.issued_by != caller:
+        if (
+            grant is None
+            or grant.process not in SERVICE_PROCESSES
+            or grant.issued_by != caller
+        ):
             raise not_found("grant")
         await self.runs.revoke([grant.id], self.now(), "issuer")
 
@@ -745,37 +757,38 @@ class UserRunService:
         grant = await self.runs.get_grant(grant_id)
         if grant is None or grant.executor_app != executor_app or grant.method_only:
             raise not_found("grant")
-        async with self._platform_access(grant) as access_id:
-            return await self._read_granted(
-                grant, reader, material_id, version_no, what, access_id
-            )
+        if not grant.active(self.now()):
+            raise denied("grant_inactive", "the grant is revoked or expired")
+        item = grant.item(material_id, version_no)
+        if not item:
+            raise not_found()
+        async with self._run_access(grant, item) as access_id:
+            return await self._read_granted(grant, reader, item, what, access_id)
 
     @asynccontextmanager
-    async def _platform_access(self, grant: RunGrant):
-        if not grant.platform_use:
+    async def _run_access(
+        self, grant: RunGrant, item: GrantItem
+    ) -> AsyncIterator[uuid.UUID | None]:
+        if not grant.platform_use and grant.process not in USER_PROCESSES:
             yield None
             return
-        access_id = await self.runs.begin_platform_access(grant, self.now())
+        access_id = await self.runs.begin_run_access(grant, item, self.now())
+        delivered = False
         try:
             yield access_id
-        except BaseException:
-            await self.runs.fail_platform_access(access_id, self.now())
-            raise
+            delivered = True
+        finally:
+            if not delivered:
+                await self.runs.fail_run_access(access_id, self.now())
 
     async def _read_granted(
         self,
         grant: RunGrant,
         reader: str,
-        material_id: str,
-        version_no: int | None,
+        item: GrantItem,
         what: str,
         access_id: uuid.UUID | None = None,
     ) -> ReadResult:
-        if not grant.active(self.now()):
-            raise denied("grant_inactive", "the grant is revoked or expired")
-        item = grant.item(material_id, version_no)
-        if item is None:
-            raise not_found()
         if grant.process == "processing" and what != "content":
             raise denied("outside_consent", "processing reads only the original")
         if what != "format" and grant.scope != "content":
@@ -861,7 +874,7 @@ class UserRunService:
         item = grant.item(material_id, version_no)
         if item is None:
             raise not_found()
-        async with self._platform_access(grant) as access_id:
+        async with self._run_access(grant, item) as access_id:
             version, rendition = await self._reading_of(grant, item, kind)
             if kind == "text":
                 text = await self.runs.reading_text(rendition.id)
@@ -981,7 +994,11 @@ class UserRunService:
         input_set = await self.runs.input_set(grant.input_set_id)
         if input_set is None:
             raise not_found("input_set")
-        return grant, input_set
+        active = {(i.material_id, i.version_no) for i in grant.items}
+        visible = tuple(
+            pin for pin in input_set.pins if (pin.material_id, pin.version_no) in active
+        )
+        return grant, replace(input_set, pins=visible)
 
     async def reads(
         self,
@@ -1607,7 +1624,11 @@ class UserRunService:
             granted[key] = item
         now = self.now()
         expiry = grant_expiry(process, now, ttl_seconds, platform_kind)
-        if absolute_expiry is not None:
+        if absolute_expiry is not None and process == "session":
+            expiry = min(expiry, absolute_expiry)
+            if now >= expiry:
+                raise denied("session_ended", "The data session expired")
+        elif absolute_expiry is not None:
             if not now < absolute_expiry <= expiry:
                 raise denied(
                     "method_read_expiry", "expiry exceeds the parent grant limit"
