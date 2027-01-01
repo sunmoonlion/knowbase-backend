@@ -140,7 +140,7 @@ class Assigned:
         operation: UUID,
         reason: str,
         *,
-        event: Literal["resolved", "returned", "deferred"] = "resolved",
+        event: Literal["resolved", "returned", "deferred", "supplemented"] = "resolved",
         inspection: str | None = None,
         index_receipt: str | None = None,
     ) -> datetime:

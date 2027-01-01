@@ -34,6 +34,7 @@ async def enqueue(
     version: UUID,
     reason: str,
     *,
+    due_at: datetime | None = None,
     origin: UUID | None = None,
     revision: int | None = None,
     record: UUID | None = None,
@@ -44,8 +45,8 @@ async def enqueue(
     await db.execute(
         text("""
         WITH opened AS (
-          INSERT INTO data_case(id,source_id,source_state,duty)
-          VALUES(:key,:key,:source,:duty) RETURNING id,duty
+          INSERT INTO data_case(id,source_id,source_state,duty,due_at)
+          VALUES(:key,:key,:source,:duty,:due_at) RETURNING id,duty
         ), linked AS (
           INSERT INTO disposal_review
             (id,origin,source_revision,record,version_id,reason)
@@ -57,6 +58,7 @@ async def enqueue(
         dict(
             key=key,
             source=source,
+            due_at=due_at,
             duty=DUTIES[source],
             origin=origin,
             revision=revision,

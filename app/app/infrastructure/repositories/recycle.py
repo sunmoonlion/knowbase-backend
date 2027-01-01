@@ -344,8 +344,18 @@ async def detail(a: Actions, key: UUID, now: datetime) -> m.Detail:
             for edition, v in zip(scope.versions, scope.view.versions, strict=True)
             if edition.id in targets
         ]
+    reason = None
+    if row["kind"] == "recycle" and row["state"] == "held":
+        reason = await a.db.scalar(
+            text("""
+            SELECT evidence->'note'->>'reason' FROM disposal_action
+             WHERE record=:key AND kind='retain' ORDER BY revision DESC LIMIT 1
+        """),
+            data,
+        )
     return m.Detail(
         **row,
+        retention_reason=reason,
         versions=versions,
         clearance=decision,
         steps=progress,

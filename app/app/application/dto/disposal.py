@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+Basis = Literal["rights", "privacy", "safety", "retention"]
 State = Literal[
     "recycled",
     "restored",
@@ -168,6 +169,7 @@ class Detail(Record):
     steps: list[Step]
     stoppable: bool
     review_at: datetime | None
+    retention_reason: Basis | None
 
 
 class Search(Strict):

@@ -80,7 +80,7 @@ async def steps(db: AsyncSession, record: UUID) -> list[m.Step]:
     return [m.Step.model_validate(r) for r in rows.mappings()]
 
 
-async def require_targets(db: AsyncSession, key: UUID, scope: Inventory) -> None:
+async def targets_match(db: AsyncSession, key: UUID, scope: Inventory) -> bool:
     saved = await db.execute(
         text("""
           SELECT t.edition,t.object_key,t.digest FROM disposal_target t
@@ -90,7 +90,13 @@ async def require_targets(db: AsyncSession, key: UUID, scope: Inventory) -> None
     """),
         dict(record=key),
     )
-    if saved.tuples().all() != [(v.id, v.object_key, v.sha256) for v in scope.versions]:
+    return saved.tuples().all() == [
+        (v.id, v.object_key, v.sha256) for v in scope.versions
+    ]
+
+
+async def require_targets(db: AsyncSession, key: UUID, scope: Inventory) -> None:
+    if not await targets_match(db, key, scope):
         raise AppException("edition_changed", 409)
 
 
@@ -308,7 +314,7 @@ async def hold(
         if action == "expired"
         else ("retention_review", "retention")
     )
-    case = await enqueue(a.db, source, edition, reason, record=key)
+    case = await enqueue(a.db, source, edition, reason, record=key, due_at=now)
     await a.db.execute(
         text("UPDATE disposal_case SET review_at=:now WHERE id=:id"),
         dict(id=key, now=now),

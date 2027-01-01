@@ -13,7 +13,11 @@ from app.application.errors.exceptions import (
     NotFoundError,
 )
 from app.domain.semantic_catalog import fingerprint
-from app.infrastructure.repositories import clearance, special_clearance
+from app.infrastructure.repositories import (
+    clearance,
+    retention_review,
+    special_clearance,
+)
 from app.infrastructure.repositories.disposal_actions import (
     INTAKE,
     RESTORE,
@@ -132,8 +136,16 @@ async def inspect(a: Assigned, case: UUID, revision: int, at: datetime) -> Inspe
         row.item_id,
         at,
         lock=True,
-        include_retiring=bool(row.record and row.source_state != "restore_review"),
+        include_retiring=bool(
+            row.record
+            and row.source_state not in ("restore_review", "retention_review")
+        ),
         current=None if row.source_state == "restore_review" else row.record,
+    )
+    retention = (
+        await retention_review.terms(a.db, scope, row.record, at)
+        if row.source_state == "retention_review" and row.record
+        else None
     )
     special = await special_clearance.terms(
         a.db,
@@ -167,6 +179,7 @@ async def inspect(a: Assigned, case: UUID, revision: int, at: datetime) -> Inspe
             row.source_state,
             scope.view.preview,
             special.model_dump(mode="json") if special else None,
+            retention.model_dump(mode="json") if retention else None,
         ]
     )
     return Inspection(
@@ -185,6 +198,7 @@ async def inspect(a: Assigned, case: UUID, revision: int, at: datetime) -> Inspe
             record_revision=rev,
             source=row.source_state,
             special=special,
+            retention=retention,
         ),
         row.version_id,
     )
@@ -203,7 +217,8 @@ async def result(a: Assigned, operation: UUID) -> m.Result:
             await a.db.execute(
                 text("""
       SELECT e.case_id AS "case",c.evidence->>'next_case' AS next_case,
-             c.evidence->>'value' AS value,c.evidence->'mandate' AS mandate,ARRAY(
+             c.evidence->'note' AS note,c.evidence->>'value' AS value,
+             c.evidence->'mandate' AS mandate,ARRAY(
                 SELECT version_no FROM disposal_target t
                  WHERE t.record=c.record ORDER BY version_no) AS versions
        FROM data_case_event e JOIN disposal_action c ON c.operation=e.operation
@@ -363,7 +378,9 @@ async def decide(a: Assigned, case: UUID, cmd: m.Decision, at: datetime) -> m.Re
         i = await inspect(a, case, cmd.revision, at)
         if cmd.preview != i.view.preview:
             raise AppException("dependency_changed", 409)
-        if isinstance(cmd, m.Release):
+        if isinstance(cmd, (m.Retain, m.RetentionDecision)):
+            await retention_review.decide(actor, i.scope, i.view, cmd, at, signature)
+        elif isinstance(cmd, m.Release):
             await _release(a, i, cmd, at, signature)
         elif isinstance(cmd, (m.RequestSpecial, m.Approve, m.ReturnSpecial, m.Execute)):
             await special_clearance.decide(
@@ -371,7 +388,17 @@ async def decide(a: Assigned, case: UUID, cmd: m.Decision, at: datetime) -> m.Re
             )
         else:
             await _restrict(a, i, cmd, at, signature)
-        await a.finish(case, cmd.revision, cmd.operation, cmd.reason)
+        await a.finish(
+            case,
+            cmd.revision,
+            cmd.operation,
+            cmd.reason,
+            event="supplemented"
+            if cmd.action == "supplement"
+            else "deferred"
+            if cmd.action == "retain"
+            else "resolved",
+        )
         return await result(a, cmd.operation)
 
 

@@ -6,10 +6,17 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from app.application.dto.disposal import Plan, Receipt, State, Step, Strict, Version
+from app.application.dto.disposal import (
+    Basis,
+    Plan,
+    Receipt,
+    State,
+    Step,
+    Strict,
+    Version,
+)
 from app.domain.user_runs import Process
 
-Basis = Literal["rights", "privacy", "safety", "retention"]
 Revision = Annotated[int, Field(ge=1, strict=True)]
 
 
@@ -63,6 +70,37 @@ SpecialEffect = Literal["erase", "release"]
 Authority = Annotated[str, Field(min_length=1, max_length=96, pattern=r"^[\w./-]+$")]
 
 
+class RetentionDecision(Command):
+    action: Literal["supplement", "proceed"]
+    reason: Basis
+    reference: Authority
+
+
+class Retain(Command):
+    action: Literal["retain"]
+    reason: Basis
+    reference: Authority
+    next_review: AwareDatetime
+
+
+class Note(BaseModel):
+    operation: UUID
+    action: Literal["supplement", "retain", "proceed"]
+    reason: Basis
+    reference: Authority
+    at: datetime
+    next_review: datetime | None
+
+
+class Retention(BaseModel):
+    origin: Literal["clear", "expire"]
+    due: datetime | None
+    next_review: datetime
+    plans: list[Plan]
+    notes: list[Note]
+    can_proceed: bool
+
+
 class RequestSpecial(Command):
     action: Literal["request_special"]
     reason: Literal["privacy"]
@@ -114,7 +152,9 @@ Decision = Annotated[
     | RequestSpecial
     | Approve
     | Execute
-    | ReturnSpecial,
+    | ReturnSpecial
+    | RetentionDecision
+    | Retain,
     Field(discriminator="action"),
 ]
 
@@ -140,6 +180,7 @@ class Workspace(BaseModel):
     record_revision: int | None
     source: str
     special: Special | None
+    retention: Retention | None
 
 
 class Result(Receipt):
@@ -148,6 +189,7 @@ class Result(Receipt):
     versions: list[int]
     value: str | None
     mandate: Mandate | None
+    note: Note | None
 
 
 class Update(BaseModel):
