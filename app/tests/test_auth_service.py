@@ -663,7 +663,13 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
         ("/en/upload?from=knowbench&ref=a&ref=b", "/en/upload"),
         (
             "/en/upload?from=knowbench&ref=case%3A1",
-            "/en/upload?from=knowbench&ref=case%3A1",
+            "/en/upload",
+        ),
+        (
+            "/en/upload?from=knowbench&ref="
+            + "a" * 64
+            + "&subject=600519.SH&doc_type=annual_report",
+            "/en/upload?from=knowbench&ref=" + "a" * 64,
         ),
         ("/en/library?version_no=3", "/en/library"),
         (

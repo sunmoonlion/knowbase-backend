@@ -88,25 +88,6 @@ PERIODIC: dict[str, tuple[tuple[int, int], tuple[int, int, int]]] = {
     "q1_report": ((3, 31), (0, 4, 30)),
     "q3_report": ((9, 30), (0, 10, 31)),
 }
-# 可以按描述去采的：上市证券的公告（互动问答以后另接渠道）、发给公司的监管函件；
-# 机构的政策法规（业务规则以后另接）、统计数据。研报、资讯、简报、其他采不来，
-# 只能本人上传（网页要给网址）
-SECURITY_COLLECTABLE: frozenset[str] = frozenset(
-    {
-        *PERIODIC,
-        "interim_announcement",
-        "prospectus",
-        "listing_announcement",
-        "ir_activity",
-        "regulatory_letter",
-    }
-)
-ORG_COLLECTABLE: frozenset[str] = frozenset(
-    t
-    for t, (_, cls) in DOC_TYPES.items()
-    if cls in ("policy", "statistics")
-    and t not in ("business_rule", "regulatory_letter")
-)
 
 # 版本形态（定期报告进键）
 EDITIONS: dict[str, str] = {"full": "全文", "summary": "摘要", "english": "英文版"}
@@ -267,14 +248,6 @@ def disclosure_deadline(doc_type: str, year: int) -> date:
     return date(year + later, month, day)
 
 
-def collectable(subject: str, doc_type: str) -> bool:
-    """按描述能不能去采（能不能真采到由 knowfeed 预切合说了算）；大类看它下面
-    有没有能采的细类。"""
-    kind = subject_kind(subject)
-    allowed = SECURITY_COLLECTABLE if kind.endswith("_security") else ORG_COLLECTABLE
-    return any(t in allowed for t in types_of(doc_type))
-
-
 def format_of_media(media_type: str) -> str | None:
     return MEDIA_FORMAT.get(media_type)
 
@@ -302,9 +275,5 @@ def snapshot() -> dict[str, object]:
                 "deadline": f"+{y}y {dm:02d}-{dd:02d}",
             }
             for t, ((m, d), (y, dm, dd)) in PERIODIC.items()
-        },
-        "collectable": {
-            "security": sorted(SECURITY_COLLECTABLE),
-            "org": sorted(ORG_COLLECTABLE),
         },
     }

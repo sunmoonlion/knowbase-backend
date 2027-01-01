@@ -259,7 +259,7 @@ async def test_vocabulary(api):
     assert vocab["topics"]["dividend"] == "分红"
     assert len(vocab["industries"]) == 29
     assert "cn_security" in vocab["subject_kinds"]
-    assert "interim_announcement" in vocab["collectable"]["security"]
+    assert "collectable" not in vocab
 
 
 async def test_bad_descriptions_are_named(api):

@@ -49,7 +49,7 @@ from app.domain.user_resolution import (
     rank,
 )
 from app.domain.user_runs import denied
-from app.domain.vocabulary import VOCAB_VERSION, collectable
+from app.domain.vocabulary import VOCAB_VERSION
 
 RESOLVING_APPS = ("knowbench", "knowlab")
 SUPPLIERS = ("knowfeed",)
@@ -422,18 +422,19 @@ class UserResolutionService:
             return ResultItem(need.key, key, "not_shown", candidates=tuple(hidden))
         if found and not usable:
             return ResultItem(need.key, key, "unusable", reason="disabled")
+        if need.sources and not {"disclosure", "collected"}.intersection(need.sources):
+            return ResultItem(
+                need.key,
+                key,
+                "not_collectable",
+                reason="reading_missing" if reading_missing else "source_restricted",
+            )
         if reading_missing:
-            # 原件在、读法没齐：交 knowfeed 补读法
             return ResultItem(need.key, key, "to_confirm", reason="reading_missing")
-        if key.source_query is not None:
-            return ResultItem(need.key, key, "to_confirm")
-        if key.subject is None:
-            # 不限主体的：渠道按主体采，交不了 knowfeed
+        if key.source_query is None and key.subject is None:
             return ResultItem(need.key, key, "not_collectable", reason="no_subject")
-        if collectable(key.subject, key.doc_type):
-            return ResultItem(need.key, key, "to_confirm")
-        reason = "needs_url" if key.doc_type == "webpage" else "private"
-        return ResultItem(need.key, key, "not_collectable", reason=reason)
+        # 词表只描述所需资料。渠道和条件由 KnowFeed 预匹配。
+        return ResultItem(need.key, key, "to_confirm")
 
     async def _resolve_facts(
         self, subject: str, app: str, need: FactNeed, key: FactKey

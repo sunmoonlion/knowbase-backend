@@ -7,12 +7,13 @@
 from __future__ import annotations
 
 from datetime import date
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.application.services.user_resolution_service import UserResolutionService
 from app.domain.fact_needs import FactKey, FactNeed
-from app.domain.user_data import Owner
+from app.domain.user_data import Owner, refused
 from app.domain.user_resolution import (
     Candidate,
     Confirmation,
@@ -22,6 +23,7 @@ from app.domain.user_resolution import (
     Resolution,
     TaskParams,
 )
+from app.infrastructure.repositories import upload_references
 from app.infrastructure.repositories.user_library import SqlUserLibraryRepository
 from app.infrastructure.repositories.user_resolution import (
     SqlUserResolutionRepository,
@@ -57,7 +59,7 @@ from app.interfaces.schemas.user_resolution import (
     ReviseNeedsIn,
     TaskParamsIn,
 )
-from core.config import get_settings
+from core.config import Settings, get_settings
 
 router = APIRouter(
     prefix="/internal/v2/user-data",
@@ -151,9 +153,10 @@ def _candidate(c: Candidate) -> CandidateRead:
     )
 
 
-def _resolution(r: Resolution) -> ResolutionRead:
+def _resolution(r: Resolution, links: dict[int, str] | None = None) -> ResolutionRead:
     return ResolutionRead(
         resolution_id=r.id,
+        upload_refs=links or {},
         revision=r.revision,
         consumer=r.consumer,
         contract_version=r.contract_version,
@@ -233,16 +236,30 @@ async def resolve(
 @router.get("/resolutions/{resolution_id}", response_model=ResolutionRead)
 async def get_resolution(
     resolution_id: str,
+    response: Response,
+    settings: Settings = Depends(get_settings),
+    upload_for: UUID | None = None,
     revision: int | None = Query(default=None, ge=1),
     owner: Owner = Depends(require_user_owner),
     service: UserResolutionService = Depends(get_user_resolution_service),
-):
-    resolution = await _call(
-        lambda: service.get_resolution(
+) -> ResolutionRead:
+    response.headers["Cache-Control"] = "private, no-store"
+
+    async def read() -> ResolutionRead:
+        current = await service.get_resolution(
             owner.subject, owner.app, resolution_id, revision
         )
-    )
-    return _resolution(resolution)
+        if upload_for is None:
+            return _resolution(current)
+        if revision is not None or owner.app != "knowbench":
+            raise refused(
+                "upload_scope_invalid", "open the current task from KnowBench"
+            )
+        if owner.app not in settings.cross_app_sources():
+            return _resolution(current)
+        return _resolution(current, await upload_references.issue(current, upload_for))
+
+    return await _call(read)
 
 
 @router.post("/resolutions/{resolution_id}/refresh", response_model=ResolutionRead)

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -126,6 +126,7 @@ class ResolutionRead(BaseModel):
     task_ref: str | None
     items: list[ResultItemRead]
     created_at: datetime
+    upload_refs: dict[int, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]]
 
 
 class LookupRead(BaseModel):

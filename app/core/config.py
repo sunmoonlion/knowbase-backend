@@ -57,16 +57,9 @@ class Settings(BaseSettings):
     knowfeed_internal_origin: str = ""
     knowfeed_user_audience: str = ""
 
-    # 跨应用跳转（app/domain/cross_app.py）。都可不配：不配就是不带人来、也不带人去。
-    # 哪些应用可以把用户带到这里，各自的回跳地址。回跳地址只从这里取，从不从链接里取。
-    #   {"knowbench": {"return_url": "https://…/zh-CN/workbench?ref={ref}"},
-    #    "knowbase": {}}
-    # knowbase 默认认 knowbench、knowlab（直达上传，SDD 0044 第 2.4 节）、knowmart（交易
-    # 记录去看那一份）、knowfeed，都没有回跳地址：页面上不显示「回到原处」，直达上传传完
-    # 留在 knowbase。部署给 knowbench、knowlab 配上回跳地址才回得去。
-    cross_app_sources_json: str = (
-        '{"knowbench": {}, "knowlab": {}, "knowmart": {}, "knowfeed": {}}'
-    )
+    # 直达上传只认配置中登记的 KnowBench。无回跳地址时回工作台原窗口继续。
+    # {"knowbench": {"return_url": "https://…/zh-CN/workbench?ref={ref}"}}
+    cross_app_sources_json: str = '{"knowbench": {}}'
     # 这个应用会把用户带去哪些应用，各自网页端的地址。
     #   {"knowfeed": {"web_base_url": "https://knowfeed.example"}}
     cross_app_targets_json: str = "{}"

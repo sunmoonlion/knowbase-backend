@@ -17,12 +17,16 @@ from app.domain.semantic_catalog import (
 )
 
 # Existing approved releases only. A name or an unreviewed import is not a grant.
-RELEASE = "foundation-2"
-EDITION = "uses-2"
-SOURCE_PIN = "68bdb90b13e4e5d1f029eff8c1492c9ce05e041ea31bd6cca693b3c8e56aa645"
-INDEX_PIN = "af347e9c5f38b3f52c96a663df4896d71919a4114360450d3da660ff47bb998a"
+RELEASE = "foundation-3"
+EDITION = "uses-3"
+SOURCE_PIN = "0d11c184416a5c7060c89d0f00d0a1e71f2eb89a62d44396692ffaaa75503ead"
+INDEX_PIN = "960fadddf904d8812052a9ffe5610605ed61c15cae878f0fa5bf0bd7a0ead41a"
 PUBLIC_INDEXES = {
     (RELEASE, EDITION): (SOURCE_PIN, INDEX_PIN),
+    ("foundation-2", "uses-2"): (
+        "68bdb90b13e4e5d1f029eff8c1492c9ce05e041ea31bd6cca693b3c8e56aa645",
+        "af347e9c5f38b3f52c96a663df4896d71919a4114360450d3da660ff47bb998a",
+    ),
     ("foundation-1", "uses-1"): (
         "106c873ca3de82b5226896bc734ed94867de69d9c24098b024941b0e9cb4912f",
         "7b049d4bd57e815e56067e6ea2f935f5918662646dc0b0e08ca6ef33233f2610",

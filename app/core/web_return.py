@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from app.domain.cross_app import APP, REF
+from app.domain.cross_app import UPLOAD_REF
 
 UUID_PATH = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 
@@ -76,8 +76,13 @@ def web_return(value: str, fallback: str) -> str:
     if page == "resume" and not UUID_PATH.fullmatch(loc.get("ref", "")):
         return parsed.path
     if page == "upload" and (
-        ("from" in loc and not APP.fullmatch(loc["from"]))
-        or ("ref" in loc and ("from" not in loc or not REF.fullmatch(loc["ref"])))
+        (
+            ("from" in loc or "ref" in loc)
+            and (
+                loc.get("from") != "knowbench"
+                or not UPLOAD_REF.fullmatch(loc.get("ref", ""))
+            )
+        )
         or any(
             k in loc and not UUID_PATH.fullmatch(loc[k]) for k in ("batch", "folder")
         )

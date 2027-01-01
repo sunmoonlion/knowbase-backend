@@ -64,7 +64,7 @@ Status = Literal[
     "resolved",  # 已定：某个输入组合
     "not_shown",  # 你有没放开：只对本人的数据提示
     "to_confirm",  # 待确认：他名下还没有
-    "not_collectable",  # 采不来（私有资料）：去 knowbase 上传
+    "not_collectable",  # 无主体，或本人限定了来源
     "ambiguous",  # 有歧义：开跑前请他选
     "waiting",  # 等数据：确认过、正在取
     "unusable",  # 不能用：禁用、许可不允许
@@ -590,6 +590,25 @@ class Resolution:
     items: tuple[ResultItem, ...]
     created_at: datetime
     task_ref: str | None = None
+
+    def uploads(self) -> dict[int, DescriptionKey]:
+        """Only missing documents accepting the owner's upload can prefill a draft."""
+        eligible = {
+            n.key
+            for n in self.needs
+            if isinstance(n, NeedSpec)
+            and n.source_query is None
+            and (not n.sources or "upload" in n.sources)
+        }
+        return {
+            i: item.key
+            for i, item in enumerate(self.items)
+            if item.need_key in eligible
+            and item.status in ("to_confirm", "not_collectable")
+            and item.reason in (None, "source_restricted")
+            and isinstance(item.key, DescriptionKey)
+            and item.key.subject
+        }
 
 
 ConfirmationKind = Literal["description", "url", "topic"]

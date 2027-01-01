@@ -99,7 +99,7 @@ async def test_filter_and_release_must_survive_paging(editor, db):
     await install(db)
     page = (await client.get(BASE)).json()
     token = page["next_cursor"]
-    assert token and page["edition"] == "uses-2"
+    assert token and page["edition"] == "uses-3"
     more = (await client.get(BASE, params=dict(after=token))).json()
     assert more["items"] and more["items"][0] not in page["items"]
     back = more["previous_cursor"]

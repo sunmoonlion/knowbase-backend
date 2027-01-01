@@ -194,7 +194,16 @@ async def test_resolve_marks_each_period(world):
     assert statuses(late)[0] == (2025, "resolved")
 
 
-async def test_private_types_cannot_be_collected_and_disabled_cannot_be_used(world):
+@pytest.mark.parametrize(
+    ("sources", "expected"),
+    [
+        ((), ("to_confirm", None)),
+        (("collected",), ("to_confirm", None)),
+        (("upload",), ("not_collectable", "source_restricted")),
+        (("output",), ("not_collectable", "source_restricted")),
+    ],
+)
+async def test_type_does_not_decide_supply(world, sources, expected):
     table = NeedSpec(
         key="ledger",
         name="内部台账",
@@ -202,11 +211,13 @@ async def test_private_types_cannot_be_collected_and_disabled_cannot_be_used(wor
         period=PeriodRule("none"),
         formats=("csv",),
         subject=MAOTAI,
+        sources=sources,
     )
     result = await world.resolve([table])
-    assert [(i.status, i.reason) for i in result.items] == [
-        ("not_collectable", "private")
-    ]
+    assert [(i.status, i.reason) for i in result.items] == [expected]
+
+
+async def test_disabled_material_cannot_be_used(world):
     material, _ = await world.report(ALICE, 2025)
     await world.runs.disable("admin", material.id, "违规")
     result = await world.resolve([annual(count=1)])
@@ -310,6 +321,15 @@ async def test_reading_must_be_ready(world):
     material, version = await world.report(ALICE, 2025)
     need = annual(count=1, reading="text")
     result = await world.resolve([need])
+    assert not result.uploads()
+    personal = await world.resolve(
+        [annual(count=1, reading="text", sources=("upload",))]
+    )
+    assert not personal.uploads()
+    assert (personal.items[0].status, personal.items[0].reason) == (
+        "not_collectable",
+        "reading_missing",
+    )
     assert (result.items[0].status, result.items[0].reason) == (
         "to_confirm",
         "reading_missing",
@@ -434,6 +454,7 @@ async def test_new_needs_make_a_revision_and_keep_the_rest(world):
     policy = NeedSpec(
         key="policy",
         name="法律",
+        subject=MAOTAI,
         doc_type="law",
         period=PeriodRule("none"),
         formats=("pdf",),
@@ -447,10 +468,9 @@ async def test_new_needs_make_a_revision_and_keep_the_rest(world):
     second = await world.resolver.add_needs(ALICE, "knowbench", first.id, [policy])
     assert (second.id, second.revision) == (first.id, 2)
     assert second.items[0] == first.items[0]
-    # 法律不按上市公司的主体采（政策法规大类里只有监管函件能按证券代码采）
     assert (second.items[1].need_key, second.items[1].status) == (
         "policy",
-        "not_collectable",
+        "to_confirm",
     )
     old = await world.resolver.get_resolution(ALICE, "knowbench", first.id, 1)
     assert len(old.items) == 1
@@ -734,10 +754,6 @@ def test_vocabulary_v2_classes_and_dimensions():
         "negative_news",
     }
     assert v.class_of("regulatory_letter") == "policy"
-    # 政策法规大类里只有监管函件能按证券代码采；研报、资讯采不来
-    assert v.collectable(MAOTAI, "policy") and not v.collectable(MAOTAI, "law")
-    assert not v.collectable(MAOTAI, "research") and not v.collectable(MAOTAI, "news")
-    assert v.collectable("org:kb-pbc", "law")
     v.check_attributes(
         "research_company",
         {"institution": "中信证券", "forecast": ["initiation"], "market": "cn"},

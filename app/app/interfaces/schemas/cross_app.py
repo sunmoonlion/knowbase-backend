@@ -1,13 +1,24 @@
 from __future__ import annotations
 
+from datetime import date, datetime
+from typing import Literal
+
 from pydantic import BaseModel
 
 
-class OriginRead(BaseModel):
-    app: str
-    ref: str | None = None
-    # 回到原处的地址。只从这个应用自己的配置里来，从不从链接里来；没配就是空
-    return_url: str | None = None
+class UploadFields(BaseModel):
+    subject: str
+    doc_type: str | None
+    period_start: date | None
+    period_end: date | None
+    edition: str
+
+
+class UploadRequestRead(BaseModel):
+    app: Literal["knowbench"]
+    prefill: UploadFields
+    return_url: str | None
+    expires: datetime
 
 
 class TargetRead(BaseModel):

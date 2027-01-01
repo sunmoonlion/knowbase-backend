@@ -139,8 +139,6 @@ class VocabularyRead(BaseModel):
     subject_kinds: list[str]
     # 定期报告的报告期末与法定披露截止（声明展开「最近 N 期」按它算）
     periodic: dict[str, dict[str, str]] = Field(default_factory=dict)
-    # 按描述能采的细类：上市证券的、机构编号的
-    collectable: dict[str, list[str]] = Field(default_factory=dict)
 
 
 # —— 块 1b：按版本展示、账号设置、名下专家、买家使用权 ——
