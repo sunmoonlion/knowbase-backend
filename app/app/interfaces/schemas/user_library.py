@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.document_dimensions import Dimension
+from app.domain.specialty_display import IndustryOption, SpecialtyOption
 
 Category = Literal["uploaded", "collected", "purchased", "output"]
 LicenseName = Literal["self", "via_expert", "sale"]
@@ -109,17 +110,6 @@ class HistoryEntryRead(BaseModel):
     what: Literal["description", "license", "recognized"]
     before: dict
     after: dict
-
-
-class IndustryOption(BaseModel):
-    code: str
-    label: str
-    active: bool
-    parent: str | None
-
-
-class SpecialtyOption(IndustryOption):
-    industry: str
 
 
 class VocabularyRead(BaseModel):

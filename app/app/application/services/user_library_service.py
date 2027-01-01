@@ -35,6 +35,7 @@ from app.domain.library_search import ListedEntry, ShelfQuery, ShelfWindow
 from app.domain.original_evidence import Origin
 from app.domain.personal_table import TablePage, TableWindow
 from app.domain.reading_orders import ProcessingChoice, ProcessingItem
+from app.domain.specialty_display import vocabulary
 from app.domain.table_format import TableFormat, table_formats
 from app.domain.user_data import (
     QUOTA_BYTES,
@@ -109,17 +110,7 @@ class UserLibraryService:
             "attributes": [
                 r.model_dump(mode="json") for r in definition.fields.values()
             ],
-            "classification_revision": catalog.revision,
-            "industries": [
-                node.model_dump(include={"code", "parent", "label", "active"})
-                for node in definition.industries
-            ],
-            "specialties": [
-                node.model_dump(
-                    include={"code", "parent", "label", "active", "industry"}
-                )
-                for node in definition.specialties
-            ],
+            **vocabulary(catalog).model_dump(),
         }
 
     async def usage(self, subject: str) -> tuple[int, int]:
