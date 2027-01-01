@@ -50,7 +50,6 @@ MODELS: tuple[type[BaseModel], ...] = (
     Snapshot,
     Report,
     Progress,
-    models.DescriptionIn,
     models.DescriptionRead,
     models.VersionRead,
     models.MaterialFormatRead,

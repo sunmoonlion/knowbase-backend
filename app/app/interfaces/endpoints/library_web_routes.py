@@ -20,6 +20,7 @@ from app.application.errors.exceptions import AppException, NotFoundError
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
+from app.domain.description_review import Approval, Comparison, Proposal, Receipt
 from app.domain.display import (
     DisplayDecision,
     DisplayPreference,
@@ -36,6 +37,7 @@ from app.domain.platform_consent import PlatformAction, PlatformPreview, Platfor
 from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.security import Principal
 from app.domain.user_data import KINDS, MAX_ITEM_BYTES
+from app.infrastructure.repositories import description_review
 from app.infrastructure.repositories.correction_access import Correction, visible
 from app.infrastructure.repositories.reading_indexes import progress
 from app.infrastructure.security.public_access import public_gate
@@ -44,7 +46,6 @@ from app.interfaces.endpoints import library_uploads, organization
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import (
     _body,
-    _description,
     _entry,
     _subscription,
     _use,
@@ -53,9 +54,7 @@ from app.interfaces.endpoints.user_library_routes import (
 from app.interfaces.endpoints.user_run_routes import edition, get_user_run_service
 from app.interfaces.http.middleware.auth import get_web_current_user
 from app.interfaces.schemas.user_library import (
-    DescriptionIn,
     ExpertRead,
-    HistoryEntryRead,
     LicenseIn,
     SubscriptionRead,
     UseIn,
@@ -71,6 +70,7 @@ from app.interfaces.schemas.web_library import (
     ReadPage,
     UsageRead,
     WebEntryRead,
+    WebHistoryEntry,
     WebReadingEdition,
     WebShelfPage,
 )
@@ -120,6 +120,13 @@ async def _web_entry(
 def _entry_read(entry: ListedEntry, subject: str) -> WebEntryRead:
     return WebEntryRead(
         **_entry(entry, subject).model_dump(),
+        description_revision=entry.material.description_revision
+        if (
+            subject == entry.material.owner
+            and entry.holding.version_no is None
+            and entry.material.current_version == entry.version.version_no
+        )
+        else None,
         holding_id=UUID(entry.holding.id),
         visible_version_count=entry.visible_version_count,
         ready_readings=entry.ready_readings,
@@ -200,16 +207,45 @@ async def impact(material_id: str, user: WebUser, runs: Runs):
     return ImpactRead(**await _call(lambda: runs.impact(user.subject, material_id)))  # type: ignore[arg-type]
 
 
-@router.put("/materials/{material_id}/description", response_model=WebEntryRead)
-async def describe(
-    material_id: str, payload: DescriptionIn, user: WebUser, service: Library
-):
-    await _call(
-        lambda: service.describe(
-            user.subject, material_id, _description(payload), confirm=payload.confirm
+@router.post("/materials/{material_id}/description/preview")
+async def description_preview(
+    material_id: UUID,
+    payload: Proposal,
+    user: WebUser,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Comparison:
+    return await _call(
+        lambda: description_review.preview(db, user.subject, material_id, payload)
+    )
+
+
+@router.post("/materials/{material_id}/description/changes")
+async def change_description(
+    material_id: UUID,
+    payload: Approval,
+    user: WebUser,
+    service: Library,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Receipt:
+    return await _call(
+        lambda: description_review.approve(
+            db, user.subject, material_id, payload, service.now()
         )
     )
-    return await _web_entry(service, user.subject, material_id)
+
+
+@router.get("/materials/{material_id}/description/changes/{operation}")
+async def description_receipt(
+    material_id: UUID,
+    operation: UUID,
+    user: WebUser,
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Receipt:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _call(
+        lambda: description_review.receipt(db, user.subject, material_id, operation)
+    )
 
 
 @router.put("/materials/{material_id}/license", response_model=WebEntryRead)
@@ -224,10 +260,12 @@ async def set_license(
     return await _web_entry(service, user.subject, material_id)
 
 
-@router.get("/materials/{material_id}/history", response_model=list[HistoryEntryRead])
-async def history(material_id: str, user: WebUser, service: Library):
+@router.get("/materials/{material_id}/history")
+async def history(
+    material_id: str, user: WebUser, service: Library
+) -> list[WebHistoryEntry]:
     return [
-        HistoryEntryRead(**h)  # type: ignore[arg-type]
+        WebHistoryEntry.model_validate(h)
         for h in await _call(lambda: service.history(user.subject, material_id))
     ]
 

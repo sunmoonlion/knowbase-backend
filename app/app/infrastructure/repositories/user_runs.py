@@ -112,12 +112,12 @@ from app.infrastructure.repositories.reading_indexes import record_indexes
 from app.infrastructure.repositories.user_library import (
     _rendition,
     _renditions,
-    _store_description,
     _version,
     covering_holding,
     insert_material,
     item_description,
     space_used,
+    store_description,
 )
 
 
@@ -1763,7 +1763,7 @@ class SqlUserRunRepository:
             row.deleted_at = row.deleted_at or at
             row.name = "(cleared)"
             row.affiliations = {}
-            _store_description(row, Description())
+            store_description(row, Description())
             await session.execute(
                 delete(IndustryImport).where(IndustryImport.item_id == row.id)
             )

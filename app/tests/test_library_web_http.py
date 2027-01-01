@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from description_support import edit_description
 from fastapi import FastAPI
 from reading_support import claim as claim_reading
 from reading_support import historical_revision
@@ -1361,13 +1362,14 @@ async def test_material_reclassification_keeps_original_on_rejection(api):
         {"doc_type": "annual_report"},
         {"attributes": {"analysts": [str(i) for i in range(21)]}},
     ):
-        rejected = await client.put(
-            resource + "/description", json={**source, **patch, "confirm": True}
+        rejected = await edit_description(
+            client, resource, json={**source, **patch, "confirm": True}
         )
         assert rejected.status_code == 422
     assert (await client.get(resource + "/history")).json() == previous
-    result = await client.put(
-        resource + "/description",
+    result = await edit_description(
+        client,
+        resource,
         json={**source, "doc_type": "annual_report", "attributes": {}, "confirm": True},
     )
     assert result.status_code == 200, result.text
@@ -1508,7 +1510,7 @@ async def test_published_codes_reject_unversioned_or_outdated_edits(api):
         ({"industry": "ind_8888"}, 422),
         ({"specialties": ["spc_0012"]}, 422),
     ]:
-        changed = await client.put(resource + "/description", json={**fields, **extra})
+        changed = await edit_description(client, resource, json={**fields, **extra})
         assert changed.status_code == status, changed.text
     assert (await client.get(resource)).json()["material"]["description"] == before
     assert [b for k, b in objects.items() if "/parts/" not in k] == [b"original"]
@@ -1642,8 +1644,9 @@ async def test_assignment_evidence_keeps_unreviewed_materials_out_of_known_total
         # A false requirement determines the outcome even if another is unknown.
         wrong = await result(dict(empty, industry="ind_0001"), q="legacy")
         assert (wrong["total"], wrong["classification_pending"]) == (0, 0)
-        saved = await client.put(
-            f"{WEB}/materials/{old['material']['material_id']}/description",
+        saved = await edit_description(
+            client,
+            f"{WEB}/materials/{old['material']['material_id']}",
             json={
                 "classification_revision": 1,
                 "industry": "ind_0021",

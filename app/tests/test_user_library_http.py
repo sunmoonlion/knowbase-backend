@@ -206,7 +206,7 @@ async def test_upload_describe_version_download_and_remove(api):
         f"{BASE}/materials/{material_id}/description",
         json={"subject": "000001.SZ", "confirm": False},
     )
-    assert described.json()["material"]["description"]["status"] == "unconfirmed"
+    assert described.status_code in (404, 405)
 
     added = await client.post(
         f"{BASE}/materials/{material_id}/versions",
@@ -231,10 +231,10 @@ async def test_upload_describe_version_download_and_remove(api):
     # 上传时的识别也留痕：记规则版本（0049 第六节）
     assert [h["what"] for h in history.json()] == [
         "recognized",
-        "description",
         "license",
     ]
     assert history.json()[0]["after"]["rules_version"] == RULES_VERSION
+    assert all("operation" not in row for row in history.json())
 
     state["owner"] = Owner("bob", "knowbench")
     hidden = await client.get(f"{BASE}/materials/{material_id}")
@@ -268,52 +268,6 @@ async def test_bad_descriptions_are_named(api):
         f"{BASE}/materials", params={"name": "a.csv", "subject": "茅台"}, content=CSV
     )
     assert (refused.status_code, refused.json()["code"]) == (422, "subject_invalid")
-
-
-async def test_research_reports_carry_their_dimensions(api):
-    """SDD 0049：研报的几维照 Wind 研报平台；只有研报能带；描述读出带大类。"""
-    client, _ = api
-    material_id = await _upload(client, "中信-茅台点评.csv")
-    described = await client.put(
-        f"{BASE}/materials/{material_id}/description",
-        json={
-            "subject": "600519.SH",
-            "doc_type": "research_company",
-            "industry": "ind_0019",
-            "classification_revision": 1,
-            "topics": ["results"],
-            "language": "zh",
-            "attributes": {
-                "institution": "中信证券",
-                "analysts": ["张三"],
-                "rating": "买入",
-                "forecast": ["rating_change"],
-                "depth": "regular",
-            },
-            "confirm": True,
-        },
-    )
-    assert described.status_code == 200, described.text
-    d = described.json()["material"]["description"]
-    assert (d["doc_type"], d["doc_class"], d["industry"]) == (
-        "research_company",
-        "research",
-        "ind_0019",
-    )
-    assert d["attributes"]["institution"] == "中信证券"
-    for bad, code in (
-        ({"doc_type": "research"}, "doc_type_invalid"),  # 描述只记细类
-        (
-            {"doc_type": "annual_report", "attributes": {"rating": "买入"}},
-            "attributes_invalid",
-        ),
-        ({"doc_type": "research_company", "industry": "白酒"}, "industry_invalid"),
-        ({"doc_type": "research_company", "topics": ["gossip"]}, "topics_invalid"),
-    ):
-        refused = await client.put(
-            f"{BASE}/materials/{material_id}/description", json=bad
-        )
-        assert (refused.status_code, refused.json()["code"]) == (422, code), bad
 
 
 async def _upload(client, name="营收.csv") -> str:
@@ -1087,7 +1041,7 @@ async def test_facts_use_authorized_mapping(api, db, scenario):
         value="1500",
         unit="待核" if scenario == "unknown_unit" else "万元",
     )
-    payload = dict(processor_version=order.rule, raw=[raw])
+    payload: dict[str, object] = dict(processor_version=order.rule, raw=[raw])
     if scenario in ("wrong_scale", "similar_label"):
         payload["standard"] = [
             dict(

@@ -377,6 +377,7 @@ class Material:
     # 出处：产出、转为数据才有
     provenance: dict[str, object] | None = None
     purged_at: datetime | None = None
+    description_revision: int = 0
 
     @property
     def live(self) -> bool:

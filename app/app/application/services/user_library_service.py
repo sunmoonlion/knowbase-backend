@@ -216,23 +216,6 @@ class UserLibraryService:
 
     # —— 描述、许可档 ——
 
-    async def describe(
-        self,
-        subject: str,
-        material_id: str,
-        description: Description,
-        *,
-        confirm: bool,
-    ) -> Material:
-        """所有者改描述：整份替换；勾了确认才算用户确认过。改描述不产生新的内容版本。"""
-        material = await self._owned(subject, material_id)
-        current = await self.repo.version(material.id, material.current_version)
-        media_type = current.media_type if current else ""
-        updated = self.uploads.description(description, media_type, confirm)
-        return await self.repo.set_description(
-            material.id, updated, subject, self.now()
-        )
-
     async def set_license(
         self, subject: str, material_id: str, license_: str, *, attest: bool
     ) -> Material:

@@ -46,6 +46,7 @@ class UserDataItem(TimestampMixin, Base):
         String(16), nullable=False, default="upload"
     )
     license: Mapped[str] = mapped_column(String(16), nullable=False, default="self")
+    description_revision: Mapped[int] = mapped_column(Integer, server_default="0")
     current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     subject_code: Mapped[str | None] = mapped_column(String(64))
@@ -361,6 +362,7 @@ class UserDataMaterialLog(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     actor: Mapped[str] = mapped_column(String(255), nullable=False)
     what: Mapped[str] = mapped_column(String(16), nullable=False)
+    review: Mapped[dict | None] = mapped_column(JSONB)
     before: Mapped[dict] = mapped_column(JSONB, nullable=False)
     after: Mapped[dict] = mapped_column(JSONB, nullable=False)
 

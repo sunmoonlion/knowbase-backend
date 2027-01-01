@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import AppException
 from app.application.services.user_library_service import UserLibraryService
+from app.domain.description_review import DescriptionIn
 from app.domain.library_intake import (
     PART,
     Candidate,
@@ -30,11 +31,9 @@ from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.user_data_errors import call
 from app.interfaces.endpoints.user_library_routes import (
     _body,
-    _description,
     get_user_library_service,
 )
 from app.interfaces.http.middleware.auth import get_web_current_user
-from app.interfaces.schemas.user_library import DescriptionIn
 from app.interfaces.schemas.web_library import RecognitionRead, RecognizedDescription
 
 router = APIRouter(prefix="/uploads")
@@ -184,7 +183,7 @@ async def save(
             batch,
             item,
             request,
-            _description(details) if details else None,
+            details.values() if details else None,
             details.confirm if details else False,
         )
     )

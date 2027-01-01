@@ -630,6 +630,15 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
             "/en/library?organization_work=4bdb21a3-b4df-448e-a782-926310765030&material=A",
             "/en/library",
         ),
+        (
+            "/en/library?descriptionOperation=4bdb21a3-b4df-448e-a782-926310765030",
+            "/en/library",
+        ),
+        ("/en/library?material=m&descriptionOperation=x", "/en/library"),
+        (
+            "/en/library?material=m&descriptionOperation=4bdb21a3-b4df-448e-a782-926310765030",
+            "/en/library?material=m&descriptionOperation=4bdb21a3-b4df-448e-a782-926310765030",
+        ),
         ("/en/library?organizationOperation=x", "/en/library"),
         (
             "/en/library?organizationOperation=4bdb21a3-b4df-448e-a782-926310765030",

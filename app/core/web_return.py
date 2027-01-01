@@ -23,6 +23,7 @@ RETURN_FIELDS = {
         "markOperation",
         "favoriteOperation",
         "readingOperation",
+        "descriptionOperation",
         "organizationOperation",
         "organization_work",
         "correction",
@@ -115,11 +116,13 @@ def web_return(value: str, fallback: str) -> str:
                         "markOperation",
                         "favoriteOperation",
                         "readingOperation",
+                        "descriptionOperation",
                         "organizationOperation",
                         "organization_work",
                     )
                 )
             )
+            or ("descriptionOperation" in loc and "material" not in loc)
             or (
                 "folder" in loc
                 and loc["folder"] != "unfiled"

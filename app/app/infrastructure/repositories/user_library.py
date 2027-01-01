@@ -170,6 +170,7 @@ def _material(row: UserDataItem) -> Material:
         license=row.license,  # type: ignore[arg-type]
         description=item_description(row),
         current_version=row.current_version,
+        description_revision=row.description_revision,
         created_at=row.created_at,
         deleted_at=row.deleted_at,
         disabled_at=row.disabled_at,
@@ -227,9 +228,9 @@ def _listed(
     )
 
 
-async def _apply_description(
+async def description_affiliations(
     session: AsyncSession, row: UserDataItem, description: Description
-) -> None:
+) -> dict[str, list[str]]:
     if description.classification_revision is None and (
         row.industry
         or row.affiliations
@@ -241,15 +242,18 @@ async def _apply_description(
     if description.classification_revision is not None or (
         description.doc_type and class_of(description.doc_type) == "research"
     ):
-        row.affiliations = description.affiliations(
-            await catalog(session, writing=True)
-        )
-    else:
-        row.affiliations = {}
-    _store_description(row, description)
+        return description.affiliations(await catalog(session, writing=True))
+    return {}
 
 
-def _store_description(row: UserDataItem, description: Description) -> None:
+async def _apply_description(
+    session: AsyncSession, row: UserDataItem, description: Description
+) -> None:
+    row.affiliations = await description_affiliations(session, row, description)
+    store_description(row, description)
+
+
+def store_description(row: UserDataItem, description: Description) -> None:
     row.classification_revision = description.classification_revision
     row.subject_code = description.subject
     row.doc_type = description.doc_type
@@ -778,36 +782,6 @@ class SqlUserLibraryRepository:
         async with self._sessions()() as session:
             return await space_used(session, subject)
 
-    async def set_description(
-        self,
-        material_id: str,
-        description: Description,
-        actor: str,
-        at: datetime,
-    ) -> Material:
-        key = uuid.UUID(material_id)
-        async with self._sessions()() as session:
-            row = await session.get(UserDataItem, key, with_for_update=True)
-            if row is None or row.deleted_at is not None:
-                raise not_found()
-            before = item_description(row).as_dict()
-            await _apply_description(session, row, description)
-            session.add(
-                UserDataMaterialLog(
-                    item_id=key,
-                    at=at,
-                    actor=actor,
-                    what="description",
-                    before=before,
-                    after=description.as_dict(),
-                )
-            )
-            await session.flush()
-            await session.refresh(row)
-            entity = _material(row)
-            await session.commit()
-            return entity
-
     async def set_license(
         self,
         material_id: str,
@@ -865,6 +839,7 @@ class SqlUserLibraryRepository:
                     "at": r.at,
                     "actor": r.actor,
                     "what": r.what,
+                    "operation": r.id if r.review else None,
                     "before": r.before,
                     "after": r.after,
                 }

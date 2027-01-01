@@ -154,30 +154,6 @@ async def test_new_versions_keep_old_ones_and_move_the_cache(db):
     )
 
 
-async def test_describe_logs_and_does_not_make_a_version(db):
-    lib = library(db)
-    material, _ = await lib.upload(ALICE, "table.csv", CSV)
-    described = await lib.describe(
-        ALICE,
-        material.id,
-        Description(subject="000001.SZ", doc_type="statistical_data"),
-        confirm=True,
-    )
-    assert described.description.subject == "000001.SZ"
-    assert described.description.status == "confirmed"
-    assert described.current_version == 1
-    history = await lib.history(ALICE, material.id)
-    # 上传时的识别先记一条（规则版本，0049 第六节），改描述再记一条
-    assert [h["what"] for h in history] == ["recognized", "description"]
-    after = history[1]["after"]
-    assert isinstance(after, dict) and after["subject"] == "000001.SZ"
-    await refused(
-        lib.describe(BOB, material.id, Description(), confirm=False),
-        404,
-        "item_not_found",
-    )
-
-
 async def test_license_rules(db):
     lib = library(db)
     material, _ = await lib.upload(ALICE, "table.csv", CSV)

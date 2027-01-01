@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.library_search import ReadingKind, ShelfWindow
 from app.domain.reading_index import IndexStatus, Purpose
-from app.interfaces.schemas.user_library import ShelfEntryRead
+from app.interfaces.schemas.user_library import HistoryEntryRead, ShelfEntryRead
 from app.interfaces.schemas.user_runs import ConvertIn, ReadingEdition
 
 
@@ -29,7 +29,12 @@ class WebReadingEdition(ReadingEdition):
     indexes: dict[Purpose, IndexStatus]
 
 
+class WebHistoryEntry(HistoryEntryRead):
+    operation: UUID | None
+
+
 class WebEntryRead(ShelfEntryRead):
+    description_revision: int | None
     holding_id: UUID
     visible_version_count: int = Field(ge=1)
     ready_readings: tuple[ReadingKind, ...]

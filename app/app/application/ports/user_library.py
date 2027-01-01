@@ -25,7 +25,6 @@ from app.domain.personal_table import TablePage, TableWindow
 from app.domain.reading_orders import ProcessingChoice, ProcessingItem
 from app.domain.user_library import (
     ContentVersion,
-    Description,
     Expert,
     Holding,
     HoldingMatch,
@@ -132,10 +131,6 @@ class UserLibraryRepository(Protocol):
     ) -> list[ShelfEntry]: ...
 
     async def bytes_used(self, subject: str) -> int: ...
-
-    async def set_description(
-        self, material_id: str, description: Description, actor: str, at: datetime
-    ) -> Material: ...
 
     async def set_license(
         self,

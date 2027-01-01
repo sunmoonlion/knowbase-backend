@@ -58,7 +58,6 @@ from app.interfaces.schemas.user_library import (
     BindingStateRead,
     ColumnCheckIn,
     ColumnCheckRead,
-    DescriptionIn,
     DescriptionRead,
     ExpertIn,
     ExpertRead,
@@ -120,25 +119,6 @@ async def _body(request: Request, maximum: int = MAX_ITEM_BYTES) -> bytes:
             )
         chunks.append(chunk)
     return b"".join(chunks)
-
-
-def _description(given: DescriptionIn) -> Description:
-    return Description(
-        subject=given.subject,
-        doc_type=given.doc_type,
-        period_start=given.period_start,
-        period_end=given.period_end,
-        disclosed_on=given.disclosed_on,
-        data_format=given.data_format,
-        edition=given.edition,
-        topics=tuple(given.topics),
-        industry=given.industry,
-        classification_revision=given.classification_revision,
-        service_industries=tuple(given.service_industries),
-        specialties=tuple(given.specialties),
-        language=given.language,
-        attributes=dict(given.attributes),
-    )
 
 
 def _entry(entry: ShelfEntry, subject: str) -> ShelfEntryRead:
@@ -399,23 +379,6 @@ async def download(
         content=content,
         media_type=version.media_type,
         headers={"X-Content-SHA256": version.sha256, "Cache-Control": "no-store"},
-    )
-
-
-@router.put("/materials/{material_id}/description", response_model=ShelfEntryRead)
-async def describe(
-    material_id: str,
-    payload: DescriptionIn,
-    owner: Owner = Depends(require_user_owner),
-    service: UserLibraryService = Depends(get_user_library_service),
-):
-    await _call(
-        lambda: service.describe(
-            owner.subject, material_id, _description(payload), confirm=payload.confirm
-        )
-    )
-    return _entry(
-        await _call(lambda: service.get(owner.subject, material_id)), owner.subject
     )
 
 
