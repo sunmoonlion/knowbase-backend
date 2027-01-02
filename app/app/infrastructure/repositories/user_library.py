@@ -83,6 +83,7 @@ from app.infrastructure.models.user_data import (
 from app.infrastructure.repositories import (
     display,
     library_search,
+    object_scans,
     personal_table,
     platform_consent,
     reading_indexes,
@@ -487,7 +488,8 @@ async def receive_one(
                     created_via="knowfeed",
                 ),
             )
-    row.version_id = uuid.UUID(content.id)
+    edition = uuid.UUID(content.id)
+    row.version_id = edition
     row.object_key = content.object_key
     db.add(row)
     await db.flush()
@@ -499,6 +501,8 @@ async def receive_one(
         await corrected(
             db, row.handoff, previous.id, row.prior, row.id, kind="publication"
         )
+    if public:
+        await object_scans.delivered(db, row.id, edition)
     if staged_key is None:
         written.append(content.object_key)
         await preparation.objects.put(

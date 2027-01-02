@@ -317,6 +317,18 @@ ACTIONS = {
     "object_rule_receipt": [
         "knowbase.knowledge"
     ],
+    "object_identities": [
+        "knowbase.knowledge"
+    ],
+    "compare_identity": [
+        "knowbase.knowledge"
+    ],
+    "decide_identity": [
+        "knowbase.knowledge"
+    ],
+    "identity_receipt": [
+        "knowbase.knowledge"
+    ],
     "classification_overview": [
         "knowbase.knowledge"
     ],
@@ -403,4 +415,4 @@ QUALIFICATIONS = [
     "knowbase.evidence",
     "knowbase.evidence_export"
 ]
-VERSION = "68472c3c8228cceb3dba2c2ff3ad497d8b81c5bffe0e85682aa52e5709019a6e"
+VERSION = "e01965700c760daf8a44302b3cb5df1962305a1ffcca91085f45fdcb83f1c667"

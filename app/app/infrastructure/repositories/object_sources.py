@@ -64,6 +64,8 @@ _sources = table(
 
 def public_editions(
     domain: str,
+    *,
+    lock: bool = True,
 ) -> Select[
     tuple[UUID, UUID, str, str, str | None, str | None, date | None, dict[str, object]]
 ]:
@@ -96,7 +98,7 @@ def public_editions(
             Arrival.realm == "disclosure",
             Arrival.decision.in_(("new", "correction")),
             metadata["origin"]["evidence"].astext.is_not(None),
-            public_original(lock=True),
+            public_original(lock=lock),
         )
     )
 

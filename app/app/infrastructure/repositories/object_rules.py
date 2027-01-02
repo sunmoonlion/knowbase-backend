@@ -171,7 +171,10 @@ async def _prior(
     db: AsyncSession, user: Principal, cmd: g.Decision, request: str
 ) -> g.Receipt | None:
     prior = await db.scalar(
-        text("SELECT request FROM graph_rule_event WHERE operation=:key"),
+        text("""
+          SELECT request FROM graph_rule_event WHERE operation=:key
+          UNION ALL SELECT 'other' FROM graph_operation WHERE operation=:key
+        """),
         dict(key=cmd.operation),
     )
     if prior is None:
