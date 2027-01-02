@@ -15,6 +15,8 @@ from test_durable_delivery_db import sql
 from test_index_cases_db import browser
 from test_library_web_http import WEB
 from test_library_web_http import api as api
+from test_reading_correction_db import inbox as inbox
+from test_standard_publication_db import message, runtime, step
 from test_user_data import CSV
 from test_user_facts_db import world as world
 from web_transfer import append_entry, upload_entry
@@ -22,7 +24,10 @@ from web_transfer import append_entry, upload_entry
 from app.application.dto.data_desk import Queue
 from app.application.errors.exceptions import AppException
 from app.domain.security.staff_policy import VERSION
+from app.infrastructure.messaging import reading_inbox
 from app.infrastructure.repositories import data_desk as desk
+from app.infrastructure.repositories.contribution_record import NOTIFY
+from app.interfaces.http.internal.owner_amendments import page
 
 pytestmark = pytest.mark.asyncio
 DUTY = "knowbase.contribution"
@@ -113,10 +118,11 @@ async def test_author_may_not_review_and_unassigned_operator_sees_no_copy(
         assert (await staff.get(f"{REVIEW}/{case}?revision=2")).status_code == 404
         await resolve(staff, case, stale, 404)
     assert not await sql(db, "select count(*) from contribution_event")
+    assert not await message(db, NOTIFY)
 
 
 async def test_return_reopens_same_application_on_a_new_edition_only(
-    api, db, monkeypatch
+    api, db, monkeypatch, inbox
 ):
     client, _, _ = api
     source = await upload_entry(client, "private-inventory.csv")
@@ -136,6 +142,31 @@ async def test_return_reopens_same_application_on_a_new_edition_only(
             await staff.get(REVIEW + "/receipts/" + cmd["operation"])
         ).json() == reply
         await resolve(staff, case, dict(cmd, reason="不同结论"), 409)
+        assert (
+            await sql(
+                db, "SELECT count(*) FROM outbox_message WHERE topic=:t", t=NOTIFY
+            )
+            == 1
+        )
+        event = cmd["operation"]
+        mid = await message(db, NOTIFY)
+        inbox.drop = True
+        with pytest.raises(TimeoutError):
+            await runtime(db).consume(mid)
+        await step(db, NOTIFY)
+        assert inbox.calls == [("GET", event), ("POST", event), ("GET", event)]
+        assert await sql(db, "SELECT notice FROM contribution_notice") == "received"
+
+        async def pending(owner="alice", start=None):
+            async with db() as session:
+                return (await page(owner, session, 1, start)).items
+
+        assert not await pending("bob")
+        assert not await pending(None)
+        [item] = await pending()
+        assert item.item_id == UUID(key)
+        assert not await pending(start=uuid4())
+        assert set(item.model_dump()) == {"item_id", "revision", "created_at"}
         amend = await detail(client, key)
         assert (
             amend["state"] == "correction"
@@ -151,6 +182,8 @@ async def test_return_reopens_same_application_on_a_new_edition_only(
         )
         await post(client, update)
         await post(client, dict(update, operation=str(uuid4())), 409)
+        [saved] = await pending(start=item.item_id)
+        assert saved.revision != item.revision
         edited = await detail(client, key)
         assert edited["previous"]["version"] == 1 and edited["version"] == 2
         assert edited["previous"]["sha256"] != edited["sha256"]
@@ -158,16 +191,86 @@ async def test_return_reopens_same_application_on_a_new_edition_only(
         await post(client, decision(amend), 409)
         new = await submit(client, db, edited)
         assert new != case
+        assert not await pending()
         await resolve(staff, case, review(row), 404)
         await claim_review(actor, new)
         second = await inspect(staff, new)
         assert second["version"] == 2 and second["advice"] == amend["advice"]
         rejected = review(second, "reject")
         await resolve(staff, new, rejected)
+        inbox.drop = False
+        await step(db, NOTIFY)
+        assert inbox.calls[-1] == ("POST", rejected["operation"])
+        assert not await pending()
+        assert not await message(db, NOTIFY)
         final = await detail(client, key)
         assert final["state"] == "rejected" and len(final["advice"]) == 2
         assert final["advice"][0]["reason"] == rejected["reason"]
     assert not await sql(db, "select count(*) from contribution_event")
+
+
+async def test_withdrawn_amendment_has_no_pending_item_or_late_new_notice(
+    api, db, monkeypatch, inbox
+):
+    client, _, _ = api
+    form, case = await proposed(client, db, await upload_entry(client, "draft.csv"))
+    actor = await examiner(db, monkeypatch)
+    await claim_review(actor, case)
+    async with browser(db, actor) as staff:
+        cmd = review(
+            await inspect(staff, case), "return", fields=["source"], materials="补出处"
+        )
+        await resolve(staff, case, cmd)
+    row = await detail(client, form["application"])
+    await post(client, decision(row, "withdraw"))
+    await step(db, NOTIFY)
+    assert inbox.calls == [("GET", cmd["operation"])]
+    assert await sql(db, "SELECT notice FROM contribution_notice") == "outdated"
+    async with db() as session:
+        assert not (await page("alice", session, 10)).items
+
+
+async def test_first_service_visit_is_checked_by_original_number_only(
+    api, db, monkeypatch, inbox
+):
+    client, _, _ = api
+    form, case = await proposed(client, db, await upload_entry(client, "later.csv"))
+    actor = await examiner(db, monkeypatch)
+    await claim_review(actor, case)
+    async with browser(db, actor) as staff:
+        cmd = review(await inspect(staff, case))
+        await resolve(staff, case, cmd)
+    event = cmd["operation"]
+    request = inbox.request_json
+
+    async def waiting(method, path, *, operation_id, json_body=None):
+        if json_body is not None:
+            assert json_body["subject"] == form["application"]
+            assert json_body["source"] == "contribution" and json_body["version"] == 3
+            assert set(json_body) == {
+                "event",
+                "source",
+                "version",
+                "subject",
+                "issuer",
+                "owner",
+                "organization",
+                "contract",
+            }
+        ack = await request(
+            method, path, operation_id=operation_id, json_body=json_body
+        )
+        return ack | {"state": "waiting"} if method == "POST" else ack
+
+    monkeypatch.setattr(inbox, "request_json", waiting)
+    await step(db, NOTIFY)
+    assert await sql(db, "SELECT notice FROM contribution_notice") == "waiting"
+    await sql(db, "UPDATE contribution_notice SET check_after=now()")
+    async with db() as session:
+        assert await reading_inbox.check_waiting(session) == 1
+    assert await sql(db, "SELECT notice FROM contribution_notice") == "received"
+    assert await sql(db, "SELECT count(*) FROM contribution_event") == 1
+    assert inbox.calls == [("GET", event), ("POST", event), ("GET", event)]
 
 
 async def test_only_one_decision_wins_and_a_withdrawal_never_publishes(

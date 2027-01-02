@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.dto import contributions as m
 from app.application.errors.exceptions import AppException, NotFoundError
 from app.domain.semantic_catalog import fingerprint
+from app.infrastructure.messaging.durable_tasks import enqueue_task
 from app.infrastructure.repositories.share_scope import Asset, Context, own
 
 STATES: dict[str, m.State] = {
@@ -23,6 +24,7 @@ STATES: dict[str, m.State] = {
 }
 DUTY = "knowbase.contribution"
 KIND = "contribution_review"
+NOTIFY = "knowledge.contribution.v1"
 
 # This projection is shared by the pending queue and the officer's case history.
 FILING = """
@@ -255,6 +257,20 @@ async def append(
             ),
         )
     ).scalar_one()
+    if action in ("return", "reject", "approve"):
+        await db.execute(
+            text("""
+          INSERT INTO contribution_notice(operation,decided_at) VALUES(:operation,:at)
+        """),
+            dict(operation=operation, at=stamp),
+        )
+        await enqueue_task(
+            db,
+            topic=NOTIFY,
+            key=str(application),
+            payload={"event": str(operation)},
+            deduplication_key=f"{NOTIFY}:{operation}",
+        )
     if action in ("approve", "cancel"):
         await db.execute(
             text("""

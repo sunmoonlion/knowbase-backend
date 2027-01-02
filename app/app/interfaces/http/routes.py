@@ -40,6 +40,7 @@ from app.interfaces.http.internal.function_calls import (
     build_data_functions,
     build_function_router,
 )
+from app.interfaces.http.internal.owner_amendments import router as amendments_router
 from app.interfaces.http.internal.owner_grants import router as grants_router
 from app.interfaces.http.internal.visit_topics import router as visit_topics_router
 from app.interfaces.http.middleware.auth import require_knowbase_admin
@@ -93,4 +94,5 @@ router.include_router(visit_topics_router)
 router.include_router(followup_router)
 router.include_router(visits_router)
 router.include_router(grants_router)
+router.include_router(amendments_router)
 router.include_router(subscription_orders_router)

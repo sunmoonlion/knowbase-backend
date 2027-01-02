@@ -123,7 +123,10 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.organization.advance",
         "schedule": 15.0,
     },
-    "share-receipts": {"task": "app.tasks.reading_inbox.check", "schedule": 60.0},
+    "owner-notice-receipts": {
+        "task": "app.tasks.reading_inbox.check",
+        "schedule": 60.0,
+    },
     "reading-indexes": {"task": "app.tasks.reading_indexes.collect", "schedule": 60.0},
     "edition-clearance": {"task": "app.tasks.clearance.advance", "schedule": 30.0},
     "durable-delivery": {"task": "app.tasks.durable_delivery.pump", "schedule": 5.0},

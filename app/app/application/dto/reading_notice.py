@@ -11,10 +11,13 @@ ENDPOINT = "/api/internal/v1/notifications/readings"
 SCOPE = "knowservice:reading-notice"
 
 
+ReadingSource = Literal["correction", "sharing", "contribution"]
+
+
 class ReadingNotice(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     contract: Literal["reading-notice/v1"]
-    source: Literal["correction", "sharing"]
+    source: ReadingSource
     event: UUID
     subject: UUID
     version: int = Field(ge=1, le=2**53 - 1, strict=True)

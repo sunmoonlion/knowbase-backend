@@ -10,6 +10,7 @@ from app.application.dto.reading_notice import (
     ENDPOINT,
     SCOPE,
     ReadingNotice,
+    ReadingSource,
     ReadingStatus,
 )
 from app.infrastructure.external.downstream_service import DownstreamServiceClient
@@ -19,13 +20,48 @@ from app.infrastructure.repositories.correction_access import visible
 from app.infrastructure.security.public_access import public_gate
 from core.config import get_settings
 
-Source = Literal["correction", "sharing"]
+_WAITING: dict[ReadingSource, str] = {
+    "sharing": "knowledge_share",
+    "contribution": "contribution_notice",
+}
+_POINTER: dict[ReadingSource, str] = {
+    "correction": """
+        SELECT state,thread,revision,owner_subject,digest,NULL::uuid AS binding
+          FROM reading_correction WHERE event=:event
+    """,
+    "sharing": """
+        SELECT notice AS state,share_id AS thread,revision,recipient AS owner_subject,
+               digest,recipient_binding AS binding
+          FROM knowledge_share WHERE operation=:event
+    """,
+    "contribution": """
+        SELECT n.notice AS state,s.application AS thread,s.revision,
+               p.author AS owner_subject,n.digest,NULL::uuid AS binding
+          FROM contribution_notice n JOIN contribution_step s USING(operation)
+          JOIN contribution_copy p ON p.id=s.copy_id
+          WHERE n.operation=:event AND s.action IN ('return','reject','approve')
+    """,
+}
+_CHANGED: dict[ReadingSource, str] = {
+    "correction": """
+        SELECT 1 FROM reading_correction WHERE thread=:thread AND revision>:n
+    """,
+    "sharing": """
+        SELECT 1 FROM current_share WHERE share_id=:thread AND
+                (revision>:n OR (NOT ended AND expires_at<=clock_timestamp()))
+    """,
+    "contribution": """
+        SELECT 1 FROM contribution_step WHERE application=:thread
+          AND revision>:n AND action<>'save'
+    """,
+}
+
 State = Literal["queued", "waiting", "outdated", "withdrawn", "received", "superseded"]
 
 
 async def _save(
     db: AsyncSession,
-    source: Source,
+    source: ReadingSource,
     event: UUID,
     state: State,
     digest: str | None = None,
@@ -38,8 +74,8 @@ async def _save(
           AND (:state<>'queued' OR digest IS NULL) RETURNING event
     """
         if source == "correction"
-        else """
-        UPDATE knowledge_share SET notice=:state,digest=coalesce(:digest,digest),
+        else f"""
+        UPDATE {_WAITING[source]} SET notice=:state,digest=coalesce(:digest,digest),
           check_after=CASE WHEN :state='waiting'
                        THEN clock_timestamp()+interval '1 minute' END,
           confirmed_at=CASE WHEN :state NOT IN ('queued','waiting')
@@ -66,22 +102,13 @@ async def _lookup(service: DownstreamServiceClient, event: UUID) -> ReadingStatu
     return ack
 
 
-async def notify(db: AsyncSession, payload: dict[str, str], *, source: Source) -> None:
+async def notify(
+    db: AsyncSession, payload: dict[str, str], *, source: ReadingSource
+) -> None:
     if set(payload) != {"event"} or not isinstance(payload["event"], str):
         raise ValueError("Invalid reading notice pointer")
     event = UUID(payload["event"])
-    query = (
-        """
-        SELECT state,thread,revision,owner_subject,digest,NULL::uuid AS binding
-          FROM reading_correction WHERE event=:event
-    """
-        if source == "correction"
-        else """
-        SELECT notice AS state,share_id AS thread,revision,recipient AS owner_subject,
-               digest,recipient_binding AS binding
-          FROM knowledge_share WHERE operation=:event
-    """
-    )
+    query = _POINTER[source]
     row = (await db.execute(text(query), dict(event=event))).one()
     if row.state != "queued":
         return
@@ -91,16 +118,7 @@ async def notify(db: AsyncSession, payload: dict[str, str], *, source: Source) -
     expected = row.digest
     if ack.state == "absent":
         await assert_execution_current(db)
-        changed = (
-            """
-            SELECT 1 FROM reading_correction WHERE thread=:thread AND revision>:n
-        """
-            if source == "correction"
-            else """
-            SELECT 1 FROM current_share WHERE share_id=:thread AND
-                (revision>:n OR (NOT ended AND expires_at<=clock_timestamp()))
-        """
-        )
+        changed = _CHANGED[source]
         if await db.scalar(text(changed), dict(thread=row.thread, n=row.revision)):
             await _save(db, source, event, "outdated")
             return
@@ -145,8 +163,8 @@ async def notify(db: AsyncSession, payload: dict[str, str], *, source: Source) -
                 json_body=data.model_dump(mode="json"),
             )
         )
-    if ack.state == "waiting" and source != "sharing":
-        raise ValueError("Only sharing may wait for a first visit")
+    if ack.state == "waiting" and source not in _WAITING:
+        raise ValueError("Unexpected first visit receipt")
     if ack.event != event or ack.state == "absent" or ack.digest != expected:
         raise ValueError("Unconfirmed reading notice")
     await _save(db, source, event, ack.state)
@@ -155,32 +173,39 @@ async def notify(db: AsyncSession, payload: dict[str, str], *, source: Source) -
 async def check_waiting(db: AsyncSession) -> int:
     """Space out lookups before leaving the transaction. Never post on this path."""
     checked = 0
-    for _ in range(8):
-        async with db.begin():
-            row = (
-                await db.execute(
-                    text("""
-              UPDATE knowledge_share SET check_after=clock_timestamp()+CASE
-                WHEN decided_at>now()-interval '15 minutes' THEN interval '1 minute'
-                WHEN decided_at>now()-interval '1 day' THEN interval '15 minutes'
-                ELSE interval '6 hours' END
-              WHERE operation=(
-                SELECT operation FROM knowledge_share WHERE notice='waiting'
-                  AND check_after<=now() ORDER BY check_after,operation
-                  LIMIT 1 FOR UPDATE SKIP LOCKED
-              ) RETURNING operation,digest
-            """)
-                )
-            ).one_or_none()
-        if not row:
-            break
-        event = row.operation
-        service = service_client("KNOWSERVICE_READING_NOTICE_SERVICE_", SCOPE, ENDPOINT)
-        ack = await _lookup(service, event)
-        if ack.digest != row.digest or ack.state == "absent":
-            raise ValueError("Unconfirmed reading notice")
-        if ack.state != "waiting":
-            async with db.begin():
-                await _save(db, "sharing", event, ack.state)
-        checked += 1
+    for source, table in _WAITING.items():
+        for _ in range(8):
+            if not await _check_one(db, source, table):
+                break
+            checked += 1
     return checked
+
+
+async def _check_one(db: AsyncSession, source: ReadingSource, table: str) -> bool:
+    async with db.begin():
+        row = (
+            await db.execute(
+                text(f"""
+          UPDATE {table} SET check_after=clock_timestamp()+CASE
+            WHEN decided_at>now()-interval '15 minutes' THEN interval '1 minute'
+            WHEN decided_at>now()-interval '1 day' THEN interval '15 minutes'
+            ELSE interval '6 hours' END
+          WHERE operation=(
+            SELECT operation FROM {table} WHERE notice='waiting'
+              AND check_after<=now() ORDER BY check_after,operation
+              LIMIT 1 FOR UPDATE SKIP LOCKED
+          ) RETURNING operation,digest
+        """)
+            )
+        ).one_or_none()
+    if not row:
+        return False
+    event = row.operation
+    service = service_client("KNOWSERVICE_READING_NOTICE_SERVICE_", SCOPE, ENDPOINT)
+    ack = await _lookup(service, event)
+    if ack.digest != row.digest or ack.state == "absent":
+        raise ValueError("Unconfirmed reading notice")
+    if ack.state != "waiting":
+        async with db.begin():
+            await _save(db, source, event, ack.state)
+    return True
