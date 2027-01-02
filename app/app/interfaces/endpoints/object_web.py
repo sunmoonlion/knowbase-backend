@@ -187,6 +187,8 @@ async def supplement_report(
 async def personal_links(
     user: User,
     db: DB,
+    work: UUID | None = None,
+    position: Annotated[int | None, Query(ge=0, le=23)] = None,
     material: UUID | None = None,
     version: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
     pending: bool = False,
@@ -194,12 +196,25 @@ async def personal_links(
     at: Instant | None = None,
     cursor: Cursor | None = None,
 ) -> p.Page:
-    if bool(material) != bool(version):
+    if (
+        bool(material) != bool(version)
+        or bool(work) != (position is not None)
+        or (work and not material)
+    ):
         raise NotFoundError()
     pin = p.Pin(material=material, version=version) if material and version else None
     return await call(
         lambda: personal_objects.board(
-            db, user.subject, visible(user), pin, pending, identity, at, cursor
+            db,
+            user.subject,
+            visible(user),
+            pin,
+            pending,
+            identity,
+            at,
+            cursor,
+            work,
+            position,
         )
     )
 

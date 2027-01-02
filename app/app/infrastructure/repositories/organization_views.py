@@ -1,5 +1,7 @@
 """Owner-only recovery. A receipt never authorizes another delivery of text."""
 
+import json
+from dataclasses import dataclass
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -23,7 +25,11 @@ from app.domain.organization_delivery import (
     Result,
 )
 from app.domain.user_data import UserDataError, conflict, not_found
-from app.infrastructure.repositories.organization_source import resolve, selection_of
+from app.infrastructure.repositories.organization_source import (
+    reading_record,
+    resolve,
+    selection_of,
+)
 
 
 async def receipt(
@@ -117,43 +123,88 @@ async def reading_bills(
     return bills
 
 
+@dataclass(frozen=True)
+class Released:
+    candidates: Candidates
+    evidence: dict[int, str]
+    decisions: list[Decision]
+    current: bool
+
+
+async def released(
+    db: AsyncSession, owner: str, row: RowMapping, order: Order, *, lock: bool = False
+) -> Released | None:
+    if (
+        not row["candidates"]
+        or row["revoked_at"] is not None
+        or not row["read_id"]
+        or not row["task_id"]
+        or order.operation_id != row["id"]
+        or order.account.subject != owner
+    ):
+        return None
+    try:
+        source = await resolve(
+            db, owner, selection_of(order.pin), holding=row["holding_id"], lock=lock
+        )
+    except UserDataError:
+        source = None
+    if (
+        source
+        and source.version_id == row["version_id"]
+        and source.pin.reading == order.pin.reading
+        and source.pin.digest == order.pin.digest
+        and source.pin.excerpt == order.pin.excerpt
+    ):
+        lines = Excerpt(receipt=row["read_id"], text=source.body).lines(order.pin)
+        candidates = Candidates.model_validate(row["candidates"]).check(order.pin)
+        evidence = {item.line: lines[item.line] for item in candidates.items}
+        # A decision refers to the exact release. Even the same task and
+        # version cannot stand in for a receipt covering a different excerpt.
+        records = (
+            (
+                await db.execute(
+                    text(
+                        """
+            SELECT a.position,a.adopted FROM user_data_read r
+            LEFT JOIN organization_action a ON a.owner=r.beneficiary AND a.work=:id
+               AND a.position IS NOT NULL
+            WHERE r.id=:read AND r.owner_subject=:owner AND r.beneficiary=:owner
+              AND r.reader=:task AND r.reader_role='executor' AND r.app='knowbench'
+              AND r.operation='rendition' AND r.reading=CAST(:record AS jsonb)
+              AND r.item_id=:material AND r.version_no=:version AND r.sha256=:original
+            ORDER BY a.position
+        """
+                        + (" FOR SHARE OF r" if lock else "")
+                    ),
+                    dict(
+                        id=row["id"],
+                        owner=owner,
+                        read=row["read_id"],
+                        task=str(row["task_id"]),
+                        record=json.dumps(reading_record(order, row["task_id"])),
+                        material=order.pin.material,
+                        version=order.pin.version,
+                        original=order.pin.original,
+                    ),
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if not records:
+            return None
+        decisions = [
+            Decision.model_validate(r) for r in records if r["position"] is not None
+        ]
+        return Released(candidates, evidence, decisions, source.pin == order.pin)
+    return None
+
+
 async def _one(db: AsyncSession, owner: str, row: RowMapping, detail: bool) -> Work:
     order = Order.model_validate(row["request"]) if row["request"] else None
     result = OrganizationUsage.model_validate(row["result"]) if row["result"] else None
-    decisions: list[Decision] = []
-    evidence: dict[int, str] = {}
-    candidates = None
-    current = False
-    if detail and order and row["candidates"] and row["revoked_at"] is None:
-        try:
-            source = await resolve(
-                db, owner, selection_of(order.pin), holding=row["holding_id"]
-            )
-        except UserDataError:
-            source = None
-        if (
-            source
-            and source.pin.reading == order.pin.reading
-            and source.pin.digest == order.pin.digest
-            and source.pin.excerpt == order.pin.excerpt
-        ):
-            current = source.pin == order.pin
-            lines = Excerpt(receipt=row["read_id"], text=source.body).lines(order.pin)
-            candidates = Candidates.model_validate(row["candidates"])
-            evidence = {item.line: lines[item.line] for item in candidates.items}
-            decisions = [
-                Decision.model_validate(r)
-                for r in (
-                    await db.execute(
-                        text("""
-                SELECT position,adopted FROM organization_action
-                WHERE work=:id AND owner=:owner AND position IS NOT NULL
-                   ORDER BY position
-            """),
-                        dict(id=row["id"], owner=owner),
-                    )
-                ).mappings()
-            ]
+    release = await released(db, owner, row, order) if detail and order else None
     return Work(
         id=row["id"],
         material=row["material"],
@@ -170,11 +221,11 @@ async def _one(db: AsyncSession, owner: str, row: RowMapping, detail: bool) -> W
         pin=order.pin if order else None,
         price=Offer.model_validate(row["price"]) if row["price"] else None,
         result=result,
-        candidates=candidates,
+        candidates=release.candidates if release else None,
         revision=await revision(db, owner, row["version_id"]) if detail else None,
-        current=current,
-        evidence=evidence,
-        decisions=decisions,
+        current=release is not None and release.current,
+        evidence=release.evidence if release else {},
+        decisions=release.decisions if release else [],
     )
 
 

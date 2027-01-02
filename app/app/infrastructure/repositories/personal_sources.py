@@ -15,6 +15,7 @@ from app.application.errors.exceptions import NotFoundError
 from app.domain import object_rules as g
 from app.domain import personal_objects as p
 from app.domain.object_identities import Authority, Term
+from app.domain.organization_delivery import Order
 from app.domain.semantic_catalog import fingerprint
 from app.domain.user_library import PUBLIC_OWNER, RESOLVABLE
 from app.infrastructure.models.knowledge_arrival import KnowledgeArrival as Arrival
@@ -24,6 +25,7 @@ from app.infrastructure.models.user_data import UserDataVersion as Version
 from app.infrastructure.repositories import object_evidence as evidence
 from app.infrastructure.repositories.library_search import held_editions
 from app.infrastructure.repositories.object_sources import Edition, day_window, match
+from app.infrastructure.repositories.organization_views import released
 from app.infrastructure.repositories.restrictions import enabled, public_original
 
 
@@ -184,6 +186,67 @@ def public_name(domain: str, row: Row) -> Name:
     )
 
 
+@dataclass(frozen=True)
+class Suggestion:
+    value: str
+    citation: p.Citation
+
+
+def stamp(value: str, citation: p.Citation) -> str:
+    return fingerprint([value, citation.model_dump(mode="json")])
+
+
+Suggestions = dict[UUID, dict[tuple[UUID, int], Suggestion]]
+
+
+async def suggestions(
+    db: AsyncSession, owner: str, editions: set[UUID], *, lock: bool
+) -> Suggestions:
+    result: Suggestions = {edition: {} for edition in editions}
+    if not result:
+        return result
+    rows = await db.execute(
+        text(
+            """
+        SELECT w.id,w.version_id,w.request,w.holding_id,w.read_id,w.candidates,
+               w.revoked_at,w.task_id
+          FROM organization_work w
+          JOIN user_data_version v ON v.id=w.version_id
+          JOIN user_data_item i ON i.id=v.item_id AND i.current_version=v.version_no
+         WHERE w.owner=:owner AND w.version_id=ANY(CAST(:ids AS uuid[]))
+           AND w.state='ready' AND w.revoked_at IS NULL AND w.candidates IS NOT NULL
+         ORDER BY w.version_id,w.id
+    """
+            + (" FOR SHARE OF w" if lock else "")
+        ),
+        dict(owner=owner, ids=list(editions)),
+    )
+    for row in rows.mappings():
+        order = Order.model_validate(row["request"])
+        pin = order.pin
+        release = await released(db, owner, row, order, lock=lock)
+        if not release or not release.current:
+            continue
+        edits = {d.position: d.adopted for d in release.decisions}
+        for position, original in enumerate(release.candidates.items):
+            item = edits.get(position, original)
+            if not item or item.kind != "entity":
+                continue
+            result[row["version_id"]][row["id"], position] = Suggestion(
+                item.value,
+                p.Citation(
+                    work=row["id"],
+                    position=position,
+                    read=row["read_id"],
+                    reading=pin.reading,
+                    edition=pin.edition,
+                    line=item.line,
+                    text=release.evidence[item.line],
+                ),
+            )
+    return result
+
+
 async def names(
     db: AsyncSession,
     owner: str,
@@ -192,6 +255,7 @@ async def names(
     needed: set[UUID],
     *,
     q: str | None = None,
+    quotes: Suggestions | None = None,
     lock: bool = False,
 ) -> dict[UUID, Name]:
     # Keys are the exact authority revisions, never the display text.
@@ -200,7 +264,17 @@ async def names(
         "graph_personal_event",
         *[
             column(k)
-            for k in ("owner", "operation", "edition", "label", "entity", "action")
+            for k in (
+                "owner",
+                "operation",
+                "edition",
+                "label",
+                "entity",
+                "action",
+                "work",
+                "position",
+                "suggestion",
+            )
         ],
     )
     e = event.c
@@ -208,7 +282,9 @@ async def names(
         held(owner)
         .join(event, e.edition == Version.id)
         .where(e.owner == owner, e.action == "create")
-        .with_only_columns(e.operation, e.label, e.entity, e.edition)
+        .with_only_columns(
+            e.operation, e.label, e.entity, e.edition, e.work, e.position, e.suggestion
+        )
     )
     if q is not None:
         private = private.where(func.strpos(func.lower(e.label), q.lower()) > 0)
@@ -216,7 +292,16 @@ async def names(
         private = private.where(or_(e.operation.in_(needed), e.label.in_(values)))
     if lock:
         private = private.with_for_update(read=True, of=[Item, Version, Holding])
-    for row in await db.execute(private):
+    rows = (await db.execute(private)).all()
+    if quotes is None:
+        quotes = {}
+    missing = {r.edition for r in rows if r.work and r.edition not in quotes}
+    quotes.update(await suggestions(db, owner, missing, lock=lock))
+    for row in rows:
+        if row.work:
+            origin = quotes[row.edition].get((row.work, row.position))
+            if not origin or row.suggestion != stamp(origin.value, origin.citation):
+                continue
         key = row.operation
         result[key] = Name(
             p.Object(
@@ -264,11 +349,30 @@ class Hint:
     matches: list[Name]
     window: tuple[datetime, datetime] | None
     reliable: bool
+    citation: p.Citation | None = None
 
 
-def hints(file: File, rules: dict[str, Rule], catalog: list[Name]) -> list[Hint]:
+def hints(
+    file: File,
+    rules: dict[str, Rule],
+    catalog: list[Name],
+    proposed: dict[tuple[UUID, int], Suggestion],
+) -> list[Hint]:
     original = file.original
-    result = []
+
+    def matches(value: str) -> list[Name]:
+        # A name created from this clue cannot replace the decided candidate.
+        return [
+            n
+            for n in catalog
+            if n.private_origin != file.sheet.edition
+            and value in (n.obj.identifier, n.obj.label)
+        ]
+
+    result = [
+        Hint("entity", s.value, None, matches(s.value), None, False, s.citation)
+        for s in proposed.values()
+    ]
     if original:
         for domain, item in rules.items():
             if not item.active:
@@ -288,16 +392,11 @@ def hints(file: File, rules: dict[str, Rule], catalog: list[Name]) -> list[Hint]
                         field.field, value, item.operation, hits, window, field.reliable
                     )
                 )
-    if file.subject and not any(h.value == file.subject for h in result):
+    if file.subject and not any(
+        not h.citation and h.value == file.subject for h in result
+    ):
         value = file.subject
-        # Creating a name from this very clue cannot replace the decided
-        # candidate with a new suggestion on its next read.
-        hits = [
-            n
-            for n in catalog
-            if n.private_origin != file.sheet.edition
-            and value in (n.obj.identifier, n.obj.label)
-        ]
+        hits = matches(value)
         # An unqualified subject cannot choose between fields, domains or names.
         keys = {(n.obj.domain, n.obj.entity, n.obj.namespace) for n in hits}
         domain = hits[0].obj.domain if hits and len(keys) == 1 else None

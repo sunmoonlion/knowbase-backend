@@ -7,7 +7,8 @@ from uuid import UUID
 from pydantic import Field
 
 from app.domain.object_identities import Term
-from app.domain.object_rules import Code, Record, Revision
+from app.domain.object_rules import Code, Reason, Record, Revision
+from app.domain.organization_delivery import Fixed, Line
 from app.domain.original_evidence import Token
 from app.domain.verification import Digest
 
@@ -50,7 +51,18 @@ class Sheet(Pin):
     digest: Digest
 
 
+class Citation(Fixed):
+    work: UUID
+    position: int = Field(ge=0, le=23)
+    read: UUID
+    reading: UUID
+    edition: int
+    line: Line
+    text: str
+
+
 class Clue(Record):
+    citation: Citation | None = Field(default=None, exclude_if=lambda v: v is None)
     field: str
     value: str
     period_start: date | None
@@ -69,6 +81,7 @@ class Receipt(Record):
 
 
 class Entry(Record):
+    reason: Reason | None = Field(default=None, exclude_if=lambda v: v is None)
     sheet: Sheet
     candidate: UUID
     clue: Clue
@@ -88,6 +101,7 @@ class Page(Record):
 
 
 class Decision(Pin):
+    reason: Reason | None = Field(default=None, exclude_if=lambda v: v is None)
     operation: UUID
     digest: Digest
     expected: Revision

@@ -204,6 +204,18 @@ async def preview(
     )
 
 
+def reading_record(order: Order, task: UUID) -> dict[str, object]:
+    pin = order.pin
+    return dict(
+        kind="organization",
+        first=pin.first,
+        last=pin.last,
+        task=str(task),
+        operation=str(order.operation_id),
+        rendition=dict(kind="text", rendition_no=pin.edition, sha256=pin.digest),
+    )
+
+
 async def excerpt(db: AsyncSession, release: Release) -> Excerpt:
     """Recheck even a repeated request. Never trust an old receipt as read authority."""
     order = release.order
@@ -252,16 +264,7 @@ async def excerpt(db: AsyncSession, release: Release) -> Excerpt:
             operation="rendition",
             beneficiary=owner,
             reader_role="executor",
-            reading=dict(
-                kind="organization",
-                first=pin.first,
-                last=pin.last,
-                task=str(release.task_id),
-                operation=str(order.operation_id),
-                rendition=dict(
-                    kind="text", rendition_no=pin.edition, sha256=pin.digest
-                ),
-            ),
+            reading=reading_record(order, release.task_id),
         )
     )
     await db.execute(

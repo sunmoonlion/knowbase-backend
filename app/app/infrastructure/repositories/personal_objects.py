@@ -12,17 +12,19 @@ from app.application.errors.exceptions import NotFoundError
 from app.domain import personal_objects as p
 from app.domain.object_identities import Term
 from app.domain.semantic_catalog import fingerprint
-from app.domain.user_data import conflict
+from app.domain.user_data import conflict, refused
 from app.infrastructure.repositories import object_access as access
 from app.infrastructure.repositories import personal_sources as sources
 from app.infrastructure.repositories.library_search import lock_materials, page_window
 from app.infrastructure.repositories.object_evidence import identify
+from app.infrastructure.repositories.organization_source import lock_person
 
 _LIMIT = 20
 
 
 class Event(p.Receipt):
     edition: UUID
+    reason: str | None
     proof: str
     manual: bool
     authority: UUID | None
@@ -39,7 +41,7 @@ async def current(
         text("""
         SELECT DISTINCT ON(candidate) operation,candidate,revision,action,
                recorded,edition,
-               proof,manual,authority,identity,domain,role,term
+               proof,reason,manual,authority,identity,domain,role,term
           FROM graph_personal_event
          WHERE owner=:owner AND edition=ANY(CAST(:ids AS uuid[]))
          ORDER BY candidate,revision DESC
@@ -85,6 +87,9 @@ def _entry(
         else:
             state = "excluded" if event.action == "exclude" else "pending"
     return p.Entry(
+        reason=event.reason
+        if event and not stale and event.proof == proof and state != "changed"
+        else None,
         sheet=sheet,
         candidate=key,
         clue=clue,
@@ -148,6 +153,7 @@ def _entries(
     result = []
     for identity, suggestion in (choices or {None: None}).items():
         clue = p.Clue(
+            citation=hint.citation,
             field=hint.field,
             value=hint.value,
             period_start=file.start,
@@ -166,6 +172,11 @@ def _entries(
                     hint.value,
                     str(hint.rule),
                     str(identity),
+                    *(
+                        [str(hint.citation.work), hint.citation.position]
+                        if hint.citation
+                        else []
+                    ),
                 ]
             ),
         )
@@ -187,8 +198,12 @@ async def _view(
 ) -> tuple[p.Sheet | None, list[p.Entry]]:
     files = await sources.files(db, owner, pin)
     events = await current(db, owner, list(files))
+    quotes = await sources.suggestions(db, owner, set(files), lock=lock)
     wanted = {e.authority for e in events.values() if e.authority}
     values = {f.subject for f in files.values() if f.subject}
+    values.update(
+        s.value for suggestions in quotes.values() for s in suggestions.values()
+    )
     for file in files.values():
         if file.original:
             for rule in rules.values():
@@ -196,16 +211,20 @@ async def _view(
                     value for _, value in sources.match(rule.rule, file.original)
                 )
     catalog = (
-        await sources.names(db, owner, rules, values, wanted, lock=lock)
+        await sources.names(db, owner, rules, values, wanted, quotes=quotes, lock=lock)
         if wanted or values
         else {}
     )
     names = sorted(catalog.values(), key=lambda n: n.obj.authority)
     entries: list[p.Entry] = []
     for file in files.values():
-        for hint in sources.hints(file, rules, names):
+        for hint in sources.hints(file, rules, names, quotes[file.sheet.edition]):
             entries.extend(_entries(file, owner, hint, events, catalog))
     for event in events.values():
+        # An unavailable hint can still be unlinked. Its receipt survives,
+        # but the title of the sheet is not new evidence for that hint.
+        if not event.manual and event.action == "unlink":
+            continue
         sheet = files[event.edition].sheet
         entries.append(
             _entry(
@@ -230,8 +249,19 @@ async def board(
     identity: UUID | None,
     at: datetime | None,
     cursor: str | None,
+    work: UUID | None,
+    position: int | None,
 ) -> p.Page:
     sheet, rows = await _view(db, owner, await sources.policies(db, public), pin)
+    if work:
+        rows = [
+            r
+            for r in rows
+            if r.clue.citation
+            and (r.clue.citation.work, r.clue.citation.position) == (work, position)
+        ]
+        if not rows:
+            raise NotFoundError()
     items = [
         r
         for r in rows
@@ -253,6 +283,8 @@ async def board(
             pending,
             str(identity),
             str(at),
+            str(work),
+            position,
             [(str(r.candidate), r.revision, r.state, r.digest) for r in items],
         ],
         len(items),
@@ -308,6 +340,8 @@ def _verify(cmd: p.Command, sheet: p.Sheet, entry: p.Entry | None) -> None:
             and entry.state != "pending"
         ):
             raise conflict("personal_state", "Check the current decision")
+        if entry.clue.citation and not cmd.reason:
+            raise refused("reason_required", "Explain the decision on this suggestion")
     elif cmd.expected or cmd.digest != sheet.digest:
         raise conflict("evidence_changed", "Review the current edition")
 
@@ -323,6 +357,7 @@ async def decide(
     if isinstance(cmd, p.Link) and cmd.target.domain:
         await access.lock(db, cmd.target.domain, cmd.operation)
         rules = await sources.policies(db, public)
+    await lock_person(db, owner)
     if not await lock_materials(db, owner, [(cmd.material, cmd.version)]):
         raise NotFoundError()
     pin = p.Pin(material=cmd.material, version=cmd.version)
@@ -368,14 +403,19 @@ async def decide(
         if entry
         else fingerprint([sheet.digest, _title(sheet).model_dump(mode="json")])
     )
+    quote = entry.clue.citation if entry else None
     await db.execute(
         text("""
         INSERT INTO graph_personal_event
             (operation,owner,edition,candidate,revision,action,
-                request,proof,manual,identity,authority,domain,label,entity,role,term)
+                request,proof,manual,identity,authority,domain,label,entity,
+                role,term,work,position,suggestion,reason)
         VALUES (:op,:owner,:edition,:candidate,:revision,:action,:req,:proof,
-                :manual,:identity,
-                :authority,:domain,:label,:entity,:role,CAST(:term AS jsonb))
+                COALESCE((SELECT manual FROM graph_personal_event
+                       WHERE owner=:owner AND candidate=:candidate AND revision=1),
+                       :manual),:identity,
+                :authority,:domain,:label,:entity,:role,CAST(:term AS jsonb),
+                :work,:position,:suggestion,:reason)
     """),
         dict(
             op=cmd.operation,
@@ -385,8 +425,14 @@ async def decide(
             revision=cmd.expected + 1,
             action=cmd.action,
             req=request,
+            work=quote.work if quote else None,
+            position=quote.position if quote else None,
+            suggestion=sources.stamp(entry.clue.value, quote)
+            if entry and quote
+            else None,
+            reason=cmd.reason,
             proof=proof,
-            manual=not entry or entry.clue.field == "title",
+            manual=cmd.candidate is None,
             identity=identity,
             authority=authority,
             domain=domain,

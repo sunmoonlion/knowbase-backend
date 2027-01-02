@@ -17,7 +17,7 @@ from app.domain.library_organization import (
     Receipt,
     Withdraw,
 )
-from app.domain.organization_delivery import Candidates, Order, Proposal
+from app.domain.organization_delivery import Order, Proposal
 from app.domain.semantic_catalog import fingerprint
 from app.domain.user_data import conflict, not_found
 from app.infrastructure.repositories import organization_source as source
@@ -162,14 +162,14 @@ async def _change(
     if revision != action.revision or row.state != "ready":
         raise conflict("organization_changed", "Review your current decisions")
     order = Order.model_validate(row.request)
-    candidates = Candidates.model_validate(row.candidates) if row.candidates else None
-    pin = order.pin
-    live = await source.resolve(
-        db, owner, source.selection_of(pin), holding=row.holding_id, lock=True
-    )
-    if live.pin != pin or not candidates or action.position >= len(candidates.items):
+    release = await views.released(db, owner, row._mapping, order, lock=True)
+    if (
+        not release
+        or not release.current
+        or action.position >= len(release.candidates.items)
+    ):
         raise conflict("version_changed", "Review this original text")
-    item = candidates.items[action.position]
+    item = release.candidates.items[action.position]
     if action.replacement:
         if (action.replacement.kind, action.replacement.line) != (item.kind, item.line):
             raise conflict("evidence_changed", "Keep the original evidence")
