@@ -30,10 +30,20 @@ async def preview(ref: UUID, user: OwnerBinding) -> Preview:
     current = await inspect_position(
         Visitor(user.id, user.issuer, user.subject), request.page, request.selectors
     )
+    if current.item and current.item.kind == "delivery":
+        # KnowService must recheck this exact delivery with the owner's KnowFeed
+        # identity. No order contents or user token are stored in the bookmark.
+        return Preview(
+            proof=entry.proof(),
+            item=current.item,
+            delivery_event=UUID(request.page.removeprefix("supply/")),
+            revision=entry.revision,
+        )
     if entry.revision != current.revision:
         raise ConcurrencyConflictError("Original item changed", "topic_changed")
     return Preview(
-        proof=entry.proof("knowbase"),
+        proof=entry.proof(),
         item=current.item,
+        holding_id=current.holding_id,
         revision=sha256(current.revision.encode()).hexdigest(),
     )

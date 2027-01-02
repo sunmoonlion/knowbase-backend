@@ -18,6 +18,7 @@ class Visitor:
 class Snapshot:
     revision: str
     item: Item | None = None
+    holding_id: UUID | None = None
 
 
 def selected(revision: object, kind: Kind, key: UUID, name: str | None) -> Snapshot:

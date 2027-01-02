@@ -196,3 +196,17 @@ def test_contribution_return_preserves_only_one_lookup_or_one_version():
         f"application={key}&application={key}",
     ):
         assert web_return(path + "?" + invalid, "/") == path
+
+
+def test_supply_return_preserves_one_delivery_line_or_rejects_the_location() -> None:
+    from uuid import uuid4
+
+    from core.web_return import web_return
+
+    event, line = str(uuid4()), str(uuid4())
+    page = "/zh-CN/supply/" + event
+    assert web_return(page, "/") == page
+    location = page + "?line=" + line
+    assert web_return(location + "&body=secret", "/") == location
+    for value in (event, "bad", line + "&line=" + line):
+        assert web_return(page + "?line=" + value, "/") == "/"

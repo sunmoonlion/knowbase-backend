@@ -112,22 +112,20 @@ async def lock_materials(
 def held_versions(
     owner: str, version_no: int | None = None
 ) -> Select[tuple[Item, Holding, Version]]:
+    version = (
+        func.coalesce(Holding.version_no, Item.current_version)
+        if version_no is None
+        else version_no
+    )
+    return held_editions(owner).where(Version.version_no == version)
+
+
+def held_editions(owner: str) -> Select[tuple[Item, Holding, Version]]:
+    """Restrict to the precise versions each live source still covers."""
     return (
         select(Item, Holding, Version)
         .join_from(Item, Holding, Holding.item_id == Item.id)
-        .join_from(
-            Item,
-            Version,
-            (Version.item_id == Item.id)
-            & (
-                (
-                    Version.version_no
-                    == func.coalesce(Holding.version_no, Item.current_version)
-                )
-                if version_no is None
-                else Version.version_no == version_no
-            ),
-        )
+        .join_from(Item, Version, Version.item_id == Item.id)
         .where(
             Holding.subject == owner,
             Holding.ended_at.is_(None),

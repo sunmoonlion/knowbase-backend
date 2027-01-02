@@ -1,21 +1,35 @@
 """Only a current personal item can be selected on returning to the library."""
 
+import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import Select, text
 
+from app.application.dto.center_followup import Followup
+from app.application.dto.topic_contract import Item as TopicItem
+from app.application.dto.topic_contract import Kind
 from app.application.dto.visit_snapshot import Snapshot, Visitor, selected
 from app.application.errors.exceptions import NotFoundError
 from app.domain.authorizations import AuthorizationQuery
 from app.domain.security import Principal
+from app.infrastructure.models.user_data import UserDataHolding as Holding
+from app.infrastructure.models.user_data import UserDataItem as Item
+from app.infrastructure.models.user_data import UserDataVersion as Version
+from app.infrastructure.repositories import contribution_record, contributions
 from app.infrastructure.repositories.authorizations import list_authorizations
+from app.infrastructure.repositories.library_search import (
+    held_editions,
+    held_versions,
+    preferred,
+)
+from app.infrastructure.repositories.share_scope import Context
 from app.infrastructure.storage.postgres import get_postgres
 
 PAGES = (
-    r"(?:library|upload|settings|consents|subscriptions|"
+    r"(?:library|contributions|upload|settings|consents|subscriptions|"
     r"supply/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
 )
 SELECTORS = {
@@ -23,6 +37,12 @@ SELECTORS = {
     "revision",
     "category",
     "material",
+    "holding_id",
+    "application",
+    "line",
+    "after",
+    "version",
+    "operation",
     "view",
     "kind",
     "state",
@@ -38,12 +58,16 @@ SELECTORS = {
 async def inspect_position(
     p: Principal | Visitor, page: str, selectors: dict[str, str]
 ) -> Snapshot:
+    if page == "contributions":
+        return await _contribution(p.subject, selectors)
     if page.startswith("supply/"):
-        if selectors:
+        if not selectors.keys() <= {"line"}:
             raise NotFoundError()
-        # The browser session rechecks ownership at both ends of the visit.
-        # No order information, including its identifier, goes to the service hall.
-        return Snapshot("supply")
+        event = _id(page.removeprefix("supply/"))
+        line = _id(selectors["line"]) if selectors else event
+        if selectors and line == event:
+            raise NotFoundError()
+        return selected(event, "delivery", line, None)
     if page == "subscriptions":
         if not selectors:
             return Snapshot("subscriptions")
@@ -116,25 +140,101 @@ async def inspect_position(
             query.authorization_id,
             None,
         )
-    if not selectors.keys() <= {"material", "category"}:
-        raise NotFoundError()
-    if "material" not in selectors:
-        return Snapshot("home")
+    if page != "library":
+        if selectors:
+            raise NotFoundError()
+        return Snapshot(page)
+    return await _material(p.subject, selectors)
+
+
+def _id(value: str) -> UUID:
     try:
-        item = UUID(selectors["material"])
+        key = UUID(value)
     except ValueError:
         raise NotFoundError() from None
+    if str(key) != value.lower():
+        raise NotFoundError()
+    return key
+
+
+async def _contribution(actor: str, fields: dict[str, str]) -> Snapshot:
+    if not fields:
+        return Snapshot("contributions")
+    if fields.keys() == {"material", "version"}:
+        return await _material(
+            actor, {"material": fields["material"], "version_no": fields["version"]}
+        )
+    if len(fields) != 1:
+        raise NotFoundError()
+    kind, value = next(iter(fields.items()))
+    key = _id(value)
     async with get_postgres().session_factory() as db:
-        row = (
-            await db.execute(
-                text("""
-            SELECT concat_ws('/',current_version,updated_at), name
-            FROM user_data_item WHERE id=:item AND owner_subject=:owner
-              AND deleted_at IS NULL AND disabled_at IS NULL AND purged_at IS NULL
-        """),
-                dict(item=item, owner=p.subject),
-            )
-        ).one_or_none()
-        if row is None:
+        if kind == "operation":
+            context = Context(db, actor, lambda: datetime.now(UTC))
+            key = (await contributions.receipt(context, key)).application
+        elif kind not in {"application", "after"}:
             raise NotFoundError()
-        return selected(row[0], "material", item, row[1])
+        row = await contribution_record.current(db, key, actor)
+        if kind == "after":
+            return Snapshot("contributions")
+        return selected(
+            f"{key}/{row.revision}/{row.edition}/{row.operation}",
+            "contribution",
+            key,
+            f"v{row.version} · r{row.revision}",
+        )
+
+
+async def _material(actor: str, fields: dict[str, str]) -> Snapshot:
+    if not fields.keys() <= {"material", "category", "version_no", "holding_id"}:
+        raise NotFoundError()
+    if "material" not in fields:
+        if "version_no" in fields or "holding_id" in fields:
+            raise NotFoundError()
+        return Snapshot("home")
+    item = _id(fields["material"])
+    version = fields.get("version_no")
+    if version is not None and not re.fullmatch(r"[1-9][0-9]{0,8}", version):
+        raise NotFoundError()
+    request = held_versions(actor, int(version) if version else None).where(
+        Item.id == item
+    )
+    if "holding_id" in fields:
+        if not version:
+            raise NotFoundError()
+        request = request.where(Holding.id == _id(fields["holding_id"]))
+    return await _edition(request)
+
+
+async def _edition(request: Select[tuple[Item, Holding, Version]]) -> Snapshot:
+    async with get_postgres().session_factory() as db:
+        record = (
+            (await db.execute(request.order_by(*preferred()).limit(1))).tuples().first()
+        )
+        if record is None:
+            raise NotFoundError()
+        material, holding, edition = record
+        return Snapshot(
+            f"{edition.id}/{edition.sha256}/{holding.id}/{material.updated_at}",
+            TopicItem(kind="material", key=edition.id, name=f"v{edition.version_no}"),
+            holding_id=holding.id,
+        )
+
+
+async def check_followup(
+    owner: Visitor, kind: Kind, key: UUID, holding_id: UUID | None
+) -> Followup:
+    """KnowService reviews and submits the same item after the short visit expires."""
+    if kind == "material" and holding_id:
+        found = await _edition(
+            held_editions(owner.subject).where(
+                Version.id == key, Holding.id == holding_id
+            )
+        )
+    elif kind == "contribution" and holding_id is None:
+        found = await _contribution(owner.subject, {"application": str(key)})
+    else:
+        raise NotFoundError()
+    return Followup(
+        kind=kind, key=key, revision=sha256(found.revision.encode()).hexdigest()
+    )

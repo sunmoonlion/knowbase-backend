@@ -131,11 +131,13 @@ async def test_supply_bookmark_rejects_other_accounts_and_extra_selectors(monkey
     with pytest.raises(NotFoundError):
         await inspect_position(principal, page, {"subscription": str(uuid4())})
     snapshot = await inspect_position(principal, page, {})
-    assert snapshot.item is None
+    assert (
+        snapshot.item and snapshot.item.key == evt and snapshot.item.kind == "delivery"
+    )
     wrong = AsyncMock(side_effect=NotFoundError())
     monkeypatch.setattr(visits, "read_progress", wrong)
     login = session("web")
     response = Response()
     with pytest.raises(NotFoundError):
-        await visits.verify_supply(pos, login, "s", response)
+        await visits.current_position(pos, login, "s", response)
     wrong.assert_awaited_once_with(evt, login, "s", response)

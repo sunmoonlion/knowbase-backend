@@ -47,7 +47,7 @@ RETURN_FIELDS = {
     "upload": ("from", "ref", "batch", "folder"),
     "resume": ("ref",),
     "settings": ("preferenceOperation",),
-    "supply": (),
+    "supply": ("line",),
 }
 WEB_RETURN_PATHS = ",".join(
     f"/{locale}/{page}" for page in RETURN_FIELDS for locale in ("zh-CN", "en")
@@ -70,6 +70,10 @@ def web_return(value: str, fallback: str) -> str:
     entries = parse_qsl(parsed.query, keep_blank_values=True)
     params = [(k, v) for k, v in entries if k in fields]
     loc = dict(params)
+    if page == "supply" and params:
+        line = loc["line"]
+        if len(params) != 1 or not UUID_PATH.fullmatch(line) or line == parts[3]:
+            return fallback
     if page in {"library", "upload", "resume", "settings"} and len(loc) != len(params):
         return parsed.path
     if (

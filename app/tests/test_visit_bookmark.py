@@ -16,14 +16,14 @@ def test_only_the_source_can_resolve_a_draft_marker():
         tab_draft=uuid4(),
     )
     entry = Bookmark(request=request, revision="v1", ref=uuid4(), expires=3000)
-    proof = entry.proof("knowbase")
+    proof = entry.proof()
     assert str(request.tab_draft) not in proof.model_dump_json()
     assert str(request.operation_id) not in proof.model_dump_json()
     assert proof.purpose == "consult"
     stored = Bookmark.model_validate_json(entry.model_dump_json())
-    assert stored.proof("knowbase") == proof
+    assert stored.proof() == proof
     changed = request.model_copy(update={"tab_draft": uuid4()})
-    assert entry.model_copy(update={"request": changed}).proof("knowbase") != proof
+    assert entry.model_copy(update={"request": changed}).proof() != proof
 
 
 @pytest.mark.parametrize(
