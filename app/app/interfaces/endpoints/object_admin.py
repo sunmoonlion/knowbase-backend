@@ -99,11 +99,13 @@ async def object_identities(
 
 @router.get("/{domain}/identities/{candidate}")
 async def compare_identity(
-    domain: g.Code, candidate: UUID, db: DB, user: Reader
+    domain: g.Code, candidate: UUID, db: DB, user: Reader, identity: UUID | None = None
 ) -> i.Comparison:
     await object_access.assigned(db, user, domain)
     return await call(
-        lambda: object_decisions.compare(db, domain, candidate, user.subject)
+        lambda: object_decisions.compare(
+            db, domain, candidate, user.subject, identity=identity
+        )
     )
 
 

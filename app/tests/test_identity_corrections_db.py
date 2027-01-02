@@ -10,21 +10,18 @@ from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
 from test_library_web_http import api as api
 from test_object_assertions_db import decide_both, dispatch, graph, prepare
-from test_object_identities_db import IDENTITIES, accept, choice, compare, drain, load
+from test_object_identities_db import (
+    IDENTITIES,
+    accept,
+    amend,
+    choice,
+    compare,
+    drain,
+    load,
+)
 from test_object_rules_db import BASE
 from test_object_web_db import RECORDS, RELATIONS, use_library
 from test_user_resolution_db import world as world
-
-
-def change(writer, case, label="长林", **values):
-    after = choice(
-        writer,
-        case,
-        label=label,
-        basis=case["impact"]["current"].get("operation"),
-        **values,
-    )
-    return dict(after, impact=case["impact"]["digest"])
 
 
 async def setup_case(api, editor, db, world, monkeypatch):
@@ -58,7 +55,7 @@ async def test_preview_tracks_links_and_a_new_review_does_not_unpublish_an_ident
     original = (await c.get(old)).json()
     assert original["identity"] == identity
     prepare(actor, "writer")
-    stale = change(writer, case)
+    stale = amend(writer, case)
     await accept(c, stale)
     assert (await user.get(url)).json() == before
     assert (
@@ -85,12 +82,12 @@ async def test_preview_tracks_links_and_a_new_review_does_not_unpublish_an_ident
     assert (await user.get(url)).json()["label"] == before["label"]
     prepare(actor, "writer")
     live = await compare(c, key)
-    edit = change(writer, live)
+    edit = amend(writer, live)
     for body in (
         choice(writer, live),
         dict(edit, impact="0" * 64),
         dict(edit, claim=dict(edit["claim"], basis=None)),
-        change(writer, live, before["label"]),
+        amend(writer, live, before["label"]),
     ):
         assert (await c.post(IDENTITIES, json=body)).status_code == 409
     first_submit, repeated = await asyncio.gather(accept(c, edit), accept(c, edit))
@@ -142,7 +139,7 @@ async def test_reject_or_withdraw_only_the_selected_name_basis(
         case = await compare(c, key)
         assert "impact" in case
         await accept(
-            c, change(writer, case, until="2026-01-01T00:00:00+08:00", ending="known")
+            c, amend(writer, case, until="2026-01-01T00:00:00+08:00", ending="known")
         )
         prepare(actor, "reviewer")
         reviewing = await compare(c, key)
@@ -185,7 +182,7 @@ async def test_only_corrected_period_is_used_for_matching_and_new_rights(
     assert len(check["impact"]["references"]) == 1
     original = check["impact"]["current"]
     end = "2026-01-01T00:00:00+08:00"
-    pending = change(writer, check, original["label"], ending="known", until=end)
+    pending = amend(writer, check, original["label"], ending="known", until=end)
     await accept(c, pending)
     profile = RECORDS + "/" + result["identity"]
     assert (await user.get(profile, params=dict(at=end))).status_code == 200

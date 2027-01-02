@@ -44,18 +44,59 @@ async def receipt(db: AsyncSession, user: Principal, operation: UUID) -> i.Recei
     return i.Receipt(**row._mapping, coverage=coverage)
 
 
+_OPEN = ("pending", "returned", "linked")
+
+
 async def compare(
-    db: AsyncSession, domain: str, candidate: UUID, subject: str, *, lock: bool = False
+    db: AsyncSession,
+    domain: str,
+    candidate: UUID,
+    subject: str,
+    *,
+    identity: UUID | None = None,
+    basis: UUID | None = None,
+    lock: bool = False,
 ) -> i.Comparison:
     case = await evidence.comparison(db, domain, candidate, subject, lock=lock)
-    # Exclude drafts and decisions that did not issue a replacement name.
     last = next((e for e in case.history if e.action in ("approve", "withdraw")), None)
-    if not last or last.action == "withdraw":
-        return case
-    current = next((r for r in case.references if r.operation == last.operation), None)
-    if not current:
-        raise conflict("object_identity_changed", "Check current identity evidence")
+    correcting = last and last.action == "approve"
+    if identity and (correcting or case.status not in _OPEN or not case.active):
+        raise conflict("object_identity_changed", "Compare the current evidence")
     names = graph.names(domain, lock=lock)
+    if correcting and last:
+        current = next(
+            (r for r in case.references if r.operation == last.operation), None
+        )
+        if not current:
+            raise conflict("object_identity_changed", "Check current identity evidence")
+    else:
+        if case.status == "submitted" and (claim := case.history[0].claim):
+            basis = claim.basis
+        if not identity and not basis:
+            return case
+        # Picking a record previews its current name. Submission and review
+        # bind to the exact approval, never to a newer name of the same ID.
+        target = (
+            await db.execute(
+                select(names)
+                .where(
+                    names.c.entity == case.entity,
+                    names.c.identity == identity
+                    if identity
+                    else names.c.operation == basis,
+                )
+                .order_by(
+                    names.c.since.desc(), names.c.recorded.desc(), names.c.operation
+                )
+                .limit(1)
+            )
+        ).one_or_none()
+        if not target:
+            if identity:
+                raise NotFoundError()
+            # A withdrawn basis still permits returning/rejecting the proposal.
+            return case
+        current = i.Authority.model_validate(target, from_attributes=True)
     aliases = await db.execute(
         select(names)
         .where(
@@ -89,6 +130,7 @@ async def compare(
         .order_by(history.c.operation)
     )
     impact = i.Impact(
+        kind="correct" if correcting else "attach",
         current=current,
         names=[i.Authority.model_validate(r, from_attributes=True) for r in aliases],
         links=[i.Affected.model_validate(r, from_attributes=True) for r in links],
@@ -99,28 +141,11 @@ async def compare(
     )
 
 
-def verify_change(case: i.Comparison, claim: i.Proposal, impact: str | None) -> None:
-    previous = case.impact
-    if not previous:
-        if impact is not None:
-            raise conflict("object_identity_changed", "No existing approval to correct")
-        return
-    if impact != previous.digest or claim.basis != previous.current.operation:
-        raise conflict(
-            "object_impact_changed", "Review this approval and its current impact"
-        )
-    if claim.label == previous.current.label and all(
-        getattr(claim, k) == getattr(previous.current, k) for k in i.Term.model_fields
-    ):
-        raise conflict(
-            "object_identity_unchanged", "The evidence already has this name and term"
-        )
-
-
 async def _current(
     db: AsyncSession, subject: str, domain: str, cmd: i.Choice
 ) -> i.Comparison:
-    case = await compare(db, domain, cmd.candidate, subject, lock=True)
+    basis = cmd.claim.basis if isinstance(cmd, i.Submit) else None
+    case = await compare(db, domain, cmd.candidate, subject, basis=basis, lock=True)
     if case.revision != cmd.expected or case.digest != cmd.digest:
         raise conflict("object_identity_changed", "Compare the current evidence")
     if not case.active and not isinstance(cmd, i.Withdraw):
@@ -159,23 +184,30 @@ async def _review(
     )
 
 
-def _target(case: i.Comparison, proposal: i.Proposal) -> UUID | None:
-    if not proposal.aligned(ZoneInfo(case.zone)):
+def _target(case: i.Comparison, claim: i.Proposal, impact: str | None) -> UUID | None:
+    if not claim.aligned(ZoneInfo(case.zone)):
         raise conflict("object_date_precision", "Align the term with the business zone")
-    target = None
-    if proposal.basis:
-        target = next(
-            (
-                ref.identity
-                for ref in case.references
-                if ref.operation == proposal.basis
-            ),
-            None,
+    plan = case.impact
+    if impact != (plan.digest if plan else None) or claim.basis != (
+        plan.current.operation if plan else None
+    ):
+        raise conflict(
+            "object_impact_changed", "Review this approval and its current impact"
         )
-        if target is None:
-            raise conflict("object_target_changed", "Compare this identity again")
+    if (
+        plan
+        and plan.kind == "correct"
+        and claim.label == plan.current.label
+        and all(
+            getattr(claim, k) == getattr(plan.current, k) for k in i.Term.model_fields
+        )
+    ):
+        raise conflict(
+            "object_identity_unchanged", "The evidence already has this name and term"
+        )
+    target = plan.current.identity if plan else None
     if case.reliable and any(
-        ref.reliable and ref.identity != target and proposal.overlaps(ref)
+        ref.reliable and ref.identity != target and claim.overlaps(ref)
         for ref in case.references
     ):
         raise conflict(
@@ -197,15 +229,13 @@ async def _decide(
     identity = None
     proposal = None
     impact = None
+    correcting = case.impact and case.impact.kind == "correct"
     if isinstance(cmd, i.Submit):
-        if case.status == "submitted" or (
-            not case.impact and case.status not in ("pending", "returned", "linked")
-        ):
+        if case.status == "submitted" or (not correcting and case.status not in _OPEN):
             raise conflict("object_identity_changed", "Compare this candidate again")
         claim = cmd.claim
         impact = cmd.impact
-        verify_change(case, claim, impact)
-        identity = _target(case, claim)
+        identity = _target(case, claim, impact)
     elif isinstance(cmd, i.Review):
         if not proof:
             raise ForbiddenError()
@@ -216,9 +246,8 @@ async def _decide(
             if not claim:
                 raise ForbiddenError()
             impact = case.history[0].impact
-            verify_change(case, claim, impact)
-            identity = _target(case, claim)
-    elif not case.impact and case.status != "linked":
+            identity = _target(case, claim, impact)
+    elif not correcting and case.status != "linked":
         raise conflict(
             "object_identity_changed", "Only current evidence can be withdrawn"
         )

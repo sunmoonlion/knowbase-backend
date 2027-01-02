@@ -166,8 +166,8 @@ async def test_stop_before_worker_does_not_adopt_a_superseded_rule(
     assert not await sql(db, "SELECT count(*) FROM user_data_run_grant")
 
 
-async def compare(c, case):
-    resp = await c.get(IDENTITIES + "/" + case)
+async def compare(c, case, **params):
+    resp = await c.get(IDENTITIES + "/" + case, params=params)
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -202,6 +202,17 @@ def choice(grant, view, action="submit", **changes):
         digest=view["digest"],
         **params,
     )
+
+
+def amend(writer, case, label="长林", **values):
+    after = choice(
+        writer,
+        case,
+        label=label,
+        basis=case["impact"]["current"]["operation"],
+        **values,
+    )
+    return dict(after, impact=case["impact"]["digest"])
 
 
 async def accept(c, body):
@@ -353,19 +364,19 @@ async def test_unknown_end_return_resubmit_and_reject_are_not_open_ended(
     (item,) = (await load(c, dict(status="pending")))["items"]
     case = await compare(c, item["candidate"])
     assert not case["matched"] and case["conflict"]
-    attached = choice(writer, case, basis=case["references"][0]["operation"])
-    await accept(c, attached)
+    support = case["references"][0]
+    legacy = choice(writer, case, basis=support["operation"])
+    assert (await c.post(IDENTITIES, json=legacy)).status_code == 409
+
+    async def attach():
+        preview = await compare(c, item["candidate"], identity=support["identity"])
+        return amend(writer, preview, label="远山")
+
+    await accept(c, await attach())
     actor.subject = "reviewer"
     await accept(c, choice(reviewer, await compare(c, item["candidate"]), "return"))
     actor.subject = "writer"
-    await accept(
-        c,
-        choice(
-            writer,
-            await compare(c, item["candidate"]),
-            basis=case["references"][0]["operation"],
-        ),
-    )
+    await accept(c, await attach())
     actor.subject = "reviewer"
     await accept(c, choice(reviewer, await compare(c, item["candidate"]), "reject"))
     await drain(db)
@@ -447,9 +458,9 @@ async def test_stop_after_public_transfer_hides_one_link_without_erasing_the_oth
     await drain(db)
     (item,) = (await load(c, dict(status="linked")))["items"]
     actor.subject = "writer"
-    await accept(
-        c, choice(writer, await compare(c, item["candidate"]), basis=first["operation"])
-    )
+    view = await compare(c, item["candidate"], identity=first["identity"])
+    assert view["impact"]["current"]["operation"] == first["operation"]
+    await accept(c, amend(writer, view, label="远山"))
     actor.subject = "reviewer"
     other = await accept(
         c, choice(reviewer, await compare(c, item["candidate"]), "approve")

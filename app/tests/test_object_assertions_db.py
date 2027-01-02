@@ -412,16 +412,15 @@ async def test_counterevidence_and_supplement_stay_independent(
     assert (await details(c, last))["basis"] == 1
 
 
-async def other_objects(editor, world, db, writer, reviewer):
+async def another_edition(world, db):
+    code = "600888.SH"
     from datetime import date
 
     from original_sample import report_origin
-    from test_object_identities_db import accept, choice, compare, drain, load
+    from test_object_identities_db import drain
 
     from app.domain.user_library import Description
 
-    c, actor = editor
-    code = "600888.SH"
     _, edition, _ = await world.lib.deliver_public_with_receipt(
         "knowfeed",
         "channel",
@@ -438,8 +437,16 @@ async def other_objects(editor, world, db, writer, reviewer):
         origin=report_origin(code),
     )
     await drain(db)
+    return edition
+
+
+async def other_objects(editor, world, db, writer, reviewer):
+    from test_object_identities_db import accept, choice, compare, load
+
+    c, actor = editor
+    edition = await another_edition(world, db)
     ids = {}
-    for item in (await load(c, {"q": code}))["items"]:
+    for item in (await load(c, {"q": "600888.SH"}))["items"]:
         key = item["candidate"]
         prepare(actor, "writer")
         await accept(c, choice(writer, await compare(c, key), label="分公司"))

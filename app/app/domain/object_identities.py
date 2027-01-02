@@ -193,6 +193,7 @@ class Affected(Term):
 
 
 class Impact(Record):
+    kind: Literal["correct", "attach"]
     current: Authority
     names: list[Authority]
     links: list[Affected]
