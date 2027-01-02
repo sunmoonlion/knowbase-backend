@@ -4,7 +4,19 @@ from datetime import datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Integer, String, case, column, exists, func, select, table, text
+from sqlalchemy import (
+    ColumnElement,
+    Integer,
+    String,
+    case,
+    column,
+    exists,
+    func,
+    select,
+    table,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import NotFoundError
@@ -20,7 +32,12 @@ from app.infrastructure.repositories.object_sources import (
 )
 
 published = table(
-    "graph_rule_event", column("operation"), column("domain"), column("action")
+    "graph_rule_event",
+    column("operation"),
+    column("domain"),
+    column("action"),
+    column("proposal"),
+    column("definition", JSONB),
 )
 scan = table(
     "graph_scan",
@@ -85,6 +102,16 @@ def visible(domain: str, *, lock: bool = False):
     return source, joined
 
 
+def zone(rule: ColumnElement) -> ColumnElement[str]:
+    pub, draft = published.alias(), published.alias()
+    return (
+        select(draft.c.definition["zone"].astext)
+        .select_from(pub.join(draft, pub.c.proposal == draft.c.operation))
+        .where(pub.c.operation == rule)
+        .scalar_subquery()
+    )
+
+
 def approvals(domain: str, *, lock: bool = False):
     source, joined = visible(domain, lock=lock)
     return (
@@ -92,6 +119,7 @@ def approvals(domain: str, *, lock: bool = False):
             last.c.operation,
             last.c.identity,
             last.c.label,
+            zone(scan.c.rule).label("zone"),
             last.c.since,
             last.c.until,
             last.c.ending,
@@ -101,6 +129,11 @@ def approvals(domain: str, *, lock: bool = False):
             claim.c.entity,
             claim.c.reliable,
             source.c.edition,
+            last.c.recorded,
+            claim.c.field,
+            source.c.material,
+            source.c.version,
+            source.c.arrival,
         )
         .select_from(joined.join(last, last.c.candidate == claim.c.id))
         .where(last.c.domain == domain, last.c.action == "approve")

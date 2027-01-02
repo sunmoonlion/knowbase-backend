@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.application.dto import private_evidence as m
@@ -16,7 +17,6 @@ from app.domain.library_reader import ReadWindow, reading_page
 from app.domain.user_data import UserDataError
 from app.domain.user_library import ContentVersion
 from app.infrastructure.external.first_page import read_first_page
-from app.infrastructure.repositories.intake_case import Assigned
 
 _BLOCK = 2048
 _ROWS = 12
@@ -99,7 +99,7 @@ _SQL = {
 
 
 async def piece(
-    a: Assigned,
+    db: AsyncSession,
     lib: UserLibraryService,
     material: UUID,
     number: int,
@@ -132,9 +132,9 @@ async def piece(
             raise AppException(exc.code, exc.status) from None
 
     size = {"text": _BLOCK, "pages": 1, "table": _ROWS}[cmd.field]
-    async with a.db.begin():
+    async with db.begin():
         row = (
-            await a.db.execute(
+            await db.execute(
                 text(_SQL[cmd.field]),
                 dict(
                     ref=ref,

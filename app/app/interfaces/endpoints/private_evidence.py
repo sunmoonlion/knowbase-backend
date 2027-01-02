@@ -87,7 +87,7 @@ async def open_evidence(
     if not isinstance(before, m.Record):
         raise ForbiddenError()
     item = await piece(
-        a,
+        a.db,
         lib,
         before.material,
         before.application.version,

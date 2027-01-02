@@ -8,7 +8,7 @@ from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Select, and_, exists, func, select
+from sqlalchemy import ColumnElement, Select, and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import ForbiddenError, NotFoundError
@@ -240,22 +240,26 @@ async def source(db: AsyncSession, actor: Principal, key: UUID) -> Evidence:
     return Evidence(*row._tuple())
 
 
+def mapped_row() -> ColumnElement[bool]:
+    # An ordinal only identifies a row within the original rendition and version.
+    return and_(
+        Standard.rendition_id == Raw.rendition_id,
+        Standard.item_id == Raw.item_id,
+        Standard.version_no == Raw.version_no,
+        Standard.derived_from.contains(func.to_jsonb(Raw.ordinal)),
+    )
+
+
 async def _page(db: AsyncSession, found: Sequence[Evidence]) -> list[FieldRow]:
     if not found:
         return []
     mapped: dict[tuple[UUID, int], list[FieldResult]] = defaultdict(list)
-    # Ordinals are local to one table. Two equal values do not identify a source.
     values = await db.execute(
         select(Raw.ordinal, Standard)
         .select_from(Raw)
         .join(
             Standard,
-            and_(
-                Standard.rendition_id == Raw.rendition_id,
-                Standard.item_id == Raw.item_id,
-                Standard.version_no == Raw.version_no,
-                Standard.derived_from.contains(func.to_jsonb(Raw.ordinal)),
-            ),
+            mapped_row(),
         )
         .where(Raw.id.in_([m.raw.id for m in found]))
         .order_by(Standard.code, Standard.id)
@@ -302,10 +306,7 @@ async def fields(db: AsyncSession, actor: Principal, q: Filters) -> FieldPage:
             Raw.id.in_(select(refs.c.origin))
             | exists(
                 select(Standard.id).where(
-                    Standard.rendition_id == Raw.rendition_id,
-                    Standard.item_id == Raw.item_id,
-                    Standard.version_no == Raw.version_no,
-                    Standard.derived_from.contains(func.to_jsonb(Raw.ordinal)),
+                    mapped_row(),
                     Standard.rule.in_(select(refs.c.rule)),
                 )
             )
@@ -336,8 +337,7 @@ async def fields(db: AsyncSession, actor: Principal, q: Filters) -> FieldPage:
         query = query.where(
             exists(
                 select(Standard.id).where(
-                    Standard.rendition_id == Raw.rendition_id,
-                    Standard.derived_from.contains(func.to_jsonb(Raw.ordinal)),
+                    mapped_row(),
                 )
             )
         )

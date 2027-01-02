@@ -47,6 +47,7 @@ from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints import (
     contributions,
     library_uploads,
+    object_web,
     organization,
     recycle,
     sharing,
@@ -88,6 +89,7 @@ from core.config import get_settings
 router = APIRouter(prefix="/web/v1/library", tags=["Web 资料库"])
 router.include_router(library_uploads.router)
 router.include_router(organization.router)
+router.include_router(object_web.router)
 router.include_router(recycle.router)
 router.include_router(sharing.router)
 router.include_router(contributions.router)

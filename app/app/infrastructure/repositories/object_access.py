@@ -5,7 +5,10 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.dto.standard_check import Separation
 from app.application.errors.exceptions import ForbiddenError, NotFoundError
+from app.domain import object_assertions as s
+from app.domain import object_identities as i
 from app.domain import object_rules as g
 from app.domain.meaning_work import Term
 from app.domain.security import Principal
@@ -90,4 +93,64 @@ async def lock(db: AsyncSession, domain: str, operation: UUID) -> None:
     )
     await db.execute(
         text("SELECT pg_advisory_xact_lock(4918,hashtext(:key))"), dict(key=domain)
+    )
+
+
+async def recorded(
+    db: AsyncSession,
+    user: Principal,
+    domain: str,
+    cmd: i.Command | s.Command,
+    digest: str,
+) -> bool:
+    grant = await assigned(db, user, domain, cmd.assignment)
+    permitted = (
+        grant.can_review
+        if isinstance(cmd, (i.Review, s.Review))
+        else grant.can_publish
+        if isinstance(cmd, (i.Withdraw, s.Withdraw))
+        else grant.can_edit
+    )
+    if not permitted:
+        raise ForbiddenError()
+    previous = await db.scalar(
+        text("""
+        SELECT request FROM graph_operation WHERE operation=:op
+        UNION ALL SELECT 'other' FROM graph_rule_event WHERE operation=:op
+    """),
+        dict(op=cmd.operation),
+    )
+    if not previous:
+        return False
+    if previous != digest:
+        raise conflict("object_operation_changed", "Check the original operation")
+    return True
+
+
+async def log(
+    db: AsyncSession,
+    user: Principal,
+    domain: str,
+    rule: UUID,
+    cmd: i.Command | s.Command,
+    digest: str,
+    proof: Separation | None = None,
+) -> None:
+    await db.execute(
+        text("""
+        INSERT INTO graph_operation(operation,domain,rule,actor,assignment,
+             action,reason,request,separation)
+        VALUES(:op,:domain,:rule,:actor,:assignment,:action,:reason,:request,:proof)
+    """),
+        dict(
+            op=cmd.operation,
+            domain=domain,
+            rule=rule,
+            actor=user.subject,
+            assignment=cmd.assignment,
+            action=cmd.action,
+            reason=cmd.reason,
+            request=digest,
+            proof=proof.model_dump_json() if proof else None,
+        ),
     )

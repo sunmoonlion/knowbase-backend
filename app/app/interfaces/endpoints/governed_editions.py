@@ -85,21 +85,33 @@ async def read_public_edition(
     request: Request,
     lib: Annotated[UserLibraryService, Depends(get_user_library_service)],
 ) -> m.Delivery:
+    return await read_pinned(a, edition, cmd, request, lib)
+
+
+async def read_pinned(
+    a: Assigned,
+    edition: UUID,
+    cmd: m.Open,
+    request: Request,
+    lib: UserLibraryService,
+    scope: public_read.Citation | None = None,
+) -> m.Delivery:
     if not public_gate(get_settings()).allows(a.operator.subject):
         raise ForbiddenError()
     async with a.db.begin():
-        v = await public_read.authorize(a, edition, cmd)
+        v = await public_read.authorize(a, edition, cmd, scope)
         material, number = v.item_id, v.version_no
-    item = await piece(a, lib, material, number, cmd.pin, cmd)
+    item = await piece(a.db, lib, material, number, cmd.pin, cmd)
     now = await recheck_admin_access(request)
     if (
-        now.actor_id != a.operator.actor_id
+        now.subject != a.operator.subject
+        or now.actor_id != a.operator.actor_id
         or now.session_epoch != a.operator.session_epoch
         or now.roles != a.operator.roles
         or not public_gate(get_settings()).allows(now.subject)
     ):
         raise ForbiddenError()
-    return await public_read.deliver(a, edition, cmd, item)
+    return await public_read.deliver(a, edition, cmd, item, scope)
 
 
 @router.get("/reads/{operation}")

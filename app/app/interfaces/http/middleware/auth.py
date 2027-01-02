@@ -112,6 +112,15 @@ async def get_web_browser_session(
     )
 
 
+async def recheck_web_access(request: Request) -> Principal:
+    session = await get_web_browser_session(
+        request,
+        request.cookies.get(_web_profile.session_cookie_name),
+        request.headers.get("X-CSRF-Token"),
+    )
+    return session.principal
+
+
 async def get_admin_current_user(
     session: Annotated[BrowserSession, Depends(get_admin_browser_session)],
 ) -> Principal:

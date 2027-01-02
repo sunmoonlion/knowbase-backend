@@ -17,6 +17,10 @@ def shared() -> Iterator[tuple[Path, str]]:
         json.dumps(RETURN_FIELDS, indent=2) + "\n",
     )
     for path in (
+        "lib/object-queries.ts",
+        "contracts/object-view.ts",
+        "components/common/object-view.tsx",
+        "components/common/object-evidence.tsx",
         "contracts/contribution-copy.ts",
         "components/common/contribution-copy.tsx",
         "contracts/disposal-evidence.ts",

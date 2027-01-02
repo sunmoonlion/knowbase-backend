@@ -329,6 +329,39 @@ ACTIONS = {
     "identity_receipt": [
         "knowbase.knowledge"
     ],
+    "object_sources": [
+        "knowbase.knowledge"
+    ],
+    "read_object_source": [
+        "knowbase.knowledge"
+    ],
+    "object_source_receipt": [
+        "knowbase.knowledge"
+    ],
+    "object_fact_choices": [
+        "knowbase.knowledge"
+    ],
+    "object_records": [
+        "knowbase.knowledge"
+    ],
+    "object_account": [
+        "knowbase.knowledge"
+    ],
+    "object_assertions": [
+        "knowbase.knowledge"
+    ],
+    "compare_assertion": [
+        "knowbase.knowledge"
+    ],
+    "preview_assertion": [
+        "knowbase.knowledge"
+    ],
+    "decide_assertion": [
+        "knowbase.knowledge"
+    ],
+    "assertion_receipt": [
+        "knowbase.knowledge"
+    ],
     "classification_overview": [
         "knowbase.knowledge"
     ],
@@ -415,4 +448,4 @@ QUALIFICATIONS = [
     "knowbase.evidence",
     "knowbase.evidence_export"
 ]
-VERSION = "e01965700c760daf8a44302b3cb5df1962305a1ffcca91085f45fdcb83f1c667"
+VERSION = "1c0ebc800beb9da3adca92cc422eb54d7854885e3e4e06df0eade366bb87822b"

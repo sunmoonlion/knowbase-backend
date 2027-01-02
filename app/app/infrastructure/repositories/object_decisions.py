@@ -27,6 +27,7 @@ async def receipt(db: AsyncSession, user: Principal, operation: UUID) -> i.Recei
            e.candidate,e.revision,e.identity
        FROM graph_operation a LEFT JOIN graph_identity_event e USING(operation)
        WHERE a.operation=:op AND a.actor=:actor
+         AND (a.action='scan' OR e.operation IS NOT NULL)
     """),
             dict(op=operation, actor=user.subject),
         )
@@ -40,62 +41,6 @@ async def receipt(db: AsyncSession, user: Principal, operation: UUID) -> i.Recei
         else None
     )
     return i.Receipt(**row._mapping, coverage=coverage)
-
-
-async def _check(
-    db: AsyncSession, user: Principal, domain: str, cmd: i.Command, digest: str
-) -> i.Receipt | None:
-    grant = await access.assigned(db, user, domain, cmd.assignment)
-    permitted = (
-        grant.can_review
-        if isinstance(cmd, i.Review)
-        else grant.can_publish
-        if isinstance(cmd, i.Withdraw)
-        else grant.can_edit
-    )
-    if not permitted:
-        raise ForbiddenError()
-    previous = await db.scalar(
-        text("""
-        SELECT request FROM graph_operation WHERE operation=:op
-        UNION ALL SELECT 'other' FROM graph_rule_event WHERE operation=:op
-    """),
-        dict(op=cmd.operation),
-    )
-    if not previous:
-        return None
-    if previous != digest:
-        raise conflict("object_operation_changed", "Check the original operation")
-    return await receipt(db, user, cmd.operation)
-
-
-async def _log(
-    db: AsyncSession,
-    user: Principal,
-    domain: str,
-    rule: UUID,
-    cmd: i.Command,
-    digest: str,
-    proof: Separation | None = None,
-) -> None:
-    await db.execute(
-        text("""
-        INSERT INTO graph_operation(operation,domain,rule,actor,assignment,
-             action,reason,request,separation)
-        VALUES(:op,:domain,:rule,:actor,:assignment,:action,:reason,:request,:proof)
-    """),
-        dict(
-            op=cmd.operation,
-            domain=domain,
-            rule=rule,
-            actor=user.subject,
-            assignment=cmd.assignment,
-            action=cmd.action,
-            reason=cmd.reason,
-            request=digest,
-            proof=proof.model_dump_json() if proof else None,
-        ),
-    )
 
 
 async def _current(
@@ -196,7 +141,7 @@ async def _decide(
         raise conflict(
             "object_identity_changed", "Only current evidence can be withdrawn"
         )
-    await _log(db, user, domain, case.rule, cmd, digest, proof)
+    await access.log(db, user, domain, case.rule, cmd, digest, proof)
     if cmd.action == "approve" and not identity:
         identity = uuid4()
         await db.execute(
@@ -243,15 +188,15 @@ async def decide(
     digest = fingerprint([domain, user.subject, cmd.model_dump(mode="json")])
     proof = None
     if isinstance(cmd, i.Review):
-        if prior := await _check(db, user, domain, cmd, digest):
-            return prior
+        if await access.recorded(db, user, domain, cmd, digest):
+            return await receipt(db, user, cmd.operation)
         case = await _current(db, user.subject, domain, cmd)
         check = await _review(db, user, cmd, case)
         await db.rollback()
         proof = await check_staff(check)
     await access.lock(db, domain, cmd.operation)
-    if prior := await _check(db, user, domain, cmd, digest):
-        return prior
+    if await access.recorded(db, user, domain, cmd, digest):
+        return await receipt(db, user, cmd.operation)
     if isinstance(cmd, i.Scan):
         current = await scans.active(db, domain)
         if not current or current[0] != cmd.rule:
@@ -259,7 +204,7 @@ async def decide(
         preview, page = await scans.preview(db, domain, cmd.rule, lock=True)
         if not page or preview.digest != cmd.digest:
             raise conflict("object_impact_changed", "Preview current editions")
-        await _log(db, user, domain, cmd.rule, cmd, digest)
+        await access.log(db, user, domain, cmd.rule, cmd, digest)
         await scans.register(db, cmd, page)
     else:
         await _decide(db, user, domain, cmd, digest, proof)

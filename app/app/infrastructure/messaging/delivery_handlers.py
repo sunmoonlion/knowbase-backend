@@ -29,7 +29,11 @@ async def ingest(session, payload):
 
 def get_delivery_handlers() -> dict[str, Handler]:
     from app.infrastructure.messaging.reading_inbox import notify
-    from app.infrastructure.repositories import object_matching, object_scans
+    from app.infrastructure.repositories import (
+        object_matching,
+        object_scans,
+        object_verdicts,
+    )
     from app.infrastructure.repositories import standard_batches as batches
     from app.infrastructure.repositories.contribution_record import NOTIFY as REVIEW
     from app.infrastructure.repositories.reading_corrections import NOTIFY
@@ -40,6 +44,7 @@ def get_delivery_handlers() -> dict[str, Handler]:
         NOTIFY: partial(notify, source="correction"),
         SHARE: partial(notify, source="sharing"),
         REVIEW: partial(notify, source="contribution"),
+        object_verdicts.ADOPT: object_verdicts.adopt,
         object_scans.EXAMINE: object_matching.examine,
         object_scans.RECONCILE: object_matching.reconcile,
         batches.DISPATCH: batches.dispatch,
