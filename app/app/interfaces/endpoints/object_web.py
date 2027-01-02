@@ -12,12 +12,13 @@ from app.domain import object_assertions as g
 from app.domain import object_feedback as f
 from app.domain import personal_objects as p
 from app.domain.object_rules import Code
-from app.domain.original_evidence import Instant
+from app.domain.original_evidence import Instant, Token
 from app.domain.security import Principal
 from app.infrastructure.repositories import object_feedback as feedback
 from app.infrastructure.repositories import (
     object_graph,
     object_public,
+    personal_graph,
     personal_objects,
     personal_relations,
 )
@@ -193,12 +194,16 @@ async def personal_links(
     material: UUID | None = None,
     version: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
     pending: bool = False,
+    candidate: UUID | None = None,
+    revision: Annotated[int | None, Query(ge=1, le=2147483646)] = None,
     identity: UUID | None = None,
     at: Instant | None = None,
     cursor: Cursor | None = None,
 ) -> p.Page:
     if (
         bool(material) != bool(version)
+        or bool(candidate) != bool(revision)
+        or (candidate and (not identity or pending or material or cursor))
         or bool(work) != (position is not None)
         or (work and not material)
     ):
@@ -216,7 +221,51 @@ async def personal_links(
             cursor,
             work,
             position,
+            candidate,
+            revision,
         )
+    )
+
+
+@router.get("/personal/graph/records")
+async def my_objects(
+    user: User,
+    db: DB,
+    q: Annotated[str, Query(max_length=200)] = "",
+    entity: Token | None = None,
+    at: Instant | None = None,
+    cursor: Cursor | None = None,
+) -> p.Directory:
+    result = await personal_graph.records(
+        db, user.subject, visible(user), at, q=q.strip(), entity=entity, cursor=cursor
+    )
+    assert isinstance(result, p.Directory)
+    return result
+
+
+@router.get("/personal/graph/records/{identity}")
+async def my_profile(
+    identity: UUID, user: User, db: DB, at: Instant | None = None
+) -> p.Profile:
+    item = await personal_graph.records(
+        db, user.subject, visible(user), at, identity=identity
+    )
+    assert isinstance(item, p.Profile)
+    return item
+
+
+@router.get("/personal/graph/assertions")
+async def my_connections(
+    identity: UUID,
+    user: User,
+    db: DB,
+    direction: Literal["both", "out", "in"] = "both",
+    predicate: Code | None = None,
+    at: Instant | None = None,
+    cursor: Cursor | None = None,
+) -> g.Connections:
+    return await personal_graph.assertions(
+        db, user.subject, visible(user), identity, direction, predicate, at, cursor
     )
 
 

@@ -207,7 +207,7 @@ def _entries(
     return result
 
 
-async def _view(
+async def view(
     db: AsyncSession,
     owner: str,
     rules: dict[str, sources.Rule],
@@ -279,13 +279,23 @@ async def _view(
             )
         )
     if at:
+
+        def effective(term: Term) -> bool:
+            return (
+                term.ending != "unknown"
+                and term.since <= at
+                and (not term.until or at < term.until)
+            )
+
         entries = [
             r
             for r in entries
             if r.term
-            and r.term.ending != "unknown"
-            and r.term.since <= at
-            and (not r.term.until or at < r.term.until)
+            and effective(r.term)
+            and all(
+                not n or not n.term or effective(n.term)
+                for n in (r.target, r.connection.origin if r.connection else None)
+            )
         ]
     entries = await relations.conflicts(db, entries, at)
     if not pin:
@@ -311,8 +321,19 @@ async def board(
     cursor: str | None,
     work: UUID | None,
     position: int | None,
+    candidate: UUID | None,
+    revision: int | None,
 ) -> p.Page:
-    sheet, rows = await _view(db, owner, await sources.policies(db, public), pin, at=at)
+    sheet, rows = await view(db, owner, await sources.policies(db, public), pin, at=at)
+    if candidate:
+        rows = [
+            r
+            for r in rows
+            if r.candidate == candidate
+            and r.revision == revision
+            and r.connection
+            and r.state == "linked"
+        ]
     if work:
         rows = [
             r
@@ -334,6 +355,8 @@ async def board(
             and r.connection.origin.identity == identity
         )
     ]
+    if candidate and not items:
+        raise NotFoundError()
     items.sort(key=lambda r: (-r.sheet.updated.timestamp(), r.candidate))
     offset, more = page_window(
         [
@@ -458,7 +481,7 @@ async def decide(
     if not await lock_materials(db, owner, [(cmd.material, cmd.version)]):
         raise NotFoundError()
     pin = p.Pin(material=cmd.material, version=cmd.version)
-    sheet, entries = await _view(db, owner, rules, pin, lock=True)
+    sheet, entries = await view(db, owner, rules, pin, lock=True)
     assert sheet
     entry = next((r for r in entries if r.candidate == cmd.candidate), None)
     _verify(cmd, sheet, entry)
@@ -498,6 +521,12 @@ async def decide(
         ):
             raise conflict("personal_duplicate", "Check the existing link")
     elif isinstance(cmd, p.Create):
+        # Both kinds of endpoint share the reverse lookup by stable ID.
+        if await db.scalar(
+            text("SELECT 1 FROM graph_identity WHERE id=:key"),
+            {"key": cmd.operation},
+        ):
+            raise conflict("object_operation_changed", "Check the original operation")
         identity = authority = cmd.operation
     if isinstance(cmd, p.Attach):
         zone = ZoneInfo(rules[domain].rule.zone if domain else "UTC")

@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import Field
 
+from app.domain.object_assertions import Hit, Label
 from app.domain.object_identities import Term
 from app.domain.object_rules import Code, Reason, Record, Revision
 from app.domain.organization_delivery import Fixed, Line
@@ -32,6 +33,22 @@ class Object(Target):
     namespace: Code | None
     identifier: Token | None
     term: Term | None
+
+
+class Node(Hit):
+    # Private types are owner-supplied labels, not public type codes.
+    entity: Token
+    domain: Code | None
+
+
+class Directory(Record):
+    items: list[Node]
+    entities: list[Token]
+    next_cursor: str | None
+
+
+class Profile(Node):
+    names: list[Label]
 
 
 class Options(Record):
