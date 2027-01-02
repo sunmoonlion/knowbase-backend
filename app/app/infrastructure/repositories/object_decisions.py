@@ -3,7 +3,7 @@
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
+from sqlalchemy import column, select, table, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto.standard_check import Separation, StandardCheck
@@ -15,6 +15,7 @@ from app.domain.user_data import conflict
 from app.infrastructure.external.standard_staff import check_staff, require_separation
 from app.infrastructure.repositories import object_access as access
 from app.infrastructure.repositories import object_evidence as evidence
+from app.infrastructure.repositories import object_graph as graph
 from app.infrastructure.repositories import object_matching
 from app.infrastructure.repositories import object_scans as scans
 
@@ -43,10 +44,83 @@ async def receipt(db: AsyncSession, user: Principal, operation: UUID) -> i.Recei
     return i.Receipt(**row._mapping, coverage=coverage)
 
 
+async def compare(
+    db: AsyncSession, domain: str, candidate: UUID, subject: str, *, lock: bool = False
+) -> i.Comparison:
+    case = await evidence.comparison(db, domain, candidate, subject, lock=lock)
+    # Exclude drafts and decisions that did not issue a replacement name.
+    last = next((e for e in case.history if e.action in ("approve", "withdraw")), None)
+    if not last or last.action == "withdraw":
+        return case
+    current = next((r for r in case.references if r.operation == last.operation), None)
+    if not current:
+        raise conflict("object_identity_changed", "Check current identity evidence")
+    names = graph.names(domain, lock=lock)
+    aliases = await db.execute(
+        select(names)
+        .where(
+            names.c.identity == current.identity,
+            names.c.operation != current.operation,
+        )
+        .order_by(names.c.operation)
+    )
+    adjacent = await graph.summary(db, domain, names, lock=lock)
+    links = await db.execute(
+        select(adjacent)
+        .where(
+            (adjacent.c.subject == current.identity)
+            | (adjacent.c.target == current.identity)
+        )
+        .order_by(adjacent.c.assertion)
+    )
+    _, visible = evidence.visible(domain, lock=lock)
+    history = table(
+        "graph_identity_event",
+        column("candidate"),
+        column("authority"),
+        column("operation"),
+    )
+    references = await db.scalars(
+        select(history.c.operation)
+        .select_from(visible.join(history, history.c.candidate == evidence.claim.c.id))
+        .where(
+            history.c.candidate != candidate, history.c.authority == current.operation
+        )
+        .order_by(history.c.operation)
+    )
+    impact = i.Impact(
+        current=current,
+        names=[i.Authority.model_validate(r, from_attributes=True) for r in aliases],
+        links=[i.Affected.model_validate(r, from_attributes=True) for r in links],
+        references=list(references),
+    )
+    return case.model_copy(
+        update={"impact": impact, "digest": fingerprint([case.digest, impact.digest])}
+    )
+
+
+def verify_change(case: i.Comparison, claim: i.Proposal, impact: str | None) -> None:
+    previous = case.impact
+    if not previous:
+        if impact is not None:
+            raise conflict("object_identity_changed", "No existing approval to correct")
+        return
+    if impact != previous.digest or claim.basis != previous.current.operation:
+        raise conflict(
+            "object_impact_changed", "Review this approval and its current impact"
+        )
+    if claim.label == previous.current.label and all(
+        getattr(claim, k) == getattr(previous.current, k) for k in i.Term.model_fields
+    ):
+        raise conflict(
+            "object_identity_unchanged", "The evidence already has this name and term"
+        )
+
+
 async def _current(
     db: AsyncSession, subject: str, domain: str, cmd: i.Choice
 ) -> i.Comparison:
-    case = await evidence.comparison(db, domain, cmd.candidate, subject, lock=True)
+    case = await compare(db, domain, cmd.candidate, subject, lock=True)
     if case.revision != cmd.expected or case.digest != cmd.digest:
         raise conflict("object_identity_changed", "Compare the current evidence")
     if not case.active and not isinstance(cmd, i.Withdraw):
@@ -122,10 +196,15 @@ async def _decide(
     claim = None
     identity = None
     proposal = None
+    impact = None
     if isinstance(cmd, i.Submit):
-        if case.status not in ("pending", "returned", "linked"):
+        if case.status == "submitted" or (
+            not case.impact and case.status not in ("pending", "returned", "linked")
+        ):
             raise conflict("object_identity_changed", "Compare this candidate again")
         claim = cmd.claim
+        impact = cmd.impact
+        verify_change(case, claim, impact)
         identity = _target(case, claim)
     elif isinstance(cmd, i.Review):
         if not proof:
@@ -136,8 +215,10 @@ async def _decide(
             claim = case.history[0].claim
             if not claim:
                 raise ForbiddenError()
+            impact = case.history[0].impact
+            verify_change(case, claim, impact)
             identity = _target(case, claim)
-    elif case.status not in ("approved", "linked"):
+    elif not case.impact and case.status != "linked":
         raise conflict(
             "object_identity_changed", "Only current evidence can be withdrawn"
         )
@@ -160,9 +241,9 @@ async def _decide(
         text("""
         INSERT INTO graph_identity_event
             (operation,candidate,revision,proposal,identity,authority,
-             label,since,until,ending,precision)
+             label,since,until,ending,precision,impact)
         VALUES(:op,:candidate,:revision,:proposal,:identity,:basis,
-             :label,:since,:until,:ending,:precision)
+             :label,:since,:until,:ending,:precision,:impact)
     """),
         dict(
             op=cmd.operation,
@@ -176,6 +257,7 @@ async def _decide(
             until=claim.until if claim else None,
             ending=claim.ending if claim else None,
             precision=claim.precision if claim else None,
+            impact=impact,
         ),
     )
     if cmd.action in ("approve", "withdraw"):

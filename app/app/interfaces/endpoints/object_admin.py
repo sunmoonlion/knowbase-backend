@@ -19,7 +19,6 @@ from app.infrastructure.repositories import (
     object_access,
     object_citations,
     object_decisions,
-    object_evidence,
     object_graph,
     object_scans,
     object_statements,
@@ -104,7 +103,7 @@ async def compare_identity(
 ) -> i.Comparison:
     await object_access.assigned(db, user, domain)
     return await call(
-        lambda: object_evidence.comparison(db, domain, candidate, user.subject)
+        lambda: object_decisions.compare(db, domain, candidate, user.subject)
     )
 
 

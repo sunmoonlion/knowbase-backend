@@ -5,10 +5,11 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, model_validator
+from pydantic import Field, computed_field, model_validator
 
 from app.domain.object_rules import Code, Reason, Record, Revision
 from app.domain.original_evidence import Instant, Token
+from app.domain.semantic_catalog import fingerprint
 from app.domain.verification import Digest
 
 Verdict = Literal["approve", "reject", "return"]
@@ -87,6 +88,7 @@ class Choice(Decision):
 
 
 class Submit(Choice):
+    impact: Digest | None = Field(default=None, exclude_if=lambda v: v is None)
     action: Literal["submit"]
     claim: Proposal
 
@@ -174,7 +176,36 @@ class Authority(Term):
     edition: UUID
 
 
+State = Literal["active", "conflict", "checking", "inactive", "updating"]
+
+
+class Affected(Term):
+    zone: Token
+    assertion: UUID
+    revision: Revision
+    subject: UUID
+    target: UUID | None
+    caption: Token
+    predicate: Code
+    basis: int
+    pending: int
+    state: State
+
+
+class Impact(Record):
+    current: Authority
+    names: list[Authority]
+    links: list[Affected]
+    references: list[UUID]
+
+    @computed_field
+    @property
+    def digest(self) -> str:
+        return fingerprint(self.model_dump(mode="json", exclude={"digest"}))
+
+
 class Event(Record):
+    impact: Digest | None = Field(default=None, exclude_if=lambda v: v is None)
     operation: UUID
     action: Action
     revision: int
@@ -186,6 +217,7 @@ class Event(Record):
 
 
 class Comparison(Candidate):
+    impact: Impact | None = Field(default=None, exclude_if=lambda v: v is None)
     rule: UUID
     active: bool
     zone: Token

@@ -56,24 +56,28 @@ claim = table(
 )
 last = table(
     "graph_last_identity",
+    column("candidate"),
+    column("authority"),
+    column("revision", Integer),
+    column("action", String),
+)
+issued = table(
+    "graph_current_name",
     *[
-        column(field)
-        for field in (
+        column(k)
+        for k in (
             "operation",
             "candidate",
             "identity",
             "label",
             "since",
             "until",
-            "precision",
             "ending",
-            "authority",
+            "precision",
             "domain",
             "recorded",
         )
     ],
-    column("revision", Integer),
-    column("action", String),
 )
 
 
@@ -116,27 +120,27 @@ def approvals(domain: str, *, lock: bool = False):
     source, joined = visible(domain, lock=lock)
     return (
         select(
-            last.c.operation,
-            last.c.identity,
-            last.c.label,
+            issued.c.operation,
+            issued.c.identity,
+            issued.c.label,
             zone(scan.c.rule).label("zone"),
-            last.c.since,
-            last.c.until,
-            last.c.ending,
-            last.c.precision,
+            issued.c.since,
+            issued.c.until,
+            issued.c.ending,
+            issued.c.precision,
             claim.c.namespace,
             claim.c.identifier,
             claim.c.entity,
             claim.c.reliable,
             source.c.edition,
-            last.c.recorded,
+            issued.c.recorded,
             claim.c.field,
             source.c.material,
             source.c.version,
             source.c.arrival,
         )
-        .select_from(joined.join(last, last.c.candidate == claim.c.id))
-        .where(last.c.domain == domain, last.c.action == "approve")
+        .select_from(joined.join(issued, issued.c.candidate == claim.c.id))
+        .where(issued.c.domain == domain)
     )
 
 
@@ -175,7 +179,7 @@ async def history(
     rows = await db.execute(
         text("""
         SELECT operation,a.actor,a.action,e.revision,a.recorded,a.reason,e.proposal,
-          e.label,e.since,e.until,e.ending,e.precision,e.authority,e.identity
+          e.label,e.since,e.until,e.ending,e.precision,e.authority,e.identity,e.impact
         FROM graph_identity_event e JOIN graph_operation a USING(operation)
         WHERE e.candidate=:c ORDER BY revision DESC
     """),
@@ -188,6 +192,7 @@ async def history(
             actor = row.actor
         result.append(
             i.Event(
+                impact=row.impact,
                 operation=row.operation,
                 revision=row.revision,
                 action=row.action,
@@ -226,7 +231,7 @@ async def references(
             claim.c.namespace == namespace,
             claim.c.identifier == identifier,
         )
-        .order_by(last.c.operation)
+        .order_by(issued.c.operation)
     )
     result = await db.execute(query)
     return [i.Authority.model_validate(row, from_attributes=True) for row in result]

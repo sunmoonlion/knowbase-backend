@@ -75,7 +75,7 @@ class Statement(i.Term):
 
 
 Stance = Literal["supports", "disputes"]
-State = Literal["active", "conflict", "checking", "inactive", "updating"]
+State = i.State
 Disposition = Literal["submit", "return", "approve", "reject", "withdraw"]
 Line = Annotated[int, Field(strict=True, ge=1, le=1000000)]
 

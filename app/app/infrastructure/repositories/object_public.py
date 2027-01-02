@@ -26,8 +26,7 @@ async def areas(db: AsyncSession) -> list[g.Area]:
       SELECT DISTINCT ON (p.domain) p.domain,d.definition->'entities' AS labels
         FROM graph_rule_event p JOIN graph_rule_event d ON p.proposal=d.operation
        WHERE p.action='publish' AND EXISTS (
-           SELECT FROM graph_last_identity l
-            WHERE l.domain=p.domain AND l.action='approve'
+           SELECT FROM graph_current_name l WHERE l.domain=p.domain
        ) ORDER BY p.domain,p.revision DESC
     """)
     )
