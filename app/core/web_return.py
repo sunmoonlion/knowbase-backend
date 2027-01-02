@@ -28,6 +28,7 @@ RETURN_FIELDS = {
         "organizationOperation",
         "organization_work",
         "correction",
+        "feedback",
         "verification",
         "method_kind",
         "method_holding",
@@ -132,10 +133,9 @@ def web_return(value: str, fallback: str) -> str:
             )
         ):
             return parsed.path
-        if "correction" in loc and (
-            len(loc) != 1 or not UUID_PATH.fullmatch(loc["correction"])
-        ):
-            return parsed.path
+        for field in ("correction", "feedback"):
+            if field in loc and (len(loc) != 1 or not UUID_PATH.fullmatch(loc[field])):
+                return parsed.path
         if "method_kind" in loc or "method_holding" in loc:
             if (
                 loc.get("method_kind") not in {"tool", "expert"}

@@ -166,7 +166,13 @@ async def test_return_reopens_same_application_on_a_new_edition_only(
         [item] = await pending()
         assert item.item_id == UUID(key)
         assert not await pending(start=uuid4())
-        assert set(item.model_dump()) == {"item_id", "revision", "created_at"}
+        assert item.category == "amendment"
+        assert set(item.model_dump()) == {
+            "category",
+            "item_id",
+            "revision",
+            "created_at",
+        }
         amend = await detail(client, key)
         assert (
             amend["state"] == "correction"

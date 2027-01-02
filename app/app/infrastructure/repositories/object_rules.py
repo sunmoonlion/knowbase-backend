@@ -167,23 +167,6 @@ async def _check(
     return view, command.operation, None
 
 
-async def _prior(
-    db: AsyncSession, user: Principal, cmd: g.Decision, request: str
-) -> g.Receipt | None:
-    prior = await db.scalar(
-        text("""
-          SELECT request FROM graph_rule_event WHERE operation=:key
-          UNION ALL SELECT 'other' FROM graph_operation WHERE operation=:key
-        """),
-        dict(key=cmd.operation),
-    )
-    if prior is None:
-        return None
-    if prior != request:
-        raise conflict("object_operation_changed", "Check the original operation")
-    return await receipt(db, user, cmd.operation)
-
-
 async def decide(
     db: AsyncSession, user: Principal, domain: str, cmd: g.Decision
 ) -> g.Receipt:
@@ -191,16 +174,16 @@ async def decide(
     digest = fingerprint([user.subject, domain, cmd.model_dump(mode="json")])
     if cmd.action == "publish":
         scope = await _permission(db, user, domain, cmd)
-        if prior := await _prior(db, user, cmd, digest):
-            return prior
+        if await access.seen(db, cmd.operation, digest):
+            return await receipt(db, user, cmd.operation)
         _, _, check = await _check(db, user, scope, cmd)
         assert check
         await db.rollback()
         proof = await check_staff(check)
     await access.lock(db, domain, cmd.operation)
     scope = await _permission(db, user, domain, cmd)
-    if prior := await _prior(db, user, cmd, digest):
-        return prior
+    if await access.seen(db, cmd.operation, digest):
+        return await receipt(db, user, cmd.operation)
     view, proposal, check = await _check(db, user, scope, cmd)
     if check:
         if proof is None:

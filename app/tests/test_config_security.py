@@ -210,3 +210,17 @@ def test_supply_return_preserves_one_delivery_line_or_rejects_the_location() -> 
     assert web_return(location + "&body=secret", "/") == location
     for value in (event, "bad", line + "&line=" + line):
         assert web_return(page + "?line=" + value, "/") == "/"
+
+
+def test_graph_return_keeps_only_one_feedback_key() -> None:
+    from uuid import uuid4
+
+    from core.web_return import web_return
+
+    page = "/zh-CN/library"
+    key = str(uuid4())
+    valid = f"{page}?feedback={key}"
+    assert web_return(valid + "&message=private", "/") == valid
+    for other in ("verification", "correction", "feedback", "material"):
+        assert web_return(f"{valid}&{other}={key}", "/") == page
+    assert web_return(page + "?feedback=invalid", "/") == page

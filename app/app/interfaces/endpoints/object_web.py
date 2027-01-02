@@ -9,9 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.application.services.user_library_service import UserLibraryService
 from app.domain import object_assertions as g
+from app.domain import object_feedback as f
 from app.domain.object_rules import Code
 from app.domain.original_evidence import Instant
 from app.domain.security import Principal
+from app.infrastructure.repositories import object_feedback as feedback
 from app.infrastructure.repositories import object_graph, object_public
 from app.infrastructure.repositories.evidence_fields import piece
 from app.infrastructure.security.public_access import public_gate
@@ -139,3 +141,38 @@ async def visit(
 @router.get("/reads/{operation}")
 async def proof(operation: UUID, db: DB, user: User) -> g.Excerpt:
     return await object_public.receipt(db, user.subject, operation)
+
+
+@router.get("/feedback")
+async def my_feedback(
+    db: DB, user: User, assertion: UUID | None = None, cursor: Cursor | None = None
+) -> f.Page:
+    return await feedback.listing(db, user, cursor, assertion=assertion)
+
+
+@router.get("/feedback/{key}")
+async def my_report(key: UUID, db: DB, user: User) -> f.Thread:
+    return await call(lambda: feedback.thread(db, user, key, visible=visible(user)))
+
+
+@router.get("/feedback-receipts/{operation}")
+async def my_feedback_receipt(operation: UUID, db: DB, user: User) -> f.Receipt:
+    return await feedback.receipt(db, user, operation, staff=False)
+
+
+@router.post("/{domain}/assertions/{assertion}/feedback")
+async def report_problem(
+    domain: Code, assertion: UUID, body: f.Report, db: DB, user: User
+) -> f.Receipt:
+    if not visible(user):
+        raise NotFoundError()
+    return await call(lambda: feedback.report(db, user, domain, assertion, body))
+
+
+@router.post("/feedback/{key}")
+async def supplement_report(
+    key: UUID, body: f.MessageIn, db: DB, user: User
+) -> f.Receipt:
+    if not visible(user):
+        raise NotFoundError()
+    return await call(lambda: feedback.respond(db, user, key, body))

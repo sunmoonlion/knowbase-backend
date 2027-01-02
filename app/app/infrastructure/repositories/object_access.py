@@ -113,14 +113,19 @@ async def recorded(
     )
     if not permitted:
         raise ForbiddenError()
+    return await seen(db, cmd.operation, digest)
+
+
+async def seen(db: AsyncSession, operation: UUID, digest: str) -> bool:
     previous = await db.scalar(
         text("""
         SELECT request FROM graph_operation WHERE operation=:op
-        UNION ALL SELECT 'other' FROM graph_rule_event WHERE operation=:op
-    """),
-        dict(op=cmd.operation),
+        UNION ALL SELECT request FROM graph_rule_event WHERE operation=:op
+        UNION ALL SELECT request FROM graph_feedback_step WHERE operation=:op
+        """),
+        dict(op=operation),
     )
-    if not previous:
+    if previous is None:
         return False
     if previous != digest:
         raise conflict("object_operation_changed", "Check the original operation")

@@ -10,6 +10,7 @@ from app.application.dto import governed_editions as m
 from app.application.errors.exceptions import ForbiddenError
 from app.application.services.user_library_service import UserLibraryService
 from app.domain import object_assertions as s
+from app.domain import object_feedback as f
 from app.domain import object_identities as i
 from app.domain import object_rules as g
 from app.domain.original_evidence import Instant
@@ -25,6 +26,7 @@ from app.infrastructure.repositories import (
     object_verdicts,
     public_read,
 )
+from app.infrastructure.repositories import object_feedback as feedback
 from app.infrastructure.repositories import object_rules as rules
 from app.infrastructure.repositories.intake_case import Assigned
 from app.infrastructure.security.public_access import public_gate
@@ -264,3 +266,31 @@ async def decide_assertion(
 @router.get("/assertion-receipts/{operation}")
 async def assertion_receipt(operation: UUID, db: DB, user: Staff) -> s.Receipt:
     return await object_verdicts.receipt(db, user, operation)
+
+
+@router.get("/{domain}/feedback")
+async def public_feedback(
+    domain: g.Code,
+    db: DB,
+    user: Reader,
+    cursor: Cursor | None = None,
+    open_only: bool = True,
+) -> f.Page:
+    return await feedback.listing(db, user, cursor, domain=domain, open_only=open_only)
+
+
+@router.get("/{domain}/feedback/{key}")
+async def compare_feedback(domain: g.Code, key: UUID, db: DB, user: Reader) -> f.Thread:
+    return await call(lambda: feedback.thread(db, user, key, domain=domain))
+
+
+@router.post("/{domain}/feedback/{key}")
+async def answer_feedback(
+    domain: g.Code, key: UUID, body: f.Answer, db: DB, user: Reader
+) -> f.Receipt:
+    return await call(lambda: feedback.respond(db, user, key, body, domain=domain))
+
+
+@router.get("/feedback-receipts/{operation}")
+async def feedback_receipt(operation: UUID, db: DB, user: Staff) -> f.Receipt:
+    return await feedback.receipt(db, user, operation, staff=True)

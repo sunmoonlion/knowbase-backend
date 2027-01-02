@@ -5,8 +5,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
-from app.application.dto.center_contributions import Amendments
-from app.infrastructure.repositories.contributions import pending
+from app.application.dto.center_amendments import Amendments
+from app.infrastructure.repositories.owner_amendments import pending
 from app.interfaces.http.internal.center_owner import Database, Owner
 from app.interfaces.http.internal.host_guard import internal_host_only
 

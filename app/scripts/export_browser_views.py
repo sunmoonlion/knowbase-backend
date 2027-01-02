@@ -19,6 +19,8 @@ def shared() -> Iterator[tuple[Path, str]]:
     for path in (
         "lib/object-queries.ts",
         "contracts/object-view.ts",
+        "contracts/object-feedback.ts",
+        "components/common/object-feedback.tsx",
         "components/common/object-view.tsx",
         "components/common/object-evidence.tsx",
         "contracts/contribution-copy.ts",

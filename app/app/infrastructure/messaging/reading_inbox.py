@@ -23,8 +23,15 @@ from core.config import get_settings
 _WAITING: dict[ReadingSource, str] = {
     "sharing": "knowledge_share",
     "contribution": "contribution_notice",
+    "object_feedback": "graph_feedback_step",
 }
 _POINTER: dict[ReadingSource, str] = {
+    "object_feedback": """
+        SELECT s.notice AS state, s.feedback AS thread, s.revision,
+               f.owner AS owner_subject,s.digest,NULL::uuid AS binding
+          FROM graph_feedback_step s JOIN graph_feedback f ON f.id=s.feedback
+         WHERE s.operation=:event AND s.assignment IS NOT NULL
+    """,
     "correction": """
         SELECT state,thread,revision,owner_subject,digest,NULL::uuid AS binding
           FROM reading_correction WHERE event=:event
@@ -43,6 +50,13 @@ _POINTER: dict[ReadingSource, str] = {
     """,
 }
 _CHANGED: dict[ReadingSource, str] = {
+    # Further correspondence supersedes only an unsent reminder.
+    "object_feedback": """
+        SELECT 1 FROM graph_feedback_step s
+         WHERE s.feedback=:thread AND s.revision=:n AND s.digest IS NULL
+           AND EXISTS (SELECT FROM graph_feedback_step
+                        WHERE feedback=:thread AND revision>:n)
+    """,
     "correction": """
         SELECT 1 FROM reading_correction WHERE thread=:thread AND revision>:n
     """,

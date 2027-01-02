@@ -362,6 +362,18 @@ ACTIONS = {
     "assertion_receipt": [
         "knowbase.knowledge"
     ],
+    "public_feedback": [
+        "knowbase.knowledge"
+    ],
+    "compare_feedback": [
+        "knowbase.knowledge"
+    ],
+    "answer_feedback": [
+        "knowbase.knowledge"
+    ],
+    "feedback_receipt": [
+        "knowbase.knowledge"
+    ],
     "classification_overview": [
         "knowbase.knowledge"
     ],
@@ -448,4 +460,4 @@ QUALIFICATIONS = [
     "knowbase.evidence",
     "knowbase.evidence_export"
 ]
-VERSION = "1c0ebc800beb9da3adca92cc422eb54d7854885e3e4e06df0eade366bb87822b"
+VERSION = "dd90a144e802e2448dc13e2f734faff5db8e68a03249fd2cc3e1ddfd5a241b7d"

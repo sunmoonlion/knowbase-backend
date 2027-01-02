@@ -11,7 +11,7 @@ ENDPOINT = "/api/internal/v1/notifications/readings"
 SCOPE = "knowservice:reading-notice"
 
 
-ReadingSource = Literal["correction", "sharing", "contribution"]
+ReadingSource = Literal["correction", "sharing", "contribution", "object_feedback"]
 
 
 class ReadingNotice(BaseModel):
