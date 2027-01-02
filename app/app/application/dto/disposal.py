@@ -39,6 +39,8 @@ Effect = Literal[
     "reference",
     "evidence",
     "sharing",
+    "contribution",
+    "contribution_review",
     "method",
     "trial",
     "unconfirmed",

@@ -31,6 +31,7 @@ RETURN_FIELDS = {
         "method_kind",
         "method_holding",
     ),
+    "contributions": ("material", "version", "application", "operation", "after"),
     "consents": (
         "material_id",
         "version_no",
@@ -81,6 +82,20 @@ def web_return(value: str, fallback: str) -> str:
         )
     ):
         return parsed.path
+    if page == "contributions" and loc:
+        if len(loc) != len(params):
+            return parsed.path
+        if set(loc) == {"material", "version"}:
+            if not UUID_PATH.fullmatch(loc["material"]) or not re.fullmatch(
+                r"[1-9][0-9]{0,8}", loc["version"]
+            ):
+                return parsed.path
+        elif (
+            len(loc) != 1
+            or not loc.keys() <= {"application", "operation", "after"}
+            or not UUID_PATH.fullmatch(next(iter(loc.values())))
+        ):
+            return parsed.path
     if page == "settings" and not UUID_PATH.fullmatch(
         loc.get("preferenceOperation", "")
     ):

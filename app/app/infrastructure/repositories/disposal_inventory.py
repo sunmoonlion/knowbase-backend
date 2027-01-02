@@ -39,6 +39,12 @@ _DEPENDENCIES = text("""
      AND holding_covers(h.version_no,h.revoked_versions,v.version_no)
    WHERE h.ended_at IS NULL
  UNION ALL
+ SELECT v.id, CASE WHEN c.action='approve' THEN 'contribution'
+                    ELSE 'contribution_review' END,
+        concat_ws('/',c.application,c.revision,c.operation,c.digest)
+   FROM v JOIN current_contribution c ON c.edition=v.id
+   WHERE c.action IN ('submit','approve')
+ UNION ALL
  SELECT v.id,'sharing',concat_ws('/',s.share_id,s.revision,s.expires_at)
    FROM v JOIN current_share s ON s.edition=v.id
   WHERE NOT s.ended AND s.expires_at>:now

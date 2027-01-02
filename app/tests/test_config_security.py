@@ -120,6 +120,7 @@ def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
         for page in (
             "library",
             "consents",
+            "contributions",
             "subscriptions",
             "resume",
             "supply",
@@ -172,3 +173,26 @@ def test_service_identity_bindings_are_explicit_and_fail_closed() -> None:
             service_auth_audience="knowbase-internal",
             service_auth_subject_bindings_json="{}",
         ).require_service_identity()
+
+
+def test_contribution_return_preserves_only_one_lookup_or_one_version():
+    from core.web_return import web_return
+
+    path = "/zh-CN/contributions"
+    key = "47752b44-b96c-493a-91c6-6ec8f8cb5626"
+    for valid in (
+        "application=" + key,
+        "operation=" + key,
+        "after=" + key,
+        f"material={key}&version=1",
+    ):
+        assert (
+            web_return(path + "?" + valid + "&body=secret", "/") == path + "?" + valid
+        )
+    for invalid in (
+        "operation=bad",
+        f"application={key}&operation={key}",
+        f"material={key}",
+        f"application={key}&application={key}",
+    ):
+        assert web_return(path + "?" + invalid, "/") == path

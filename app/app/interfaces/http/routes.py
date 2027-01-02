@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 
 from app.interfaces.endpoints.access_review import router as access_router
 from app.interfaces.endpoints.classification_sync import router as classification_router
+from app.interfaces.endpoints.contribution_review import router as contribution_router
 from app.interfaces.endpoints.disposal_cases import router as disposal_router
 from app.interfaces.endpoints.governed_editions import router as record_router
 from app.interfaces.endpoints.knowledge_routes import (
@@ -79,6 +80,7 @@ router.include_router(held_methods_router)
 # 管理端的按案核查、资料版本和词表维护
 router.include_router(user_data_admin_router)
 router.include_router(access_router)
+router.include_router(contribution_router)
 router.include_router(private_router)
 router.include_router(disposal_router)
 router.include_router(record_router)

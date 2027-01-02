@@ -26,6 +26,7 @@ from app.application.errors.exceptions import (
 )
 from app.domain.security import Principal
 from app.domain.security.staff_policy import ACTIONS, APP
+from app.infrastructure.repositories.contribution_record import FILING
 from app.infrastructure.storage.postgres import get_postgres
 
 SUPERVISOR = APP + ".supervisor"
@@ -83,6 +84,7 @@ _CASES: dict[str, tuple[str, CaseKind]] = {
     "origin_review": ("核对资料出处", "origin"),
     "reading_quality": ("读法质检异常", "quality"),
     "access_review": ("核查授权与使用", "access"),
+    "contribution_review": ("审核公开贡献", "contribution"),
     "evidence_review": ("审批私人取证", "evidence"),
     "restriction_review": ("核对使用限制", "disposal"),
     "restore_review": ("复核解除限制", "disposal"),
@@ -96,7 +98,8 @@ _CASES: dict[str, tuple[str, CaseKind]] = {
 def _entry(row: Row, role: str) -> Entry:
     label, kind = _CASES.get(row.source_state, (LABEL, "job"))
     return Entry(
-        id=row.id,
+        id=row._mapping.get("case_number", row.id),
+        filing=row._mapping.get("filing"),
         duty=row.duty,
         label=label,
         kind=kind,
@@ -140,14 +143,22 @@ async def _list(
         await db.execute(
             text(f"""
         WITH permitted AS (
-          SELECT id,source_state,revision,duty,received_at,due_at,assignee,
-                 CASE WHEN id::text=:term THEN 0 ELSE 1 END AS rank
-          FROM data_case c WHERE closed_at IS NULL
+          SELECT c.id AS case_number,coalesce(f.application,c.id) AS id,
+                 source_state,revision,duty,received_at,due_at,assignee,
+                 CASE WHEN f.application IS NOT NULL
+                   THEN to_jsonb(f)-'submitted' END AS filing,
+                 CASE WHEN :term IN (c.id::text,f.application::text)
+                   THEN 0 ELSE 1 END AS rank
+          FROM data_case c LEFT JOIN ({FILING}) f ON f.submitted=c.source_id
+            AND c.source_state='contribution_review' AND :role='knowbase.contribution'
+          WHERE closed_at IS NULL
             AND (:view='supervise' OR (c.duty=:role AND {_ELIGIBLE}))
             AND (:view='supervise' OR (:view='mine' AND assignee=:actor)
                 OR (:view='available' AND assignee IS NULL))
             AND (NOT :soon OR due_at <= CAST(:at AS timestamptz) + interval '24 hours')
             AND (:term='' OR strpos(id::text,:term)>0
+                 OR strpos(f.application::text,:term)>0
+                 OR strpos(lower(f.title),:term)>0
                  OR strpos(coalesce(CAST(:labels AS jsonb)->>source_state,
                                     CAST(:label AS text)),:term)>0)
         ), page AS (

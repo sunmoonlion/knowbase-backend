@@ -30,6 +30,7 @@ ACTIONS = {
     "data_queue": [
         "knowbase.supervisor",
         "knowbase.intake",
+        "knowbase.contribution",
         "knowbase.audit",
         "knowbase.evidence_review",
         "knowbase.restrict",
@@ -242,6 +243,18 @@ ACTIONS = {
     "review_contribution": [
         "knowbase.contribution"
     ],
+    "decide_contribution": [
+        "knowbase.contribution"
+    ],
+    "contribution_review_receipt": [
+        "knowbase.contribution"
+    ],
+    "contribution_history": [
+        "knowbase.contribution"
+    ],
+    "contribution_attachment": [
+        "knowbase.contribution"
+    ],
     "standard_fields": [
         "knowbase.standards",
         "knowbase.intake"
@@ -362,4 +375,4 @@ QUALIFICATIONS = [
     "knowbase.evidence",
     "knowbase.evidence_export"
 ]
-VERSION = "4485cafa8bd73289c8bc9c2440771af6730555edb150577f183f779e305e769f"
+VERSION = "75e4fa13220adfe7079e219a5c364a347d223a9653e187ffda7b1f006907399c"

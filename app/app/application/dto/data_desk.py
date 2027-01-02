@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.application.dto.contributions import Filing
 from app.domain.processing_order import SourceReturn
 
 
@@ -80,7 +81,14 @@ Command = Annotated[
 
 
 CaseKind = Literal[
-    "job", "origin", "quality", "members", "access", "evidence", "disposal"
+    "job",
+    "origin",
+    "quality",
+    "members",
+    "access",
+    "evidence",
+    "disposal",
+    "contribution",
 ]
 
 
@@ -90,6 +98,7 @@ class Entry(Strict):
     label: str
     # The desk also validates replies from KnowFeed. Only KnowFeed owns returns.
     kind: CaseKind | Literal["return"]
+    filing: Filing | None = None
     revision: int
     received_at: datetime
     due_at: datetime | None

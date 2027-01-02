@@ -21,6 +21,7 @@ _INDEPENDENT = {
     "grant",
     "frozen",
     "sharing",
+    "contribution",
     "expert",
     "market",
     "subscription",
@@ -30,6 +31,7 @@ _INDEPENDENT = {
 }
 _UNCERTAIN = {
     "evidence",
+    "contribution_review",
     "knowledge",
     "processing",
     "restriction",
