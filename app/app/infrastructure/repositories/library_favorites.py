@@ -23,7 +23,7 @@ from app.infrastructure.models.user_data import UserDataHolding as Holding
 from app.infrastructure.models.user_data import UserDataItem as Item
 from app.infrastructure.models.user_data import UserDataRead
 from app.infrastructure.models.user_data import UserDataVersion as Version
-from app.infrastructure.repositories.restrictions import covers
+from app.infrastructure.repositories.restrictions import public_original
 from app.infrastructure.repositories.user_library import content_version
 
 PAGE_SIZE = 20
@@ -39,20 +39,12 @@ def _latest(subject: str) -> Subquery:
     )
 
 
-def _public(subject: str, gate: PublicGate) -> ColumnElement[bool]:
+def _public(
+    subject: str, gate: PublicGate, *, lock: bool = False
+) -> ColumnElement[bool]:
     return and_(
         literal(gate.allows(subject)),
-        Item.owner_subject == PUBLIC_OWNER,
-        Item.content_origin == "disclosure",
-        Item.deleted_at.is_(None),
-        Item.disabled_at.is_(None),
-        Item.purged_at.is_(None),
-        Item.provenance["channel"].astext != "",
-        Item.provenance["channel_doc_id"].astext != "",
-        Holding.subject == PUBLIC_OWNER,
-        Holding.basis == "collect",
-        Holding.ended_at.is_(None),
-        covers(Holding, Version.version_no),
+        public_original(lock=lock),
     )
 
 
@@ -77,7 +69,6 @@ async def originals(
                     (Version.item_id == Item.id)
                     & (Version.version_no == Item.current_version),
                 )
-                .join(Holding, Holding.item_id == Item.id)
                 .outerjoin(latest, latest.c.material_id == Item.id)
                 .where(
                     _public(subject, gate),
@@ -155,13 +146,6 @@ async def favorites(
                     (Version.item_id == Item.id)
                     & (Version.version_no == latest.c.version_no),
                 )
-                .outerjoin(
-                    Holding,
-                    (Holding.item_id == Item.id)
-                    & (Holding.subject == PUBLIC_OWNER)
-                    & (Holding.basis == "collect")
-                    & Holding.ended_at.is_(None),
-                )
                 .where(
                     Item.disabled_at.is_(None),
                     Item.purged_at.is_(None),
@@ -204,8 +188,11 @@ async def public_version(
     query = (
         select(Version)
         .join(Item, Item.id == Version.item_id)
-        .join(Holding, Holding.item_id == Item.id)
-        .where(Item.id == item, Version.version_no == version, _public(subject, gate))
+        .where(
+            Item.id == item,
+            Version.version_no == version,
+            _public(subject, gate, lock=lock),
+        )
     )
     if current:
         query = query.where(Item.current_version == version)

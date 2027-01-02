@@ -4,13 +4,21 @@ from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
+from sqlalchemy import Select, String, column, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain import object_rules as g
 from app.domain.original_evidence import Origin
 from app.domain.semantic_catalog import fingerprint
 from app.domain.user_library import PUBLIC_OWNER
+from app.infrastructure.models.knowledge_arrival import KnowledgeArrival as Arrival
+from app.infrastructure.models.user_data import (
+    UserDataItem as Item,
+)
+from app.infrastructure.models.user_data import (
+    UserDataVersion as Version,
+)
+from app.infrastructure.repositories.restrictions import public_original
 
 
 class Edition(g.Record):
@@ -46,25 +54,51 @@ class Edition(g.Record):
         return None
 
 
-PUBLIC_EDITIONS = """
-    SELECT a.id AS arrival,v.id AS edition,v.sha256,
-        s.channel,i.subject_code AS subject,
-        a.evidence->'description'->>'subject' AS described,
-        v.disclosed_on AS disclosed,a.evidence->'origin' AS origin
-    FROM graph_source s
-    JOIN knowledge_arrival a ON s.channel=a.evidence->'provenance'->>'channel'
-        AND s.kind=a.evidence->'origin'->>'kind'
-    JOIN user_data_version v ON v.id=a.version_id AND v.sha256=a.sha256
-    JOIN user_data_item i ON v.item_id=i.id
-    WHERE s.domain=:domain AND a.owner=:owner AND i.owner_subject=:owner
-        AND i.content_origin='disclosure' AND a.realm='disclosure'
-        AND a.decision IN ('new','correction') AND i.disabled_at IS NULL
-        AND i.purged_at IS NULL AND i.deleted_at IS NULL
-        AND a.evidence->'origin'->>'evidence' IS NOT NULL
-        AND NOT EXISTS(SELECT FROM retiring_edition t WHERE t.edition=v.id)
-        AND NOT EXISTS(SELECT FROM edition_limit l WHERE l.edition=v.id AND
-            (l.facet='disable' OR (l.facet='purpose' AND l.value='graph')))
-"""
+_sources = table(
+    "graph_source",
+    column("channel", String),
+    column("kind", String),
+    column("domain", String),
+)
+
+
+def public_editions(
+    domain: str,
+) -> Select[
+    tuple[UUID, UUID, str, str, str | None, str | None, date | None, dict[str, object]]
+]:
+    metadata = Arrival.evidence
+    return (
+        select(
+            Arrival.id.label("arrival"),
+            Version.id.label("edition"),
+            Version.sha256,
+            _sources.c.channel,
+            Item.subject_code.label("subject"),
+            metadata["description"]["subject"].astext.label("described"),
+            Version.disclosed_on.label("disclosed"),
+            metadata["origin"].label("origin"),
+        )
+        .select_from(Arrival)
+        .join(
+            Version,
+            (Version.id == Arrival.version_id) & (Version.sha256 == Arrival.sha256),
+        )
+        .join(Item, Item.id == Version.item_id)
+        .join(
+            _sources,
+            (_sources.c.channel == metadata["provenance"]["channel"].astext)
+            & (_sources.c.kind == metadata["origin"]["kind"].astext),
+        )
+        .where(
+            _sources.c.domain == domain,
+            Arrival.owner == PUBLIC_OWNER,
+            Arrival.realm == "disclosure",
+            Arrival.decision.in_(("new", "correction")),
+            metadata["origin"]["evidence"].astext.is_not(None),
+            public_original(lock=True),
+        )
+    )
 
 
 def match(rule: g.Rule, item: Edition) -> list[tuple[g.Identifier, str]]:
@@ -94,8 +128,9 @@ async def impact(
         ]
     )
     results = await db.stream(
-        text(PUBLIC_EDITIONS + " ORDER BY v.id,a.id FOR SHARE OF i,v,a"),
-        dict(domain=desk.domain, owner=PUBLIC_OWNER),
+        public_editions(desk.domain)
+        .order_by(Version.id, Arrival.id)
+        .with_for_update(read=True)
     )
     async for row in results.mappings():
         item = Edition.model_validate(row)

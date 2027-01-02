@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from intake_support import place_file
 from sqlalchemy import func, select, update
 from test_durable_delivery_db import db as db
+from test_durable_delivery_db import sql
 from test_public_originals_db import World, ask
 from test_user_data import CSV
 
@@ -194,3 +195,24 @@ async def test_public_withdrawal_during_download_prevents_release(
     assert r.status_code == 404 and CSV not in r.content
     async with db() as s:
         assert await s.scalar(select(func.count()).select_from(UserDataRead)) == 0
+
+
+async def independent_public_basis(db):
+    await sql(
+        db,
+        """
+        INSERT INTO user_data_holding(id,subject,item_id,basis,license,ref,created_at)
+        SELECT :id,subject,item_id,basis,license,'independent',now()
+        FROM user_data_holding WHERE subject='public:disclosure'
+    """,
+        id=uuid4(),
+    )
+
+
+async def test_two_independent_public_sources_count_once(setup, db):
+    c, _, world, _ = setup
+    material, _, _ = await world.deliver()
+    await independent_public_basis(db)
+    assert len((await c.get(PUBLIC)).json()["items"]) == 1
+    assert (await c.post(SAVE, json=decision(material.id))).status_code == 200
+    assert len((await c.get(MINE)).json()["items"]) == 1

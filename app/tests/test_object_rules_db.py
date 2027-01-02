@@ -9,6 +9,7 @@ from test_drop_legacy_data_db import refuses_downgrade
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
 from test_edition_selection_db import deliver
+from test_library_favorites import independent_public_basis
 from test_user_resolution_db import world as world
 
 BASE = "/api/admin/v1/user-data/objects"
@@ -276,3 +277,76 @@ async def test_civil_day_is_not_midnight_and_no_guess_across_a_time_change(
         assert impact["versions"] == 1 and impact["identified"] == expected
     req = change(key, rule=dict(RULE, since="2026-03-08T00:20:00+08:00"))
     assert (await c.post(DESK + "/preview", json=req)).json()["identified"] == 0
+
+
+async def test_public_holding_must_still_cover_the_version_in_the_preview(
+    editor, db, world
+):
+    c, actor = editor
+    await allow(db)
+    key = await assign(db, actor, "writer")
+    await deliver(world, 1)
+    await deliver(world, 2)
+    req = change(key)
+    old = await command(c, req)
+    assert (await c.post(DESK + "/preview", json=req)).json()["versions"] == 2
+    await sql(
+        db,
+        """UPDATE user_data_holding SET revoked_versions=ARRAY[1]
+                     WHERE subject='public:disclosure'""",
+    )
+    current = (await c.post(DESK + "/preview", json=req)).json()
+    assert current["versions"] == current["identified"] == 1
+    assert current["digest"] != old["digest"]
+    assert (await c.post(DESK, json=old)).status_code == 409
+    assert await sql(db, "SELECT count(*) FROM graph_rule_event") == 0
+
+
+async def test_two_current_public_bases_do_not_inflate_one_source_version(
+    editor, db, world
+):
+    c, actor = editor
+    await allow(db)
+    key = await assign(db, actor, "writer")
+    await deliver(world, 1)
+    await independent_public_basis(db)
+    req = change(key)
+    response = await c.post(DESK + "/preview", json=req)
+    assert response.json()["versions"] == 1
+    await sql(
+        db,
+        """UPDATE user_data_holding SET revoked_versions=ARRAY[1]
+                     WHERE ref='independent'""",
+    )
+    assert (await c.post(DESK + "/preview", json=req)).json()["versions"] == 1
+
+
+async def test_disclosure_allows_only_disable_and_restore_in_the_preview(
+    editor, db, world
+):
+    import pytest
+    from disposal_support import restrict
+    from test_restrictions_db import release
+
+    from app.application.errors.exceptions import ForbiddenError
+
+    c, actor = editor
+    await allow(db)
+    req = change(await assign(db, actor, "writer"))
+    material, _, _ = await deliver(world, 1)
+    await deliver(world, 2)
+    stale = await command(c, req)
+    with pytest.raises(ForbiddenError):
+        await restrict(db, world.lib, material.id, action="purpose", value="processing")
+    assert (await c.post(DESK + "/preview", json=req)).json()["digest"] == stale[
+        "digest"
+    ]
+    receipt = await restrict(db, world.lib, material.id)
+    assert receipt.versions == [1, 2]
+    current = (await c.post(DESK + "/preview", json=req)).json()
+    assert current["versions"] == current["identified"] == 0
+    assert (await c.post(DESK, json=stale)).status_code == 409
+    assert not await sql(db, "SELECT count(*) FROM graph_rule_event")
+    await release(db, world.lib, receipt)
+    restored = (await c.post(DESK + "/preview", json=req)).json()
+    assert restored["versions"] == 2 and restored["digest"] == stale["digest"]

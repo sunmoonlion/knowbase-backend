@@ -9,6 +9,7 @@ from sqlalchemy import (
     Select,
     SQLColumnExpression,
     Uuid,
+    and_,
     any_,
     column,
     exists,
@@ -21,8 +22,18 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.user_data import not_found
+from app.domain.user_library import PUBLIC_OWNER
 from app.domain.user_runs import InputSet, denied
 from app.infrastructure.models.user_data import ApprovedReading, UserDataRendition
+from app.infrastructure.models.user_data import (
+    UserDataHolding as Holding,
+)
+from app.infrastructure.models.user_data import (
+    UserDataItem as Item,
+)
+from app.infrastructure.models.user_data import (
+    UserDataVersion as Version,
+)
 
 _active = table("edition_limit", column("edition"), column("facet"), column("value"))
 
@@ -43,6 +54,35 @@ def covers(holding, number) -> ColumnElement[bool]:
 
 def usable(edition) -> ColumnElement[bool]:
     return ~exists().where(_retiring.c.edition == edition)
+
+
+def public_original(*, lock: bool = False) -> ColumnElement[bool]:
+    """One eligible edition even if several independent holdings cover it."""
+    claims = (
+        select(Holding.id)
+        .where(
+            Holding.item_id == Item.id,
+            Holding.subject == PUBLIC_OWNER,
+            Holding.basis == "collect",
+            Holding.ended_at.is_(None),
+            covers(Holding, Version.version_no),
+        )
+        .correlate(Item, Version)
+    )
+    if lock:
+        claims = claims.with_for_update(read=True)
+    return and_(
+        Item.owner_subject == PUBLIC_OWNER,
+        Item.content_origin == "disclosure",
+        Item.deleted_at.is_(None),
+        Item.disabled_at.is_(None),
+        Item.purged_at.is_(None),
+        Item.provenance["channel"].astext != "",
+        Item.provenance["channel_doc_id"].astext != "",
+        usable(Version.id),
+        ~exists().where(_active.c.edition == Version.id, _active.c.facet == "disable"),
+        claims.exists(),
+    )
 
 
 def permitted_reading() -> ColumnElement[bool]:
