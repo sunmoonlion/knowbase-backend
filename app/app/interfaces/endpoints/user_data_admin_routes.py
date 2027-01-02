@@ -69,6 +69,7 @@ from app.infrastructure.repositories.reading_decision import (
 )
 from app.infrastructure.repositories.reading_review import ReadingReview, reading_review
 from app.infrastructure.storage.postgres import get_db_session
+from app.interfaces.endpoints import object_admin
 from app.interfaces.endpoints.user_data_errors import call as _call
 from app.interfaces.endpoints.user_library_routes import get_user_library_service
 from app.interfaces.http.middleware.auth import (
@@ -77,6 +78,7 @@ from app.interfaces.http.middleware.auth import (
 from app.interfaces.schemas.user_library import VocabularyRead
 
 router = APIRouter(prefix="/admin/v1/user-data", tags=["管理-用户资料"])
+router.include_router(object_admin.router)
 
 DB = Annotated[AsyncSession, Depends(get_db_session)]
 Viewer = Annotated[Principal, Depends(require_knowbase_admin)]

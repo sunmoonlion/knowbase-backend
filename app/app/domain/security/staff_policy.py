@@ -302,7 +302,19 @@ ACTIONS = {
     "standard_receipt": [
         "knowbase.standards"
     ],
-    "maintain_object": [
+    "object_domains": [
+        "knowbase.knowledge"
+    ],
+    "object_rules": [
+        "knowbase.knowledge"
+    ],
+    "preview_object_rules": [
+        "knowbase.knowledge"
+    ],
+    "decide_object_rules": [
+        "knowbase.knowledge"
+    ],
+    "object_rule_receipt": [
         "knowbase.knowledge"
     ],
     "classification_overview": [
@@ -382,10 +394,13 @@ PAGES = {
         "knowbase.restore_data",
         "knowbase.erase",
         "knowbase.knowledge"
+    ],
+    "user-data-objects": [
+        "knowbase.knowledge"
     ]
 }
 QUALIFICATIONS = [
     "knowbase.evidence",
     "knowbase.evidence_export"
 ]
-VERSION = "5a131ef56c69717ec1c787a318a2ac7a8ebe2d8cb96436af2e2f4e494beeddcc"
+VERSION = "68472c3c8228cceb3dba2c2ff3ad497d8b81c5bffe0e85682aa52e5709019a6e"

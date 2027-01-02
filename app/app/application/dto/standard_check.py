@@ -19,7 +19,7 @@ class StandardCheck(BaseModel):
     participants: tuple[Subject, ...] = Field(min_length=1, max_length=128)
     draft: UUID
     version: int = Field(ge=1, strict=True)
-    kind: Literal["mapping", "meaning", "freshness"]
+    kind: Literal["mapping", "meaning", "freshness", "graph"]
     reference: UUID
     scope: str = Field(pattern="^[a-f0-9]{64}$")
     action: Literal["review", "publish"]
