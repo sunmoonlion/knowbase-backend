@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from disposal_support import remove_from_web
 from intake_support import place_file
+from sqlalchemy.exc import IntegrityError
 from test_durable_delivery_db import db as db
 from test_durable_delivery_db import sql
 from test_index_reader_db import deliver_text, text_source
@@ -545,9 +546,9 @@ async def test_preview_shows_only_permitted_lines_and_scoped_future_versions(
 async def test_receipt_waits_for_bill_without_losing_results_or_sending_again(
     db, api, monkeypatch
 ):
-    client, _, _ = api
+    client, who, _ = api
     order, task, request = await start_manual(db, api, monkeypatch)
-    await read(client, request)
+    excerpt = await read(client, request)
     checked = []
     measured = report(
         order, task, state="ready", items=[dict(kind="summary", value="Price", line=1)]
@@ -572,6 +573,18 @@ async def test_receipt_waits_for_bill_without_losing_results_or_sending_again(
 
     monkeypatch.setattr(organization_turn, "lookup", lookup)
     monkeypatch.setattr(organization_turn, "send", forbid)
+    material = str(order.pin.material)
+    mine = f"{WEB}/my-reads?material_id={material}&version_no={order.pin.version}"
+    owner = f"{WEB}/materials/{material}/reads?version_no={order.pin.version}"
+
+    async def bill(path):
+        page = await client.get(path)
+        assert page.status_code == 200
+        [row] = page.json()["items"]
+        assert row["receipt_id"] == excerpt["receipt"] and row["mine"]
+        assert row["reading"]["task"] == str(task)
+        return row["reading"]["bill"]
+
     for step in range(4):
         await due(db)
         if step == 1:
@@ -582,8 +595,122 @@ async def test_receipt_waits_for_bill_without_losing_results_or_sending_again(
         job = await latest(client, order.operation_id)
         assert job["state"] == "ready" and job["evidence"] == {"1": "price A"}
         assert job["result"]["estimated"] == "0.220000"
+        if step < 3:
+            assert await bill(mine) is None
     assert len(checked) == 4
     assert job["result"]["billing_reference"] == str(measured.attempt_id)
+    confirmed = dict(currency="CNY", billing_reference=str(measured.attempt_id))
+    assert await bill(mine) == await bill(owner) == confirmed
+    who["user"] = "another"
+    assert (await client.get(mine)).json()["items"] == []
+    assert (await client.get(owner)).status_code == 404
+    who["user"] = "alice"
+    assert await sql(db, "SELECT count(*) FROM user_data_read") == 1
     await due(db)
     assert await pump(db) == 0
     assert await latest(client, order.operation_id) == job
+    # Evidence with a mismatched task, reference or edition is never a bill.
+    with pytest.raises(IntegrityError, match="organization_bill_attempt"):
+        await sql(
+            db,
+            "UPDATE organization_work SET result=result || "
+            "jsonb_build_object('billing_reference', CAST(:wrong AS text))",
+            wrong=str(uuid4()),
+        )
+    assert await bill(mine) == confirmed
+    for field in ("task_id", "operation_id"):
+        for value in (str(uuid4()), job["result"][field]):
+            await sql(
+                db,
+                "UPDATE organization_work SET result=result || jsonb_build_object("
+                "CAST(:field AS text),CAST(:value AS text))",
+                field=field,
+                value=value,
+            )
+            expected = confirmed if value == job["result"][field] else None
+            assert await bill(mine) == expected
+    await sql(db, "UPDATE user_data_read SET sha256=repeat('b',64)")
+    assert await bill(mine) is None
+
+
+async def test_cleared_turn_retains_receipts_without_candidates_or_personal_edits(
+    api, db, monkeypatch
+):
+    from app.infrastructure.repositories.clearance_steps import advance
+
+    client, _, services = api
+    order, task, request = await start_manual(db, api, monkeypatch)
+    excerpt = await read(client, request)
+    work = str(order.operation_id)
+    measured = report(
+        order, task, state="ready", items=[dict(kind="summary", value="Price", line=1)]
+    )
+    checks = []
+
+    async def lookup(operation):
+        assert operation == order.operation_id
+        checks.append(operation)
+        if len(checks) == 1:
+            return measured
+        return measured.model_copy(update={"billing_reference": measured.attempt_id})
+
+    monkeypatch.setattr(organization_turn, "lookup", lookup)
+    await due(db)
+    await pump(db)
+    saved = await act(
+        client,
+        dict(
+            action="edit",
+            operation=str(uuid4()),
+            work=work,
+            position=0,
+            revision=0,
+            replacement=dict(kind="summary", value="Private correction", line=1),
+        ),
+    )
+    removed = await remove_from_web(client, order.pin.material)
+    route = f"{WEB}/recycle/{removed['record']}"
+    info = (await client.get(route)).json()
+    decision = await client.post(
+        route,
+        json=dict(
+            operation=str(uuid4()),
+            action="clear",
+            revision=1,
+            preview=info["clearance"]["preview"],
+        ),
+    )
+    assert decision.status_code == 200, decision.text
+    await advance(db, services.library.objects, services.library.now())
+    assert (
+        await sql(db, "SELECT state FROM disposal_step WHERE part='cache'") == "cleared"
+    )
+    assert await sql(db, "SELECT candidates IS NULL FROM organization_work")
+    archived = await latest(client, work)
+    assert archived["result"]["attempt_id"] == str(measured.attempt_id)
+    assert (
+        not archived["candidates"]
+        and not archived["decisions"]
+        and not archived["evidence"]
+    )
+    assert await sql(
+        db,
+        """SELECT a.adopted IS NULL AND s.part='derivatives' AND s.state='cleared'
+             AND s.edition=w.version_id FROM organization_action a
+           JOIN organization_work w ON w.id=a.work
+           JOIN disposal_step s ON s.operation=a.cleared_by WHERE a.action='edit'""",
+    )
+    receipt = await client.get(ORGANIZATION + "/receipts/" + saved["operation"])
+    assert receipt.status_code == 200 and receipt.json() == saved
+    await due(db)
+    await pump(db)
+    assert len(checks) == 2
+    assert (await latest(client, work))["result"]["billing_reference"] == str(
+        measured.attempt_id
+    )
+    history = await client.get(WEB + "/my-reads")
+    [event] = history.json()["items"]
+    assert event["receipt_id"] == excerpt["receipt"]
+    assert event["reading"]["bill"]["billing_reference"] == str(measured.attempt_id)
+    await read(client, request, 403)
+    assert await sql(db, "SELECT count(*) FROM user_data_read") == 1

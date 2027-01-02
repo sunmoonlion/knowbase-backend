@@ -85,6 +85,7 @@ async def migrate(db, direction):
             "*_0083_sharing.py",
             "*_0084_share_inbox.py",
             "*_0086_contributions.py",
+            "*_0087_contribution_notice.py",
         )
     ]
     if direction == "downgrade":

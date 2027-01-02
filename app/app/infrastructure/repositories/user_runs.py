@@ -102,6 +102,7 @@ from app.infrastructure.repositories import (
     authorizations,
     evidence_search,
     handoff_readings,
+    organization_views,
     platform_consent,
     reading_content,
     reading_orders,
@@ -1273,8 +1274,20 @@ class SqlUserRunRepository:
                 .order_by(event.at.desc(), event.id.desc())
                 .limit(limit)
             )
+            page = rows.all()
+            organized = {
+                row.id
+                for row, _, _, own in page
+                if own and row.reading and row.reading.get("kind") == "organization"
+            }
+            bills = await organization_views.reading_bills(
+                session, subject, list(organized)
+            )
             out = []
-            for row, source, binding, own in rows:
+            for row, source, binding, own in page:
+                reading = row.reading if own else None
+                if row.id in organized and reading:
+                    reading = {**reading, "bill": bills.get(row.id)}
                 # An owner can see use of their version without learning another
                 # customer's identity, request, purpose, or grant identifiers.
                 if not own or (source and source.beneficiary != subject):
@@ -1296,7 +1309,7 @@ class SqlUserRunRepository:
                         ),
                         "version_no": row.version_no,
                         "operation": row.operation,
-                        "reading": row.reading if own else None,
+                        "reading": reading,
                         "app": row.app,
                         "sha256": row.sha256,
                         "reader_role": row.reader_role,

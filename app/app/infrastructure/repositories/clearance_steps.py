@@ -274,7 +274,9 @@ async def prepare(
     if job.part not in ("original", "index"):
         if await expired(db, job, at):
             return None
-        await clearance_local.apply(db, job.part, job.edition, job.subject, at)
+        await clearance_local.apply(
+            db, job.part, job.edition, job.subject, at, job.operation
+        )
         await mark(
             db, job, "released" if job.part == "relations" else "cleared", "local", at
         )

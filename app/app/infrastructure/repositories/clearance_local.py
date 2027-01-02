@@ -13,7 +13,12 @@ from app.infrastructure.repositories.user_library import store_description
 
 
 async def apply(
-    db: AsyncSession, part: Part, edition: UUID, subject: str, now: datetime
+    db: AsyncSession,
+    part: Part,
+    edition: UUID,
+    subject: str,
+    now: datetime,
+    operation: UUID,
 ) -> None:
     item, number = (
         await db.execute(
@@ -66,16 +71,20 @@ async def apply(
         )
         await db.execute(
             text("""
-            UPDATE organization_work SET candidates=NULL,
-                   result=CASE WHEN result IS NULL THEN NULL ELSE
-                     jsonb_build_object('attempt_id',result->'attempt_id',
-                       'billing_reference',result->'billing_reference',
-                       'meter',result->'meter') END
+            UPDATE organization_work SET candidates=NULL
              WHERE version_id=:v
         """),
             args,
         )
     elif part == "derivatives":
+        await db.execute(
+            text("""
+            UPDATE organization_action a SET adopted=NULL, cleared_by=:operation
+              FROM organization_work w
+             WHERE w.version_id=:v AND a.work=w.id AND a.adopted IS NOT NULL
+        """),
+            dict(v=edition, operation=operation),
+        )
         await db.execute(
             text("""
             UPDATE user_data_rendition SET detail='{}' WHERE version_id=:v

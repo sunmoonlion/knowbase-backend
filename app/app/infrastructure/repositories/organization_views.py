@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,6 +77,44 @@ def metered(result: Result) -> OrganizationUsage:
     return OrganizationUsage.model_validate(
         result.model_dump(include=set(OrganizationUsage.model_fields))
     )
+
+
+async def reading_bills(
+    db: AsyncSession, owner: str, receipts: list[UUID]
+) -> dict[UUID, dict[str, str]]:
+    """Only a confirmed charge on the original personal turn is navigable."""
+    if not receipts:
+        return {}
+    rows = await db.execute(
+        text("""
+        SELECT w.read_id,w.id,w.task_id,w.setting,w.result
+        FROM organization_work w
+        JOIN user_data_read r ON r.id=w.read_id AND r.beneficiary=w.owner
+        JOIN user_data_version v ON v.id=w.version_id AND v.item_id=r.item_id
+          AND v.version_no=r.version_no AND v.sha256=r.sha256
+        WHERE w.owner=:owner AND w.read_id=ANY(CAST(:ids AS uuid[]))
+          AND r.reading->>'operation'=w.id::text AND r.reading->>'task'=w.task_id::text
+          AND w.result->>'billing_reference' IS NOT NULL
+        """),
+        dict(owner=owner, ids=receipts),
+    )
+    bills: dict[UUID, dict[str, str]] = {}
+    for receipt_id, operation, task, setting_no, raw in rows:
+        try:
+            usage = OrganizationUsage.model_validate(raw)
+        except ValidationError:
+            # A cleared or inconsistent receipt cannot establish a charge.
+            continue
+        if (
+            usage.operation_id == operation
+            and usage.task_id == task
+            and usage.revision == (setting_no or 0)
+            and usage.billing_reference
+        ):
+            bills[receipt_id] = dict(
+                currency=usage.currency, billing_reference=str(usage.billing_reference)
+            )
+    return bills
 
 
 async def _one(db: AsyncSession, owner: str, row: RowMapping, detail: bool) -> Work:
