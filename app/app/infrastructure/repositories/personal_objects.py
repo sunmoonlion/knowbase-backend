@@ -14,6 +14,7 @@ from app.domain.object_identities import Term
 from app.domain.semantic_catalog import fingerprint
 from app.domain.user_data import conflict, refused
 from app.infrastructure.repositories import object_access as access
+from app.infrastructure.repositories import personal_relations as relations
 from app.infrastructure.repositories import personal_sources as sources
 from app.infrastructure.repositories.library_search import lock_materials, page_window
 from app.infrastructure.repositories.object_evidence import identify
@@ -32,6 +33,11 @@ class Event(p.Receipt):
     domain: str | None
     role: p.Role | None
     term: Term | None
+    subject: UUID | None
+    origin: UUID | None
+    predicate: str | None
+    rule: UUID | None
+    connection: p.Connection | None = None
 
 
 async def current(
@@ -41,7 +47,8 @@ async def current(
         text("""
         SELECT DISTINCT ON(candidate) operation,candidate,revision,action,
                recorded,edition,
-               proof,reason,manual,authority,identity,domain,role,term
+               proof,reason,manual,authority,identity,domain,role,term,
+               subject,origin,predicate,rule
           FROM graph_personal_event
          WHERE owner=:owner AND edition=ANY(CAST(:ids AS uuid[]))
          ORDER BY candidate,revision DESC
@@ -74,6 +81,12 @@ def _entry(
             state = "removed"
         elif stale or event.proof != proof:
             state = "changed"
+        elif event.action == "connect":
+            if event.connection and event.authority:
+                target, term = catalog[event.authority].obj, event.term
+                state = "linked"
+            else:
+                state = "changed"
         elif event.authority:
             item = catalog.get(event.authority)
             if item and (item.obj.domain, item.obj.identity) == (
@@ -87,6 +100,7 @@ def _entry(
         else:
             state = "excluded" if event.action == "exclude" else "pending"
     return p.Entry(
+        connection=event.connection if event and state == "linked" else None,
         reason=event.reason
         if event and not stale and event.proof == proof and state != "changed"
         else None,
@@ -173,6 +187,11 @@ def _entries(
                     str(hint.rule),
                     str(identity),
                     *(
+                        [hint.citation.pair.left, hint.citation.pair.right]
+                        if hint.citation and hint.citation.pair
+                        else []
+                    ),
+                    *(
                         [str(hint.citation.work), hint.citation.position]
                         if hint.citation
                         else []
@@ -194,15 +213,20 @@ async def _view(
     rules: dict[str, sources.Rule],
     pin: p.Pin | None,
     *,
+    at: datetime | None = None,
     lock: bool = False,
 ) -> tuple[p.Sheet | None, list[p.Entry]]:
     files = await sources.files(db, owner, pin)
     events = await current(db, owner, list(files))
     quotes = await sources.suggestions(db, owner, set(files), lock=lock)
     wanted = {e.authority for e in events.values() if e.authority}
+    wanted.update(e.origin for e in events.values() if e.origin)
     values = {f.subject for f in files.values() if f.subject}
     values.update(
-        s.value for suggestions in quotes.values() for s in suggestions.values()
+        s.value
+        for suggestions in quotes.values()
+        for s in suggestions.values()
+        if not s.citation.pair
     )
     for file in files.values():
         if file.original:
@@ -215,6 +239,23 @@ async def _view(
         if wanted or values
         else {}
     )
+    for key, event in events.items():
+        if event.action == "connect":
+            assert event.domain and event.rule and event.predicate
+            assert event.origin and event.subject and event.authority and event.identity
+            edge = await relations.visible(
+                db,
+                rules,
+                catalog,
+                event.domain,
+                event.rule,
+                event.predicate,
+                event.origin,
+                event.subject,
+                event.authority,
+                event.identity,
+            )
+            events[key] = event.model_copy(update={"connection": edge})
     names = sorted(catalog.values(), key=lambda n: n.obj.authority)
     entries: list[p.Entry] = []
     for file in files.values():
@@ -237,7 +278,26 @@ async def _view(
                 stale=not event.manual,
             )
         )
-    return next(iter(files.values())).sheet if pin else None, entries
+    if at:
+        entries = [
+            r
+            for r in entries
+            if r.term
+            and r.term.ending != "unknown"
+            and r.term.since <= at
+            and (not r.term.until or at < r.term.until)
+        ]
+    entries = await relations.conflicts(db, entries, at)
+    if not pin:
+        return None, entries
+    current_sheet = next(
+        f.sheet
+        for f in files.values()
+        if (f.sheet.material, f.sheet.version) == (pin.material, pin.version)
+    )
+    return current_sheet, [
+        e for e in entries if e.sheet.edition == current_sheet.edition
+    ]
 
 
 async def board(
@@ -252,7 +312,7 @@ async def board(
     work: UUID | None,
     position: int | None,
 ) -> p.Page:
-    sheet, rows = await _view(db, owner, await sources.policies(db, public), pin)
+    sheet, rows = await _view(db, owner, await sources.policies(db, public), pin, at=at)
     if work:
         rows = [
             r
@@ -265,14 +325,13 @@ async def board(
     items = [
         r
         for r in rows
-        if (not pending or r.state in ("pending", "changed"))
-        and (not identity or r.target and r.target.identity == identity)
+        if (not pending or r.state in ("pending", "changed", "conflict"))
         and (
-            not at
-            or r.term
-            and r.term.ending != "unknown"
-            and r.term.since <= at
-            and (not r.term.until or at < r.term.until)
+            not identity
+            or r.target
+            and r.target.identity == identity
+            or r.connection
+            and r.connection.origin.identity == identity
         )
     ]
     items.sort(key=lambda r: (-r.sheet.updated.timestamp(), r.candidate))
@@ -295,17 +354,45 @@ async def board(
 
 
 async def options(
-    db: AsyncSession, owner: str, public: bool, q: str, cursor: str | None
+    db: AsyncSession,
+    owner: str,
+    public: bool,
+    q: str,
+    cursor: str | None,
+    rule: UUID | None,
+    predicate: str | None,
+    side: str | None,
 ) -> p.Options:
     rules = await sources.policies(db, public)
     active = {domain: r for domain, r in rules.items() if r.active}
+    required = None
+    if rule or predicate or side:
+        domain = next((d for d, r in active.items() if r.operation == rule), None)
+        if not domain or not predicate or not side:
+            raise NotFoundError()
+        config = active[domain].rule
+        edge = relations.kinds(domain, active[domain].operation, config).get(predicate)
+        if not edge:
+            raise NotFoundError()
+        required = (domain, config, edge.source if side == "source" else edge.target)
+        active = {domain: active[domain]}
     found = await sources.names(db, owner, active, set(), set(), q=q)
+    if required:
+        domain, config, entity = required
+        found = {
+            k: n
+            for k, n in found.items()
+            if relations.entity(n.obj, domain, config) == entity
+        }
     items = sorted(
         (v.obj for v in found.values()),
         key=lambda i: (i.identifier != q, i.label, i.identity, i.authority),
     )
     start, more = page_window(
-        [owner, q, [str(i.authority) for i in items]], len(items), _LIMIT, cursor
+        [owner, q, str(rule), predicate, side, [str(i.authority) for i in items]],
+        len(items),
+        _LIMIT,
+        cursor,
     )
     return p.Options(items=items[start : start + _LIMIT], next_cursor=more)
 
@@ -335,11 +422,15 @@ def _verify(cmd: p.Command, sheet: p.Sheet, entry: p.Entry | None) -> None:
             entry.state == "changed"
             and cmd.action != "unlink"
             or cmd.action == "unlink"
-            and entry.state not in ("linked", "automatic", "changed")
+            and entry.state not in ("linked", "automatic", "changed", "conflict")
             or cmd.action in ("defer", "exclude")
             and entry.state != "pending"
         ):
             raise conflict("personal_state", "Check the current decision")
+        if not isinstance(cmd, p.Mark) and isinstance(cmd, p.Connect) != (
+            entry.clue.field == "relation"
+        ):
+            raise refused("personal_kind", "Use the decision for this kind of evidence")
         if entry.clue.citation and not cmd.reason:
             raise refused("reason_required", "Explain the decision on this suggestion")
     elif cmd.expected or cmd.digest != sheet.digest:
@@ -353,10 +444,16 @@ async def decide(
     await access.lock(db, "personal:" + owner, cmd.operation)
     if await access.seen(db, cmd.operation, request):
         return await receipt(db, owner, cmd.operation)
+    scope = (
+        cmd.domain
+        if isinstance(cmd, p.Connect)
+        else cmd.target.domain
+        if isinstance(cmd, p.Link)
+        else None
+    )
+    if scope:
+        await access.lock(db, scope, cmd.operation)
     rules = await sources.policies(db, public)
-    if isinstance(cmd, p.Link) and cmd.target.domain:
-        await access.lock(db, cmd.target.domain, cmd.operation)
-        rules = await sources.policies(db, public)
     await lock_person(db, owner)
     if not await lock_materials(db, owner, [(cmd.material, cmd.version)]):
         raise NotFoundError()
@@ -366,7 +463,15 @@ async def decide(
     entry = next((r for r in entries if r.candidate == cmd.candidate), None)
     _verify(cmd, sheet, entry)
     identity = authority = domain = None
-    if isinstance(cmd, p.Link):
+    edge = cmd if isinstance(cmd, p.Connect) else None
+    if edge:
+        await relations.check(db, owner, rules, edge)
+        identity, authority, domain = (
+            edge.target.identity,
+            edge.target.authority,
+            edge.domain,
+        )
+    elif isinstance(cmd, p.Link):
         target = cmd.target
         domain = target.domain
         if domain and (domain not in rules or not rules[domain].active):
@@ -409,13 +514,14 @@ async def decide(
         INSERT INTO graph_personal_event
             (operation,owner,edition,candidate,revision,action,
                 request,proof,manual,identity,authority,domain,label,entity,
-                role,term,work,position,suggestion,reason)
+                role,term,work,position,suggestion,reason,
+                subject,origin,rule,predicate)
         VALUES (:op,:owner,:edition,:candidate,:revision,:action,:req,:proof,
                 COALESCE((SELECT manual FROM graph_personal_event
                        WHERE owner=:owner AND candidate=:candidate AND revision=1),
                        :manual),:identity,
                 :authority,:domain,:label,:entity,:role,CAST(:term AS jsonb),
-                :work,:position,:suggestion,:reason)
+                :work,:position,:suggestion,:reason,:subject,:origin,:rule,:predicate)
     """),
         dict(
             op=cmd.operation,
@@ -425,6 +531,10 @@ async def decide(
             revision=cmd.expected + 1,
             action=cmd.action,
             req=request,
+            subject=edge.source.identity if edge else None,
+            origin=edge.source.authority if edge else None,
+            rule=edge.rule if edge else None,
+            predicate=edge.predicate if edge else None,
             work=quote.work if quote else None,
             position=quote.position if quote else None,
             suggestion=sources.stamp(entry.clue.value, quote)
@@ -440,7 +550,7 @@ async def decide(
             entity=cmd.entity if isinstance(cmd, p.Create) else None,
             role=cmd.role if isinstance(cmd, p.Attach) else None,
             term=json.dumps(cmd.term.model_dump(mode="json"))
-            if isinstance(cmd, p.Attach)
+            if isinstance(cmd, (p.Attach, p.Connect))
             else None,
         ),
     )

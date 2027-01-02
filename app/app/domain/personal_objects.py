@@ -13,8 +13,10 @@ from app.domain.original_evidence import Token
 from app.domain.verification import Digest
 
 Role = Literal["about", "mentions", "source"]
-Action = Literal["link", "create", "exclude", "defer", "unlink"]
-State = Literal["pending", "automatic", "linked", "excluded", "removed", "changed"]
+Action = Literal["link", "create", "connect", "exclude", "defer", "unlink"]
+State = Literal[
+    "conflict", "pending", "automatic", "linked", "excluded", "removed", "changed"
+]
 
 
 class Target(Record):
@@ -51,7 +53,32 @@ class Sheet(Pin):
     digest: Digest
 
 
+class Pair(Record):
+    left: str
+    right: str
+
+
+class Predicate(Record):
+    domain: Code
+    rule: UUID
+    predicate: Code
+    label: Token
+    zone: str
+    source: Code
+    target: Code
+    source_label: Token
+    target_label: Token
+    exclusive: bool
+    since: datetime
+    until: datetime | None
+
+
+class Connection(Predicate):
+    origin: Object
+
+
 class Citation(Fixed):
+    pair: Pair | None = Field(default=None, exclude_if=lambda v: v is None)
     work: UUID
     position: int = Field(ge=0, le=23)
     read: UUID
@@ -81,6 +108,7 @@ class Receipt(Record):
 
 
 class Entry(Record):
+    connection: Connection | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: Reason | None = Field(default=None, exclude_if=lambda v: v is None)
     sheet: Sheet
     candidate: UUID
@@ -124,9 +152,20 @@ class Create(Attach):
     entity: Token
 
 
+class Connect(Decision):
+    action: Literal["connect"]
+    candidate: UUID
+    term: Term
+    domain: Code
+    rule: UUID
+    predicate: Code
+    source: Target
+    target: Target
+
+
 class Mark(Decision):
     candidate: UUID
     action: Literal["exclude", "defer", "unlink"]
 
 
-Command = Annotated[Link | Create | Mark, Field(discriminator="action")]
+Command = Annotated[Link | Create | Connect | Mark, Field(discriminator="action")]

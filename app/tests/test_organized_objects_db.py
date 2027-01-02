@@ -23,12 +23,12 @@ from web_transfer import upload_entry
 from app.infrastructure.repositories import organization_actions
 
 
-async def ready(db, api, monkeypatch):
+async def ready(db, api, monkeypatch, **kwargs):
     client, _, _ = api
-    order, task, request = await start_manual(db, api, monkeypatch)
+    order, task, request = await start_manual(db, api, monkeypatch, **kwargs)
     await read(client, request)
     organization_answer(monkeypatch, order, task)
-    await due(db)
+    await due(db, order.operation_id)
     await pump(db)
     return await latest(client, str(order.operation_id))
 
@@ -109,7 +109,7 @@ async def test_edit_only_invalidates_its_own_evidence_and_dependent_names(
     client, _, services = api
     work = await ready(db, api, monkeypatch)
     route = dict(material=work["material"], version=1, work=work["id"], position=1)
-    for pos in (0, 2, 3):
+    for pos in (0, 2):
         assert (
             await client.get(PERSONAL, params=dict(route, position=pos))
         ).status_code == 404
@@ -165,7 +165,11 @@ async def test_edit_only_invalidates_its_own_evidence_and_dependent_names(
 async def test_discard_during_review_closes_queued_confirmation(api, db, monkeypatch):
     client, _, _ = api
     work = await ready(db, api, monkeypatch)
-    (entry,) = (await board(client, pending=True))["items"]
+    (entry,) = (
+        r
+        for r in (await board(client, pending=True))["items"]
+        if r["clue"]["field"] == "entity"
+    )
     count = await sql(db, "SELECT count(*) FROM outbox_message")
     entered = asyncio.Event()
     resume = asyncio.Event()
@@ -199,7 +203,8 @@ async def test_discard_during_review_closes_queued_confirmation(api, db, monkeyp
         resume.set()
         await task
         assert (await confirm).status_code == 409
-    assert not (await board(client))["items"]
+    (remaining,) = (await board(client))["items"]
+    assert remaining["clue"]["field"] == "relation" and remaining["revision"] == 0
     assert await sql(db, "SELECT count(*) FROM outbox_message") == count
     assert not await sql(db, "SELECT count(*) FROM graph_personal_event")
     assert not await sql(db, "SELECT count(*) FROM graph_operation")
@@ -209,7 +214,11 @@ async def test_discard_during_review_closes_queued_confirmation(api, db, monkeyp
 async def test_other_excerpt_cannot_supply_a_matching_line(api, db, monkeypatch):
     client, _, _ = api
     work = await ready(db, api, monkeypatch)
-    (entry,) = (await board(client, pending=True))["items"]
+    (entry,) = (
+        r
+        for r in (await board(client, pending=True))["items"]
+        if r["clue"]["field"] == "entity"
+    )
     await sql(
         db,
         """

@@ -236,11 +236,12 @@ def report(order, task, *, state="queued", items=None):
     )
 
 
-async def due(db):
+async def due(db, work=None):
     await sql(
         db,
         "UPDATE organization_work SET next_check=clock_timestamp() "
-        "WHERE next_check IS NOT NULL",
+        "WHERE next_check IS NOT NULL AND (CAST(:work AS uuid) IS NULL OR id=:work)",
+        work=work,
     )
 
 
@@ -339,14 +340,17 @@ async def test_no_release_after_withdrawal_before_dispatch_or_after_source_loss(
     assert await sql(db, "SELECT sum(held) FROM organization_work") == 0
 
 
-async def start_manual(db, api, monkeypatch):
+async def start_manual(db, api, monkeypatch, *, selection=None):
     from types import SimpleNamespace
 
     from app.interfaces.endpoints import organization
 
     client, who, _ = api
-    await personal(db, api, monkeypatch)
-    choice = await approved(client, await selected(api))
+    if selection is None:
+        await personal(db, api, monkeypatch)
+        selection = await selected(api)
+        api[2].api.include_router(organization.internal, prefix="/api")
+    choice = await approved(client, selection)
     receipt = await act(client, choice)
     task = uuid4()
     posted = []
@@ -359,7 +363,6 @@ async def start_manual(db, api, monkeypatch):
     await asyncio.gather(pump(db), pump(db))
     assert len(posted) == 1
     assert (await latest(client, receipt["work"]))["state"] == "pending"
-    api[2].api.include_router(organization.internal, prefix="/api")
     api[2].api.dependency_overrides[organization.require_organization_service] = (
         lambda: SimpleNamespace(caller=who["service"])
     )

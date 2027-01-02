@@ -19,6 +19,7 @@ from app.infrastructure.repositories import (
     object_graph,
     object_public,
     personal_objects,
+    personal_relations,
 )
 from app.infrastructure.repositories.evidence_fields import piece
 from app.infrastructure.security.public_access import public_gate
@@ -219,15 +220,23 @@ async def personal_links(
     )
 
 
+@router.get("/personal/predicates")
+async def personal_predicates(user: User, db: DB) -> list[p.Predicate]:
+    return await personal_relations.choices(db, visible(user))
+
+
 @router.get("/personal/objects")
 async def link_choices(
     user: User,
     db: DB,
+    rule: UUID | None = None,
+    predicate: Code | None = None,
+    side: Literal["source", "target"] | None = None,
     q: Annotated[str, Query(max_length=200)] = "",
     cursor: Cursor | None = None,
 ) -> p.Options:
     return await personal_objects.options(
-        db, user.subject, visible(user), q.strip(), cursor
+        db, user.subject, visible(user), q.strip(), cursor, rule, predicate, side
     )
 
 

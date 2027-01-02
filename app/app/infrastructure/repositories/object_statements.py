@@ -92,11 +92,21 @@ async def involved(
 
 
 async def related(
-    db: AsyncSession, domain: str, value: g.Statement, *, lock: bool
+    db: AsyncSession,
+    domain: str,
+    value: g.Statement,
+    *,
+    lock: bool,
+    public: bool = False,
+    at: datetime | None = None,
 ) -> list[UUID]:
     if not value.target:
         return []
-    row = (await graph.summary(db, domain, graph.names(domain, lock=lock), lock=lock)).c
+    row = (
+        await graph.summary(
+            db, domain, graph.names(domain, lock=lock), at=at, lock=lock, public=public
+        )
+    ).c
     query = select(row.assertion).where(
         row.subject == value.subject,
         row.predicate == value.predicate,
@@ -176,8 +186,8 @@ async def detail(
     )
 
 
-async def classify(
-    db: AsyncSession, domain: str, claim: g.Statement, config: rules.Rule
+def classify_as(
+    claim: g.Statement, config: rules.Rule, entities: dict[UUID, str]
 ) -> tuple[str, bool]:
     if claim.since < config.since or (
         config.until and (not claim.until or claim.until > config.until)
@@ -187,19 +197,6 @@ async def classify(
         )
     if not claim.aligned(ZoneInfo(config.zone)):
         raise conflict("object_date_precision", "Align the claim to its business time")
-    entities = dict(
-        (
-            await db.execute(
-                text("""
-        SELECT id,entity FROM graph_identity WHERE domain=:domain
-          AND (id=:a OR id=:b)
-    """),
-                dict(domain=domain, a=claim.subject, b=claim.target),
-            )
-        )
-        .tuples()
-        .all()
-    )
     if claim.target:
         for r in config.relations:
             if (
@@ -218,6 +215,25 @@ async def classify(
             ):
                 return attr.name, False
     raise conflict("object_type_changed", "Check the class, value and direction")
+
+
+async def classify(
+    db: AsyncSession, domain: str, claim: g.Statement, config: rules.Rule
+) -> tuple[str, bool]:
+    entities = dict(
+        (
+            await db.execute(
+                text("""
+        SELECT id,entity FROM graph_identity WHERE domain=:domain
+          AND (id=:a OR id=:b)
+    """),
+                dict(domain=domain, a=claim.subject, b=claim.target),
+            )
+        )
+        .tuples()
+        .all()
+    )
+    return classify_as(claim, config, entities)
 
 
 async def preview(

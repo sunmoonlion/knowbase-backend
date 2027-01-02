@@ -90,8 +90,21 @@ async def files(db: AsyncSession, owner: str, pin: p.Pin | None) -> dict[UUID, F
         .order_by(Version.id, Holding.created_at, Holding.id)
     )
     if pin:
+        # A second authorized edition can conflict with the requested one.
+        # Only fetch the same owner's assertions on the same subject and predicate.
+        related = text("""
+            SELECT b.edition FROM graph_personal_event a
+            JOIN user_data_version v ON v.id=a.edition
+            JOIN graph_personal_event b ON b.owner=a.owner AND b.subject=a.subject
+              AND b.domain=a.domain AND b.predicate=a.predicate AND b.action='connect'
+            WHERE a.owner=:actor AND a.action='connect' AND v.item_id=:material
+              AND v.version_no=:version
+        """).bindparams(actor=owner, material=pin.material, version=pin.version)
         query = query.where(
-            Version.item_id == pin.material, Version.version_no == pin.version
+            or_(
+                (Version.item_id == pin.material) & (Version.version_no == pin.version),
+                Version.id.in_(related),
+            )
         )
     result = {}
     for row in await db.execute(query):
@@ -129,7 +142,10 @@ async def files(db: AsyncSession, owner: str, pin: p.Pin | None) -> dict[UUID, F
             row.end if original else row.period_end if current else None,
             original,
         )
-    if pin and not result:
+    if pin and not any(
+        (f.sheet.material, f.sheet.version) == (pin.material, pin.version)
+        for f in result.values()
+    ):
         raise NotFoundError()
     return result
 
@@ -230,11 +246,14 @@ async def suggestions(
         edits = {d.position: d.adopted for d in release.decisions}
         for position, original in enumerate(release.candidates.items):
             item = edits.get(position, original)
-            if not item or item.kind != "entity":
+            if not item or item.kind not in ("entity", "relation"):
                 continue
             result[row["version_id"]][row["id"], position] = Suggestion(
                 item.value,
                 p.Citation(
+                    pair=p.Pair(left=item.left, right=item.right)
+                    if item.left and item.right
+                    else None,
                     work=row["id"],
                     position=position,
                     read=row["read_id"],
@@ -370,7 +389,9 @@ def hints(
         ]
 
     result = [
-        Hint("entity", s.value, None, matches(s.value), None, False, s.citation)
+        Hint("relation", s.value, None, [], None, False, s.citation)
+        if s.citation.pair
+        else Hint("entity", s.value, None, matches(s.value), None, False, s.citation)
         for s in proposed.values()
     ]
     if original:
