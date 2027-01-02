@@ -99,6 +99,7 @@ async def test_first_disclosure_and_latest_pick_different_reports(world):
 async def test_missing_periods_go_to_knowfeed_and_the_key_carries_no_channel(world):
     await report_with_facts(world, 2024, {2024: 120, 2023: 98})
     result = await world.resolve([need()])
+    assert by_year(result)[2023].status == "to_confirm"
     item = by_year(result)[2025]
     assert (item.status, item.reason) == ("to_confirm", "facts_missing")
     key = item.key.as_dict()
@@ -118,6 +119,7 @@ async def test_missing_periods_go_to_knowfeed_and_the_key_carries_no_channel(wor
         [{"key": key, "need_key": "revenue"}],
         {},
         resolution_id=result.id,
+        revision=result.revision,
     )
     assert branches == [{"item_id": "c1", "branch": "supply"}]
     assert confirmation.items[0]["reading"] == "table"
@@ -138,3 +140,48 @@ async def test_the_stored_list_reads_back_with_facts_keys(world):
     assert isinstance(stored.needs[0], FactNeed)
     assert stored.contract_version == CONTRACT_VERSION
     assert [i.status for i in stored.items] == [i.status for i in result.items]
+
+
+async def test_a_different_kind_of_document_is_not_a_missing_statement(world):
+    from display_support import set_display
+    from intake_support import place_file
+
+    from app.domain.user_library import Description
+
+    other, _ = await place_file(
+        world.db,
+        world.lib,
+        ALICE,
+        "prices.csv",
+        b"date,value\n20251231,3\n",
+        description=Description(
+            subject=MAOTAI,
+            doc_type="statistical_data",
+            period_start=date(2025, 1, 1),
+            period_end=date(2025, 12, 31),
+            disclosed_on=date(2026, 1, 3),
+        ),
+        confirm=True,
+    )
+    await set_display(world.lib, ALICE, other.id, "knowbench")
+    item = by_year(await world.resolve([need()]))[2025]
+    assert item.status == "to_confirm" and not item.candidates
+
+
+async def test_a_missing_original_reading_is_not_silently_replaced_by_a_comparison(
+    world,
+):
+    original, _ = await world.report(ALICE, 2023)
+    later = await report_with_facts(world, 2024, {2024: 110, 2023: 98})
+    first = by_year(await world.resolve([need()]))[2023]
+    assert first.status == "awaiting_reading" and not first.chosen
+    assert [c.material_id for c in first.candidates] == [original.id]
+    latest = by_year(await world.resolve([need(disclosure="latest")]))[2023]
+    assert [c.material_id for c in latest.chosen] == [later.id]
+
+
+async def test_missing_one_of_two_fields_stays_with_the_approved_table(world):
+    await report_with_facts(world, 2025, {2025: 122})
+    item = by_year(await world.resolve([need(codes=(REVENUE, "IS.COST"))]))[2025]
+    assert item.status == "awaiting_reading" and not item.chosen
+    assert [c.rendition_kind for c in item.candidates] == ["table"]

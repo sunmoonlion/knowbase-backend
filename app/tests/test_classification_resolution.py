@@ -71,6 +71,7 @@ async def test_original_confirmation_survives_rename_but_not_withdrawal(
         [item],
         {},
         resolution_id=original.id,
+        revision=original.revision,
         task_ref="pinned",
     )
 
@@ -103,6 +104,7 @@ async def test_same_need_name_does_not_extend_original_authorization(world):
         [{"key": original.items[0].key.as_dict(), "need_key": bank.key}],
         {},
         resolution_id=original.id,
+        revision=original.revision,
         task_ref="same-name",
     )
     changed = await world.resolver.revise_needs(
@@ -111,4 +113,4 @@ async def test_same_need_name_does_not_extend_original_authorization(world):
     _, eligible = await world.resolver.confirmed_for_run(
         "knowbench", ALICE, confirm.id, "same-name", original.id, changed.revision
     )
-    assert bank.key not in eligible
+    assert bank.key not in {key for key, _ in eligible}

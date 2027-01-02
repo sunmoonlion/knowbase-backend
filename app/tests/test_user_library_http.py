@@ -13,7 +13,12 @@ from fastapi import FastAPI
 from intake_support import place_file
 from original_sample import header, report_origin
 from reading_support import choose, incoming
+from standard_staff_stub import registry as registry
+from test_classification_admin import editor as editor
+from test_drop_legacy_data_db import refuses_downgrade
 from test_durable_delivery_db import db as db
+from test_public_originals_db import market_rule as market_rule
+from test_public_originals_db import observed_report
 from test_user_data import CSV, Clock, MemoryObjects
 from web_transfer import append_entry, create_file, upload_entry
 
@@ -767,7 +772,9 @@ async def test_knowlab_platform_grants_end_with_the_process(api):
     assert (await client.get(f"{BASE}/platform-consents/test/t-9")).json() == []
 
 
-async def test_resolve_confirm_and_knowfeed_checks(api):
+async def test_resolve_confirm_and_knowfeed_checks(api, db):
+    from test_durable_delivery_db import sql
+
     """块 2：按描述查、解析、确认、knowfeed 核确认、偏好只读。"""
     client, state = api
     await choose_display(state["library"], "alice")
@@ -823,14 +830,18 @@ async def test_resolve_confirm_and_knowfeed_checks(api):
     again = await client.get(f"{BASE}/resolutions/{body['resolution_id']}")
     assert again.json()["revision"] == 1
 
+    approval = {
+        "kind": "description",
+        "resolution_id": body["resolution_id"],
+        "items": [{"key": body["items"][1]["key"], "need_key": "annual"}],
+        "supply": {"prematch": "ok"},
+    }
+    for change in ({}, {"revision": True}, {"resolution_id": None, "revision": 1}):
+        bad = await client.post(f"{BASE}/confirmations", json={**approval, **change})
+        assert bad.status_code == 422
+        assert await sql(db, "select count(*) from user_data_confirmation") == 0
     confirmed = await client.post(
-        f"{BASE}/confirmations",
-        json={
-            "kind": "description",
-            "resolution_id": body["resolution_id"],
-            "items": [{"key": body["items"][1]["key"], "need_key": "annual"}],
-            "supply": {"prematch": "ok"},
-        },
+        f"{BASE}/confirmations", json={**approval, "revision": body["revision"]}
     )
     assert confirmed.status_code == 201, confirmed.text
     confirmation_id = confirmed.json()["confirmation_id"]
@@ -985,7 +996,7 @@ async def _table_grant(api):
             f"{BASE}/service/public-originals",
             params=params,
             content=b"%PDF-1.7\nreport",
-            headers=header(report_origin()),
+            headers=header(observed_report()),
         )
     ).json()
     order = incoming(made["material_id"], 1, report_origin(), "table")
@@ -1046,7 +1057,9 @@ async def test_facts_use_authorized_mapping(api, db, scenario):
         assert await sql(db, "select value from user_data_fact") == 15000000
 
 
-async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(api):
+async def test_facts_written_by_knowfeed_and_queried_by_run_and_market(
+    market_rule, api
+):
     """KnowFeed 交原文，KnowBase 对照获准规则换算，按运行与市场查。"""
     client, state = api
     made, order, path = await _table_grant(api)
@@ -1437,3 +1450,142 @@ async def test_unknown_identity_rule_keeps_evidence_without_admitting_the_file(a
         "user_data_run_grant",
     ]:
         assert await sql(db, f"select count(*) from {table}") == 0
+
+
+async def prepared_edition(api, app="knowbench"):
+    client, state = api
+    state["owner"] = Owner("alice", app)
+    mid = (
+        await upload_entry(
+            client,
+            "scope.csv",
+            subject="600519.SH",
+            doc_type="statistical_data",
+            confirm=True,
+        )
+    )["material"]["material_id"]
+    await set_display(state["library"], "alice", mid, app)
+    request = {
+        "consumer": "expert:sample@1",
+        "contract_version": "data-request/v1",
+        "task_ref": "knowbench:task:b707b39a-8781-4503-84fb-5e04163dd226",
+        "needs": [
+            {
+                "key": "source",
+                "name": "统计原表",
+                "subject": "600519.SH",
+                "doc_type": "statistical_data",
+                "formats": ["csv"],
+                "period": {"kind": "none"},
+            }
+        ],
+        "params": {"task_date": "2026-10-27"},
+    }
+    posted = await client.post(f"{BASE}/resolutions", json=request)
+    assert posted.status_code == 201, posted.text
+    created = posted.json()
+    assert created["items"][0]["status"] == "resolved", created
+    return mid, request, created
+
+
+async def test_verification_reopens_one_revision_only_for_the_right_person(api):
+    client, state = api
+    mid, request, created = await prepared_edition(api)
+    root = "/api/web/v1/library"
+    ref = created["resolution_id"] + ".1.0"
+    index = f"{root}/materials/{mid}/versions/1/verifications"
+    address = f"{root}/verifications/{ref}"
+    response = await client.get(address)
+    assert response.status_code == 200, response.text
+    assert "no-store" in response.headers["cache-control"]
+    data = response.json()
+    assert data["reference"] == ref and data["task_ref"] == request["task_ref"]
+    assert data["status"] == "resolved" and data["name"] == "统计原表"
+    [choice] = data["editions"]
+    assert choice["material_id"] == mid and choice["version_no"] == 1
+    assert choice["finding"]["reason"] == "display" and choice["prior"] is None
+    assert (await client.get(index)).json()["entries"][0]["reference"] == ref
+    for path in (address[:-1] + "1", address[:-3] + "2.0", index.replace("/1/", "/2/")):
+        assert (await client.get(path)).status_code == 404
+    state["owner"] = Owner("bob", "knowbench")
+    for path in (address, index):
+        assert (await client.get(path)).status_code == 404
+    state["owner"] = Owner("alice", "knowbench")
+    await set_display(state["library"], "alice", mid, "knowbench", visible=False)
+    unavailable = await client.get(address)
+    assert unavailable.status_code == 404 and mid not in unavailable.text
+    assert (await client.get(index)).json()["entries"] == []
+    assert (await client.post(address)).status_code == 405
+
+
+@pytest.mark.parametrize("app", ["knowbench", "knowlab"])
+async def test_assignment_cannot_omit_or_substitute_its_reviewed_edition(
+    api, db, app, monkeypatch
+):
+    import asyncio
+
+    from test_durable_delivery_db import sql
+
+    c, state = api
+    mid, request, created = await prepared_edition(api, app)
+    candidate = created["items"][0]["chosen"][0]
+    service = app == "knowlab"
+    endpoint = BASE + ("/service" if service else "") + "/run-grants"
+    grant = {
+        "process": "test" if service else "delegation",
+        "ref": request["task_ref"],
+        "items": [
+            {
+                "material_id": mid,
+                "version_no": 1,
+                "sha256": candidate["sha256"],
+                "basis": "display",
+                "basis_ref": f"app:{app}",
+            }
+        ],
+    }
+    if service:
+        grant["beneficiary"] = "alice"
+    omitted = await c.post(endpoint, json=grant)
+    assert omitted.status_code == 409, omitted.text
+    selection = {"resolution_id": created["resolution_id"], "revision": 1}
+    wrong = await c.post(
+        endpoint, json={**grant, "ref": "another", "reviewed": selection}
+    )
+    assert wrong.status_code == 403, wrong.text
+    url = f"{BASE}/resolutions/" + selection["resolution_id"] + "/needs"
+    # Revise after the caller has read the grant pins and before the repository
+    # writes either the input set or the grant. The write must recheck the list.
+    grants = state["runs"].runs
+    original_add = grants.add_grant
+    checked, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause(*args, **kwargs):
+        checked.set()
+        await resume.wait()
+        return await original_add(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(grants, "add_grant", pause)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            pending = group.create_task(
+                c.post(endpoint, json={**grant, "reviewed": selection})
+            )
+            await checked.wait()
+            revised = await c.put(url, json={"needs": request["needs"]})
+            resume.set()
+    assert revised.status_code == 201 and revised.json()["revision"] == 2, revised.text
+    assert pending.result().status_code == 409, pending.result().text
+    stale = await c.post(endpoint, json={**grant, "reviewed": selection})
+    assert stale.status_code == 409, stale.text
+    assert await sql(db, "select count(*) from user_data_run_grant") == 0
+    assert await sql(db, "select count(*) from user_data_input_set") == 0
+    accepted = {**selection, "revision": 2}
+    issued = await c.post(endpoint, json={**grant, "reviewed": accepted})
+    assert issued.status_code == 201, issued.text
+    assert issued.json()["reviewed"] == accepted
+    await refuses_downgrade(db, "0091", "preserve reviewed grants")
+    assert await sql(db, "select resolution_revision from user_data_run_grant") == 2
+    state["service"] = "knowbench"
+    receipt = await c.get(BASE + "/run-grants/" + issued.json()["grant_id"])
+    assert receipt.json()["reviewed"] == accepted

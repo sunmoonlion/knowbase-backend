@@ -18,6 +18,7 @@ from datetime import date
 from typing import Literal
 
 from app.domain.chart_of_accounts import CHART
+from app.domain.edition_request import Selection
 from app.domain.user_data import refused
 from app.domain.user_facts import (
     CONSOLIDATIONS,
@@ -58,6 +59,8 @@ class FactNeed:
     disclosure: Disclosure = "first"
     required: bool = True
     description: str = ""
+
+    selection: Selection | None = None
 
     def checked(self) -> FactNeed:
         if not NEED_KEY.fullmatch(self.key):
@@ -105,6 +108,11 @@ class FactNeed:
             "consolidation": self.consolidation,
             "duration": self.duration,
             "disclosure": self.disclosure,
+            **(
+                {"selection": self.selection.model_dump(mode="json", exclude_none=True)}
+                if self.selection
+                else {}
+            ),
             "required": self.required,
             "description": self.description,
         }
@@ -112,6 +120,9 @@ class FactNeed:
 
 def fact_need_from(data: dict[str, object]) -> FactNeed:
     return FactNeed(
+        selection=Selection.model_validate(data["selection"])
+        if data.get("selection") is not None
+        else None,
         key=str(data["key"]),
         name=str(data["name"]),
         subject=str(data["subject"]),

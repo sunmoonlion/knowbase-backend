@@ -20,7 +20,11 @@ from joserfc import jwt
 from joserfc.jwk import ECKey
 from original_sample import report_origin
 from reading_support import incoming
+from standard_staff_stub import registry as registry
+from test_classification_admin import editor as editor
 from test_durable_delivery_db import db as db
+from test_public_originals_db import market_rule as market_rule
+from test_public_originals_db import observed_report
 from test_user_data import CSV, Clock, MemoryObjects
 
 from app.application.services.call_rate import RateLimiter
@@ -153,7 +157,7 @@ class World:
                 period_start=date(2025, 1, 1),
                 period_end=date(2025, 12, 31),
             ),
-            origin=report_origin(),
+            origin=observed_report(),
         )
         if csv:
             return material, version
@@ -264,7 +268,7 @@ async def test_a_run_reads_pinned_inputs_facts_and_evidence_with_sources(
     assert "not an input" in stranger["error"]
 
 
-async def test_market_lookup_and_sessions(world, db, monkeypatch):
+async def test_market_lookup_and_sessions(market_rule, world, db, monkeypatch):
     material, _ = await world.publish()
     ranked = await world.facts(scope="market", codes=["IS.REVENUE"], order="value_desc")
     assert [f["subject"] for f in ranked["facts"]] == ["600519.SH"]
@@ -478,7 +482,7 @@ async def test_text_reading_carries_title_and_date(world):
     assert text["source"]["reading"] == "text/1"
 
 
-async def test_market_scope_goes_through_the_one_gate(db):
+async def test_market_scope_goes_through_the_one_gate(market_rule, db):
     """跨全市场查事实过资格、权限、平台总开关那道门（0047 第 4.4 节，0048）。"""
     world = World(
         db, PublicGate(qualification="listed", qualified=frozenset({"alice"}))

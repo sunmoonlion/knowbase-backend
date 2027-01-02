@@ -4,11 +4,17 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import (
+    ARRAY,
     ColumnElement,
+    Select,
     SQLColumnExpression,
+    Uuid,
+    any_,
     column,
     exists,
     func,
+    literal,
+    select,
     table,
     text,
 )
@@ -16,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.user_data import not_found
 from app.domain.user_runs import InputSet, denied
-from app.infrastructure.models.user_data import ApprovedReading
+from app.infrastructure.models.user_data import ApprovedReading, UserDataRendition
 
 _active = table("edition_limit", column("edition"), column("facet"), column("value"))
 
@@ -44,6 +50,23 @@ def permitted_reading() -> ColumnElement[bool]:
         _active.c.edition == ApprovedReading.version_id,
         _active.c.facet == "reading",
         _active.c.value == ApprovedReading.kind,
+    )
+
+
+def current_readings(
+    versions: list[UUID], kind: str
+) -> Select[tuple[UserDataRendition]]:
+    return (
+        select(UserDataRendition)
+        .join(ApprovedReading)
+        .where(
+            permitted_reading(),
+            ApprovedReading.version_id == any_(literal(versions, type_=ARRAY(Uuid))),
+            ApprovedReading.kind == kind,
+            ApprovedReading.current,
+            UserDataRendition.status == "ready",
+        )
+        .with_for_update(read=True)
     )
 
 

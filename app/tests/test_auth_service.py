@@ -634,6 +634,26 @@ async def test_browser_sessions_last_a_day_without_outliving_provider(
             "/en/library",
         ),
         ("/en/library?correction=x", "/en/library"),
+        (
+            "/en/library?verification=4bdb21a3-b4df-448e-a782-926310765030.4.2",
+            "/en/library?verification=4bdb21a3-b4df-448e-a782-926310765030.4.2",
+        ),
+        (
+            "/en/library?verification=4bdb21a3-b4df-448e-a782-926310765030.4.2&category=all",
+            "/en/library",
+        ),
+        (
+            "/en/library?verification=4bdb21a3-b4df-448e-a782-926310765030.4.2&verification=4bdb21a3-b4df-448e-a782-926310765030.4.2",
+            "/en/library",
+        ),
+        (
+            "/en/library?verification=4bdb21a3-b4df-448e-a782-926310765030.4.200",
+            "/en/library",
+        ),
+        (
+            "/en/library?verification=4bdb21a3-b4df-448e-a782-926310765030.4",
+            "/en/library",
+        ),
         ("/en/library?readingOperation=x", "/en/library"),
         (
             "/en/library?readingOperation=4bdb21a3-b4df-448e-a782-926310765030",

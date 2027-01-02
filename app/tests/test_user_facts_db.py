@@ -6,20 +6,24 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
 from original_sample import report_origin
 from reading_support import incoming
+from standard_staff_stub import registry as registry
+from test_classification_admin import editor as editor
 from test_durable_delivery_db import db as db
+from test_public_originals_db import market_rule as market_rule
+from test_public_originals_db import observed_report
 from test_user_data import Clock, MemoryObjects
 
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_run_service import UserRunService
 from app.domain.processing_order import FACTS_VERSION
 from app.domain.public_access import PublicGate
-from app.domain.user_data import UserDataError
+from app.domain.user_data import Owner, UserDataError
 from app.domain.user_facts import FactQuery, RawFact, StandardFact, check_batch
 from app.domain.user_library import PUBLIC_OWNER, Description
 from app.domain.user_runs import GrantRequestItem, InputPin
@@ -132,7 +136,7 @@ class World:
             f"{subject}-2025.pdf",
             b"%PDF-1.7\n" + subject.encode(),
             report(subject),
-            origin=report_origin(subject),
+            origin=observed_report(subject),
         )
         grant = await self.runs.issue_processing(
             "knowfeed",
@@ -154,7 +158,7 @@ async def refused(work, status: int, code: str) -> None:
     assert (caught.value.status, caught.value.code) == (status, code)
 
 
-async def test_facts_are_a_table_reading_with_quality_recorded(world):
+async def test_facts_are_a_table_reading_with_quality_recorded(market_rule, world):
     material, version, table = await world.publish("600519.SH", 1500, 300, 1300)
     assert (table.kind, table.status, table.rendition_no) == ("table", "ready", 1)
     # The split equation passes. The separately reported total is missing.
@@ -171,7 +175,8 @@ async def test_facts_are_a_table_reading_with_quality_recorded(world):
     assert Decimal(broken.detail["quality"][0]["diff"]) == Decimal(1_000_000)
 
     rows = await world.runs.query_market(
-        ALICE, FactQuery(subjects=("600519.SH",), codes=("IS.REVENUE",))
+        Owner(ALICE, "knowbench"),
+        FactQuery(subjects=("600519.SH",), codes=("IS.REVENUE",)),
     )
     assert [(r.period_end, r.value, r.page, r.unit) for r in rows] == [
         (Y2025, Decimal("15000000.000000"), 88, "元"),
@@ -179,42 +184,46 @@ async def test_facts_are_a_table_reading_with_quality_recorded(world):
     ]
     assert (rows[0].material_id, rows[0].rendition_no) == (material.id, 1)
     raw = await world.runs.query_market(
-        ALICE, FactQuery(layer="raw", subjects=("600519.SH",), labels=("营业成本",))
+        Owner(ALICE, "knowbench"),
+        FactQuery(layer="raw", subjects=("600519.SH",), labels=("营业成本",)),
     )
     assert [(r.label, r.value, r.unit) for r in raw] == [
         ("营业成本", Decimal("300.000000"), "万元")
     ]
 
 
-async def test_market_screening_ranking_and_metrics(world):
+async def test_market_screening_ranking_and_metrics(market_rule, world):
     await world.publish("600519.SH", 1500, 300, 1300)
     await world.publish("000858.SZ", 900, 400, 800)
     await world.publish("000568.SZ", 400, 100, 350)
     ranked = await world.runs.query_market(
-        ALICE, FactQuery(codes=("IS.REVENUE",), period_from=Y2025, order="value_desc")
+        Owner(ALICE, "knowbench"),
+        FactQuery(codes=("IS.REVENUE",), period_from=Y2025, order="value_desc"),
     )
     assert [r.subject for r in ranked] == ["600519.SH", "000858.SZ", "000568.SZ"]
     screened = await world.runs.query_market(
-        ALICE,
+        Owner(ALICE, "knowbench"),
         FactQuery(
             codes=("IS.REVENUE",), period_from=Y2025, value_min=Decimal(5_000_000)
         ),
     )
     assert sorted(r.subject for r in screened) == ["000858.SZ", "600519.SH"]
     margins = await world.runs.query_metric(
-        "gross_margin", FactQuery(period_from=Y2025), subject=ALICE
+        "gross_margin", FactQuery(period_from=Y2025), owner=Owner(ALICE, "knowbench")
     )
     by_subject = {m.subject: m.value for m in margins}
     assert by_subject["600519.SH"] == Decimal("0.8")
     assert by_subject["000568.SZ"] == Decimal("0.75")
     leap = await world.runs.query_metric(
-        "revenue_growth", FactQuery(period_from=date(2024, 2, 29)), subject=ALICE
+        "revenue_growth",
+        FactQuery(period_from=date(2024, 2, 29)),
+        owner=Owner(ALICE, "knowbench"),
     )
     assert any(row.period_end == Y2025 and row.value is not None for row in leap)
     growth = await world.runs.query_metric(
         "revenue_growth",
         FactQuery(subjects=("000858.SZ",), period_from=Y2025),
-        subject=ALICE,
+        owner=Owner(ALICE, "knowbench"),
     )
     assert [(g.period_end, g.value.quantize(Decimal("0.0001"))) for g in growth] == [
         (Y2025, Decimal("0.1250"))
@@ -222,19 +231,24 @@ async def test_market_screening_ranking_and_metrics(world):
     assert {i.period_end for i in growth[0].inputs} == {Y2025, Y2024}
     await refused(
         world.runs.query_market(
-            ALICE, FactQuery(codes=("IS.REVENUE", "IS.COST"), order="value_desc")
+            Owner(ALICE, "knowbench"),
+            FactQuery(codes=("IS.REVENUE", "IS.COST"), order="value_desc"),
         ),
         422,
         "order_invalid",
     )
     await refused(
-        world.runs.query_market(ALICE, FactQuery(codes=("IS.NOPE",))),
+        world.runs.query_market(
+            Owner(ALICE, "knowbench"), FactQuery(codes=("IS.NOPE",))
+        ),
         422,
         "code_invalid",
     )
 
 
-async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
+async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(
+    market_rule, world, monkeypatch
+):
     stock = "600519.SH"
     pins = []
     for correction, profit in enumerate((20, 30)):
@@ -246,7 +260,7 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
             f"report-{correction}.pdf",
             b"%PDF-1.7\n" + str(correction).encode(),
             replace(report(stock), disclosed_on=day),
-            origin=report_origin(stock, correction + 1),
+            origin=observed_report(stock, correction + 1, day),
         )
         grant = await world.runs.issue_processing(
             "knowfeed",
@@ -293,11 +307,13 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
     assert pins[0].material_id == pins[1].material_id
     assert [p.version_no for p in pins] == [1, 2]
     for first, day in ((True, 28), (False, 29)):
-        facts = await world.runs.query_market(ALICE, query, first_release=first)
+        facts = await world.runs.query_market(
+            Owner(ALICE, "knowbench"), query, first_release=first
+        )
         assert {r.disclosed_on for r in facts} == {date(2026, 3, day)}
     for policy, expected in (("first", "0.20"), ("latest", "0.30")):
         result = await world.runs.query_metric(
-            "roe_simple", query, subject=ALICE, disclosure=policy
+            "roe_simple", query, owner=Owner(ALICE, "knowbench"), disclosure=policy
         )
         assert [(row.duration, row.value) for row in result] == [
             ("year", Decimal(expected))
@@ -321,11 +337,31 @@ async def test_roe_and_eps_respect_disclosure_date_and_pinned_reports(world):
     assert [row.value for row in pinned] == [Decimal("0.20")]
     eps = replace(query, codes=("IS.EPS_BASIC",))
     for rows in [
-        await world.runs.query_market(ALICE, eps),
+        await world.runs.query_market(Owner(ALICE, "knowbench"), eps),
         await world.runs.query_facts("knowbench", "runner", ALICE, "pinned-roe", eps),
     ]:
         assert rows
         assert {(row.value, row.unit) for row in rows} == {(Decimal("1.25"), "元/股")}
+
+    # A metric must not select the flow and the closing balance at two
+    # different instants. Advance the isolated clock after the first lookup.
+    prior = world.runs.runs.facts
+
+    async def after_lookup(*args, **kwargs):
+        rows = await prior(*args, **kwargs)
+        world.runs.now.now += timedelta(hours=1)
+        return rows
+
+    monkeypatch.setattr(world.runs.runs, "facts", after_lookup)
+    owner = Owner(ALICE, "knowbench")
+    measured = await world.runs.query_metric("roe_simple", query, owner=owner)
+    assert [row.value for row in measured] == [Decimal("0.20")]
+    await refused(world.runs.query_market(owner, query), 409, "edition_unverified")
+    reference = measured[0].inputs[0]
+    cited = await world.runs.query_market(
+        owner, FactQuery(ids=(reference.ref.split(":")[1],))
+    )
+    assert cited == [reference]
 
 
 async def test_run_scope_reads_only_what_the_grant_pinned(world):
@@ -367,34 +403,44 @@ async def test_run_scope_reads_only_what_the_grant_pinned(world):
     assert [m.value for m in margin if m.period_end == Y2025] == [Decimal("0.8")]
 
 
-async def test_market_queries_follow_the_switch(db):
+async def test_market_queries_follow_the_switch(market_rule, db):
     closed = World(db, gate=PublicGate(enabled=False))
     await refused(
-        closed.runs.query_market(ALICE, FactQuery(codes=("IS.REVENUE",))),
+        closed.runs.query_market(
+            Owner(ALICE, "knowbench"), FactQuery(codes=("IS.REVENUE",))
+        ),
         403,
         "public_access_closed",
     )
     await refused(
-        closed.runs.query_metric("gross_margin", FactQuery(), subject=ALICE),
+        closed.runs.query_metric(
+            "gross_margin", FactQuery(), owner=Owner(ALICE, "knowbench")
+        ),
         403,
         "public_access_closed",
     )
 
 
-async def test_market_queries_need_the_qualification_when_required(db):
+async def test_market_queries_need_the_qualification_when_required(market_rule, db):
     """跨全市场的筛选、排名是资格问题（决定 ⑪）：要资格时只认登记的用户。"""
     world = World(
         db, gate=PublicGate(qualification="listed", qualified=frozenset({ALICE}))
     )
     await world.publish("600519.SH", 1500, 300, 1300)
-    assert await world.runs.query_market(ALICE, FactQuery(codes=("IS.REVENUE",)))
+    assert await world.runs.query_market(
+        Owner(ALICE, "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     await refused(
-        world.runs.query_market(BOB, FactQuery(codes=("IS.REVENUE",))),
+        world.runs.query_market(
+            Owner(BOB, "knowbench"), FactQuery(codes=("IS.REVENUE",))
+        ),
         403,
         "qualification_required",
     )
     await refused(
-        world.runs.query_metric("gross_margin", FactQuery(), subject=BOB),
+        world.runs.query_metric(
+            "gross_margin", FactQuery(), owner=Owner(BOB, "knowbench")
+        ),
         403,
         "qualification_required",
     )

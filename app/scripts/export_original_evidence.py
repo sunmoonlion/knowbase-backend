@@ -17,6 +17,8 @@ from app.domain.processing_order import (
     ProcessingProgress,
     PublicOriginalRead,
     ReferencesRead,
+    RoundAcceptance,
+    RoundDelivery,
     SourceReturn,
 )
 
@@ -49,6 +51,8 @@ def exports() -> Iterator[tuple[Path, str]]:
                 HandoffItem,
                 HandoffResult,
                 SourceReturn,
+                RoundDelivery,
+                RoundAcceptance,
             )
         }
     )

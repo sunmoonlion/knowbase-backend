@@ -323,40 +323,49 @@ async def test_the_user_revises_the_list_before_confirming(world):
 
 
 async def test_reading_must_be_ready(world):
-    material, version = await world.report(ALICE, 2025)
+    from test_durable_delivery_db import sql
+
     need = annual(count=1, reading="text")
+    absent = await world.resolve([need])
+    assert absent.items[0].status == "to_confirm"
+
+    async def confirm(snapshot):
+        return await world.resolver.confirm(
+            ALICE,
+            "knowbench",
+            "description",
+            [{"key": snapshot.items[0].key.as_dict(), "need_key": need.key}],
+            {},
+            resolution_id=snapshot.id,
+            revision=snapshot.revision,
+        )
+
+    prior, branches = await confirm(absent)
+    assert branches == [{"item_id": "c1", "branch": "supply"}]
+    material, version = await world.report(ALICE, 2025)
+    await refused(confirm(absent), 409, "resolution_changed")
     result = await world.resolve([need])
-    assert not result.uploads()
     personal = await world.resolve(
         [annual(count=1, reading="text", sources=("upload",))]
     )
-    assert not personal.uploads()
-    assert (personal.items[0].status, personal.items[0].reason) == (
-        "not_collectable",
-        "reading_missing",
-    )
-    assert (result.items[0].status, result.items[0].reason) == (
-        "to_confirm",
-        "reading_missing",
-    )
-    confirmation, _ = await world.resolver.confirm(
-        ALICE,
-        "knowbench",
-        "description",
-        [{"key": result.items[0].key.as_dict(), "need_key": need.key}],
-        {},
-        resolution_id=result.id,
-    )
-    # A valid old confirmation (whether never submitted, failed, or still running)
-    # cannot masquerade as current collection state, even in another task/reading.
-    assert confirmation.valid(world.clock.now)
+    for listing in (result, personal):
+        assert not listing.uploads()
+        (item,) = listing.items
+        assert (item.status, item.reason) == ("awaiting_reading", "reading_missing")
+        assert not item.chosen and [c.material_id for c in item.candidates] == [
+            material.id
+        ]
+        await refused(confirm(listing), 403, "outside_resolution")
+    # An existing confirmation for a true absence is not evidence of processing.
+    assert prior.valid(world.clock.now)
     again = await world.resolve([need])
-    assert (again.items[0].status, again.items[0].reason) == (
-        "to_confirm",
-        "reading_missing",
-    )
+    assert again.items[0].status == "awaiting_reading"
     table = await world.resolve([annual(count=1, reading="table")])
-    assert table.items[0].status == "to_confirm"
+    assert table.items[0].status == "awaiting_reading"
+    detail = await world.resolver.review.detail(ALICE, table.id, 1, 0, world.clock())
+    assert detail.editions[0].progress.state == "unsupported"
+    assert await sql(world.db, "select count(*) from reading_attempt") == 0
+    assert await sql(world.db, "select count(*) from user_data_confirmation") == 1
     await world.lib.consent_processing(
         ALICE, material.id, 1, await choose(world.lib, ALICE, material.id, 1, "text")
     )
@@ -384,6 +393,7 @@ async def test_confirmation_is_authorization_not_proof_of_running_collection(wor
             [{"key": resolved.key.as_dict(), "need_key": "annual"}],
             {},
             resolution_id=result.id,
+            revision=result.revision,
         ),
         403,
         "outside_resolution",
@@ -396,6 +406,7 @@ async def test_confirmation_is_authorization_not_proof_of_running_collection(wor
         {"prematch": [{"item": "c1", "channel": "cninfo", "eta_hours": 2}]},
         task_ref="task-1",
         resolution_id=result.id,
+        revision=result.revision,
     )
     assert branches == [{"item_id": "c1", "branch": "supply"}]
     assert confirmation.expires_at - confirmation.created_at == timedelta(days=7)
@@ -652,8 +663,9 @@ async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
     await refused(check(ref="knowbench:other"), 403, "confirmation_mismatch")
     await refused(check(subject=BOB), 404, "confirmation_not_found")
     await refused(check(caller="knowlab"), 404, "confirmation_not_found")
-    resolution, confirmed_needs = await check()
-    assert confirmed_needs == {"annual"}
+    resolution, confirmed_items = await check()
+    assert confirmed_items == {i.scope for i in fresh.items}
+    assert {key for key, _ in confirmed_items} == {"annual"}
 
     def item(material, version, basis: GrantBasis = "display", ref="app:knowbench"):
         return GrantRequestItem(
@@ -667,7 +679,7 @@ async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
         "knowbench:k-1",
         resolution,
         [item(have, have_version), item(got, got_version)],
-        confirmed_needs=confirmed_needs,
+        confirmed_items=confirmed_items,
     )
     assert (grant.process, grant.beneficiary, grant.issued_by) == (
         "delegation",
@@ -685,7 +697,7 @@ async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
             "knowbench:k-1",
             resolution,
             [item(other, other_version)],
-            confirmed_needs=confirmed_needs,
+            confirmed_items=confirmed_items,
         ),
         403,
         "outside_resolution",
@@ -698,7 +710,7 @@ async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
             "knowbench:k-1",
             resolution,
             [item(other, other_version, "frozen_binding", "expert:fa-9@1")],
-            confirmed_needs=confirmed_needs,
+            confirmed_items=confirmed_items,
         ),
         403,
         "binding_mismatch",
@@ -711,7 +723,7 @@ async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
             "knowbench:k-1",
             resolution,
             [item(have, have_version)],
-            confirmed_needs=confirmed_needs,
+            confirmed_items=confirmed_items,
         ),
         422,
         "app_invalid",
@@ -728,7 +740,8 @@ async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
         "knowbench", ALICE, first.id, [extra]
     )
     widened, still = await check(revision=grown.revision)
-    assert "older" not in still
+    assert still == confirmed_items
+    assert "older" not in {key for key, _ in still}
     assert any(i.need_key == "older" and i.chosen for i in widened.items)
     await refused(
         world.runs.grant_by_confirmation(
@@ -738,7 +751,7 @@ async def test_data_arrives_refresh_then_grant_by_the_confirmation(world):
             "knowbench:k-1",
             widened,
             [item(other, other_version)],
-            confirmed_needs=still,
+            confirmed_items=still,
         ),
         403,
         "outside_resolution",
@@ -1010,7 +1023,9 @@ async def test_confirmed_reading_is_not_overwritten_by_same_material_other_readi
             "knowbench:multi-reading",
             resolution,
             [request],
-            confirmed_needs=confirmed,
+            confirmed_items=frozenset(
+                i.scope for i in resolution.items if i.need_key in confirmed
+            ),
         )
 
     grant = await issue()
@@ -1111,13 +1126,13 @@ async def test_concurrent_public_delivery_reports_one_creator_and_preserves_corr
         period_end=original.period_end,
     )
     candidates = await world.resolver.repo.candidates(
-        ALICE, "knowbench", key, public_access=True, as_of=date(2026, 6, 1)
+        ALICE, "knowbench", key, public_access=True
     )
     assert [
         (c.version_no, c.disclosed_on)
         for c in candidates
         if c.material_id == material.id
-    ] == [(1, original.disclosed_on)]
+    ] == [(1, original.disclosed_on), (2, revised.disclosed_on)]
 
 
 async def test_resolution_requires_this_app_and_version(world):
@@ -1161,3 +1176,74 @@ async def test_new_needs_pin_the_publication_before_searching(world):
     )
     loaded = await world.resolver.get_resolution(ALICE, "knowbench", result.id, None)
     assert loaded.needs == result.needs and loaded.items == result.items
+
+
+async def test_no_historical_evidence_never_settles_a_public_correction(world):
+    original = Description(
+        subject=MAOTAI,
+        doc_type="annual_report",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        disclosed_on=date(2026, 3, 1),
+    )
+    for revision in (1, 2):
+        await world.lib.deliver_public_with_receipt(
+            "knowfeed",
+            "channel",
+            "source",
+            "report.csv",
+            CSV + str(revision).encode(),
+            replace(original, disclosed_on=date(2026, 3, revision)),
+            origin=report_origin(revision=revision),
+        )
+    result = await world.resolve([annual(count=1)])
+    (item,) = result.items
+    assert (item.status, item.chosen) == ("unverified", ())
+    assert {c.version_no for c in item.candidates} == {1, 2}
+
+
+async def test_reopen_and_refresh_do_not_reveal_or_replace_revoked_selection(world):
+    original, _ = await world.report(ALICE, 2025)
+    view = await world.resolve([annual(count=1)])
+    assert view.items[0].chosen[0].material_id == original.id
+    await set_display(world.lib, ALICE, original.id, "knowbench", visible=False)
+    other, _ = await world.report(
+        ALICE, 2025, name="alternate.csv", origin_csv=CSV + b"B"
+    )
+    assert (await world.resolve([annual(count=1)])).items[0].chosen[
+        0
+    ].material_id == other.id
+
+    for snapshot in (
+        await world.resolver.get_resolution(ALICE, "knowbench", view.id, view.revision),
+        await world.resolver.get_for_run("knowbench", ALICE, view.id, None),
+        await world.resolver.refresh_mine(ALICE, "knowbench", view.id),
+        await world.resolver.refresh_for_run("knowbench", ALICE, view.id),
+    ):
+        (entry,) = snapshot.items
+        assert (entry.status, entry.reason) == ("unverified", "access_changed")
+        assert not entry.chosen and not entry.candidates
+    # The original receipt remains immutable, without granting new access.
+    original_view = await world.resolver.repo.resolution(view.id, view.revision)
+    assert original_view == view
+
+
+async def test_refresh_keeps_the_agreed_periods_when_an_early_report_arrives(world):
+    prior, _ = await world.report(ALICE, 2025)
+    first = await world.resolve([annual(count=2)])
+    assert statuses(first) == [(2025, "resolved"), (2024, "to_confirm")]
+    await world.report(ALICE, 2026, disclosed=date(2027, 3, 10))
+    for view in (
+        await world.resolver.refresh_mine(ALICE, "knowbench", first.id),
+        await world.resolver.refresh_for_run("knowbench", ALICE, first.id),
+    ):
+        assert statuses(view) == statuses(first)
+        assert view.revision == 1 and view.items[0].chosen[0].material_id == prior.id
+    await world.report(ALICE, 2024)
+    updated = await world.resolver.refresh_for_run("knowbench", ALICE, first.id)
+    assert statuses(updated) == [(2025, "resolved"), (2024, "resolved")]
+    assert updated.revision == 2
+    assert statuses(await world.resolve([annual(count=2)])) == [
+        (2026, "resolved"),
+        (2025, "resolved"),
+    ]

@@ -10,19 +10,21 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from standard_staff_stub import registry as registry
 from standard_staff_stub import registry_service
 from test_classification_admin import editor as editor
 from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
 from test_durable_delivery_db import db as db
 from test_meaning_work import paper, publish, setup_source
+from test_public_originals_db import market_rule as market_rule
 from test_standard_fields_db import BASE, FIELDS, correct, issue
 from test_user_facts_db import World
 from test_user_facts_db import world as world
 
 from app.domain.standard_trial import Edit
 from app.domain.statement_mapping import ACCOUNTS, RULE
-from app.domain.user_data import UserDataError
+from app.domain.user_data import Owner, UserDataError
 from app.domain.user_facts import FactQuery
 from app.infrastructure.repositories import standard_work
 
@@ -198,7 +200,7 @@ async def counts(db):
 
 
 async def test_draft_and_trials_require_separate_authority_and_expectations(
-    editor, db, world, monkeypatch
+    market_rule, editor, db, world, monkeypatch
 ):
     client, user = editor
     change = await prepare(editor, db, world, monkeypatch)
@@ -242,7 +244,9 @@ async def test_draft_and_trials_require_separate_authority_and_expectations(
     assert (await client.get(RECEIPT + command["operation"])).json() == checks
     assert (await client.get(SAVE + "/" + draft["draft"])).json()["trial"] == checks
     assert fixed == await counts(db)
-    rows = await world.runs.query_market("alice", FactQuery(codes=("IS.REVENUE",)))
+    rows = await world.runs.query_market(
+        Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     assert len(rows) == 1 and rows[0].period_end.year == 2024
     user.subject = "other"
     assert (await client.get(RECEIPT + command["operation"])).status_code in (403, 404)

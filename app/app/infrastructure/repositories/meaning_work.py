@@ -81,7 +81,9 @@ async def inquiry(work: Workspace, user: Principal, change: m.Change) -> Standar
         participants=participants,
         draft=head.term,
         version=head.revision,
-        trial=trial,
+        kind="meaning",
+        reference=trial,
+        scope=fingerprint(change.model_dump(mode="json")),
         action="publish" if change.action == "publish" else "review",
     )
 

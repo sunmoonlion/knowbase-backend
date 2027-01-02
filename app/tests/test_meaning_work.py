@@ -152,6 +152,7 @@ async def test_review_after_return_keeps_original_and_rechecks_authors(
     registry.eligible = True
     obsolete = await commit_body(client, approve)
     assert registry.calls[-1].participants == ("editor",)
+    assert registry.calls[-1].kind == "meaning"
     registry.eligible = False
     assert (await client.post(WORK, json=obsolete)).status_code == 403
     registry.eligible = True

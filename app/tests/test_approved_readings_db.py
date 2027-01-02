@@ -7,13 +7,17 @@ from uuid import uuid4
 import pytest
 import test_fact_resolution_db as needs
 from sqlalchemy.exc import DBAPIError
+from standard_staff_stub import registry as registry
+from test_classification_admin import editor as editor
 from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
 from test_durable_delivery_db import db as db
+from test_public_originals_db import market_rule as market_rule
 from test_user_facts_db import ALICE
 from test_user_facts_db import world as world
 
 from app.domain.statement_mapping import RULE
+from app.domain.user_data import Owner
 from app.domain.user_facts import FactQuery
 from app.domain.user_library import PUBLIC_OWNER
 from app.domain.user_runs import GrantRequestItem, InputPin
@@ -53,11 +57,17 @@ async def unapproved(db, material, *, rule: str = "unapproved"):
     return revision, str(fact)
 
 
-async def test_unapproved_table_cannot_displace_a_public_reading(world, db):
+async def test_unapproved_table_cannot_displace_a_public_reading(
+    market_rule, world, db
+):
     item, _, _ = await world.publish("600519.SH", 1500, 300, 1300)
     _, ref = await unapproved(db, item)
-    assert not await world.runs.query_market(ALICE, FactQuery(ids=(ref,)))
-    rows = await world.runs.query_market(ALICE, FactQuery(codes=("IS.REVENUE",)))
+    assert not await world.runs.query_market(
+        Owner(ALICE, "knowbench"), FactQuery(ids=(ref,))
+    )
+    rows = await world.runs.query_market(
+        Owner(ALICE, "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     assert [(r.rendition_no, r.value) for r in rows] == [
         (1, Decimal("15000000")),
         (1, Decimal("13000000")),
@@ -96,11 +106,11 @@ async def migrate(db, direction):
 
 @pytest.mark.parametrize("rule", [RULE, "unapproved"])
 async def test_switch_preserves_proven_history_without_sharing_another_pin(
-    db, world, rule
+    market_rule, db, world, rule
 ):
     item, v, original = await world.publish("600519.SH", 1500, 300, 1300)
     q = FactQuery(codes=("IS.REVENUE",))
-    before = await world.runs.query_market(ALICE, q)
+    before = await world.runs.query_market(Owner(ALICE, "knowbench"), q)
     first = FactQuery(ids=(before[0].ref.split(":")[1],))
     for ref, pin in (
         ("whole", InputPin(item.id, v.version_no, v.sha256)),
@@ -127,7 +137,7 @@ async def test_switch_preserves_proven_history_without_sharing_another_pin(
     await migrate(db, "downgrade")
     await migrate(db, "upgrade")
     assert await sql(db, "SELECT count(*) FROM approved_reading") == 1
-    assert await world.runs.query_market(ALICE, q) == before
+    assert await world.runs.query_market(Owner(ALICE, "knowbench"), q) == before
     assert await world.runs.runs.rendition(v.id, "table", 2) is None
 
     async def run(ref, query):
@@ -135,7 +145,7 @@ async def test_switch_preserves_proven_history_without_sharing_another_pin(
 
     await sql(db, "UPDATE approved_reading SET current=false")
     assert not await run("whole", q)
-    assert not await world.runs.query_market(ALICE, q)
+    assert not await world.runs.query_market(Owner(ALICE, "knowbench"), q)
     old = await run("pinned", q)
     assert [r.reading_status for r in old] == ["unconfirmed"] * len(before)
     assert old == [replace(r, reading_status="unconfirmed") for r in before]
@@ -152,17 +162,19 @@ async def test_switch_preserves_proven_history_without_sharing_another_pin(
     else:
         # An approved table alone cannot grant an unverified definition.
         assert not await run("whole", q)
-        assert not await world.runs.query_market(ALICE, FactQuery(ids=(other,)))
+        assert not await world.runs.query_market(
+            Owner(ALICE, "knowbench"), FactQuery(ids=(other,))
+        )
     cited = [replace(r, reading_status="corrected") for r in before]
     assert await run("pinned", q) == cited
     assert not await run("pinned", FactQuery(ids=(other,)))
     assert await run("whole", first) == [cited[0]]
-    assert await world.runs.query_market(ALICE, first) == [cited[0]]
+    assert await world.runs.query_market(Owner(ALICE, "knowbench"), first) == [cited[0]]
     with pytest.raises(DBAPIError, match="cannot discard approved reading history"):
         await migrate(db, "downgrade")
     await sql(db, "UPDATE user_data_item SET disabled_at=now()")
     assert not await run("whole", first)
-    assert not await world.runs.query_market(ALICE, first)
+    assert not await world.runs.query_market(Owner(ALICE, "knowbench"), first)
 
 
 async def test_migration_keeps_inconsistent_grant_for_review_without_new_attempt(
@@ -180,4 +192,4 @@ async def test_migration_keeps_inconsistent_grant_for_review_without_new_attempt
     assert not await world.runs.pending_processing("knowfeed")
     assert await sql(db, "SELECT count(*) FROM reading_attempt") == 1
     assert await sql(db, "SELECT count(*) FROM user_data_rendition") == 1
-    assert not await world.runs.query_market(ALICE, FactQuery())
+    assert not await world.runs.query_market(Owner(ALICE, "knowbench"), FactQuery())

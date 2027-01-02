@@ -17,6 +17,7 @@ from app.application.services.user_run_service import UserRunService
 from app.domain.chart_of_accounts import METRICS
 from app.domain.chart_of_accounts import snapshot as chart_snapshot
 from app.domain.method_reads import MethodRead
+from app.domain.user_data import App, Owner
 from app.domain.user_facts import (
     MAX_FACT_REFS,
     FactQuery,
@@ -256,7 +257,7 @@ TOOLS: dict[str, dict[str, Any]] = {
 @dataclass(frozen=True)
 class DataToken:
     user: str
-    executor: str
+    executor: App
     sandbox: str
     tools: frozenset[str]
     function_call_id: str
@@ -434,7 +435,7 @@ class DataFunctions:
         runs = self.runs()
         query = _query(args)
         if args.get("scope") == "market":
-            rows = await runs.query_market(token.user, query)
+            rows = await runs.query_market(Owner(token.user, token.executor), query)
         else:
             rows = await runs.query_facts(
                 token.executor,
@@ -462,7 +463,9 @@ class DataFunctions:
                 limit=len(ids),
             )
             if ref is None:
-                rows += await runs.query_market(token.user, query)
+                rows += await runs.query_market(
+                    Owner(token.user, token.executor), query
+                )
             else:
                 rows += await runs.query_facts(
                     token.executor, token.reader, token.user, ref, query
@@ -478,7 +481,9 @@ class DataFunctions:
         metric = _text(args, "metric")
         query = _query(args)
         if args.get("scope") == "market":
-            rows = await runs.query_metric(metric, query, subject=token.user)
+            rows = await runs.query_metric(
+                metric, query, owner=Owner(token.user, token.executor)
+            )
         else:
             rows = await runs.query_metric(
                 metric,

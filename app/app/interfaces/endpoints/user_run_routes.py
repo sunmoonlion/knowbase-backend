@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from app.application.errors.exceptions import AppException
 from app.application.services.user_resolution_service import UserResolutionService
 from app.application.services.user_run_service import UserRunService
+from app.domain.edition_request import Reviewed
 from app.domain.method_reads import (
     MethodParentRequest,
     MethodReadLookup,
@@ -36,6 +37,7 @@ from app.domain.processing_order import (
 from app.domain.run_consent import ReadWithdrawal, RunTarget, RunUse
 from app.domain.user_data import Owner
 from app.domain.user_library import Rendition
+from app.domain.user_resolution import Resolution
 from app.domain.user_runs import (
     GrantRequestItem,
     InputPin,
@@ -145,6 +147,7 @@ def _items(items: list[GrantItemIn]) -> list[GrantRequestItem]:
 def _grant(grant: RunGrant) -> RunGrantRead:
     return RunGrantRead(
         grant_id=grant.id,
+        reviewed=grant.reviewed,
         process=grant.process,
         executor_app=grant.executor_app,
         beneficiary=grant.beneficiary,
@@ -207,15 +210,29 @@ def _knowlab(caller: ServiceCaller) -> str:
 # —— 本人 ——
 
 
+async def _review(
+    resolver: UserResolutionService, subject: str, app: str, reviewed: Reviewed | None
+) -> Resolution | None:
+    if not reviewed:
+        return None
+    return await _call(
+        lambda: resolver.get_for_run(
+            app, subject, str(reviewed.resolution_id), reviewed.revision
+        )
+    )
+
+
 @router.post(
     "/run-grants", response_model=RunGrantRead, status_code=status.HTTP_201_CREATED
 )
 async def grant_by_user(
     payload: RunGrantIn,
     owner: Owner = Depends(require_user_owner),
+    resolver: UserResolutionService = Depends(get_user_resolution_service),
     service: UserRunService = Depends(get_user_run_service),
-):
+) -> RunGrantRead:
     """本人签委托、会话（knowbench）、孵化（knowlab）；开跑时签，与钉住同时完成。"""
+    reviewed = await _review(resolver, owner.subject, owner.app, payload.reviewed)
     grant = await _call(
         lambda: service.grant_by_user(
             owner.subject,
@@ -224,6 +241,7 @@ async def grant_by_user(
             payload.ref,
             _items(payload.items),
             payload.ttl_seconds,
+            resolution=reviewed,
         )
     )
     return _grant(grant)
@@ -307,9 +325,11 @@ async def renditions(
 async def grant_by_service(
     payload: ServiceRunGrantIn,
     caller: ServiceCaller = Depends(require_grant_test_service),
+    resolver: UserResolutionService = Depends(get_user_resolution_service),
     service: UserRunService = Depends(get_user_run_service),
-):
+) -> RunGrantRead:
     issuer = _knowlab(caller)
+    reviewed = await _review(resolver, payload.beneficiary, issuer, payload.reviewed)
     grant = await _call(
         lambda: service.grant_by_service(
             issuer,
@@ -320,6 +340,7 @@ async def grant_by_service(
             reader_role=payload.reader_role,
             ttl_seconds=payload.ttl_seconds,
             platform=payload.platform_use,
+            resolution=reviewed,
         )
     )
     return _grant(grant)
@@ -404,7 +425,7 @@ async def grant_by_confirmation(
     service: UserRunService = Depends(get_user_run_service),
 ):
     """等数据的委托数据齐了，knowbench 凭本人那次确认续签（所有者 10-27 定）。"""
-    resolution, confirmed_needs = await _call(
+    resolution, confirmed_items = await _call(
         lambda: resolutions.confirmed_for_run(
             executor[1],
             payload.subject,
@@ -423,7 +444,7 @@ async def grant_by_confirmation(
             resolution,
             _items(payload.items),
             payload.ttl_seconds,
-            confirmed_needs,
+            confirmed_items,
         )
     )
     return _grant(grant)

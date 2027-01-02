@@ -186,7 +186,7 @@ async def test_resolution_cannot_bypass_a_missing_whole_table_or_field_check(db)
     fields = by_year(await owner.resolve([need()]))
     assert fields[2025].status == "resolved"
     [report] = (await owner.resolve([annual(count=1, reading="table")])).items
-    assert (report.status, report.reason) == ("to_confirm", "reading_missing")
+    assert (report.status, report.reason) == ("awaiting_reading", "reading_missing")
     assert await sql(db, "SELECT count(*) FROM user_data_read") == 0
 
 
@@ -201,15 +201,24 @@ async def test_resolution_and_confirmation_can_only_use_verified_facts(db):
     )
     result = await owner.resolve([need()])
     item = by_year(result)[2025]
-    assert (item.status, item.reason) == ("to_confirm", "facts_missing")
-    _, branches = await owner.resolver.confirm(
-        ALICE,
-        "knowbench",
-        "description",
-        [{"key": item.key.as_dict(), "need_key": "revenue"}],
-        {},
-        resolution_id=result.id,
+    assert (item.status, item.reason) == ("awaiting_reading", "reading_missing")
+    assert len(item.candidates) == 1 and not item.chosen
+    detail = await owner.resolver.review.detail(
+        ALICE, result.id, 1, result.items.index(item), owner.clock()
     )
-    assert branches == [{"item_id": "c1", "branch": "supply"}]
+    assert detail.editions[0].progress.state == "review"
+    assert detail.editions[0].progress.reason == "evidence"
+    with pytest.raises(UserDataError) as error:
+        await owner.resolver.confirm(
+            ALICE,
+            "knowbench",
+            "description",
+            [{"key": item.key.as_dict(), "need_key": "revenue"}],
+            {},
+            resolution_id=result.id,
+            revision=result.revision,
+        )
+    assert error.value.code == "outside_resolution"
+    assert await sql(db, "SELECT count(*) FROM user_data_confirmation") == 0
     assert await sql(db, "SELECT count(*) FROM user_data_read") == 0
     assert await sql(db, "SELECT count(*) FROM reading_attempt") == 1

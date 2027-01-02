@@ -25,17 +25,21 @@ from app.infrastructure.repositories.standard_fields import (
 )
 
 
-async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
-    key = (
-        FactKey.from_dict(request.facts.model_dump(mode="json")).checked()
-        if request.facts
-        else None
-    )
+async def accepted_original(
+    db: AsyncSession,
+    subject: str,
+    handoff: UUID,
+    digest: str,
+    material_id: str,
+    version_no: int,
+    item_ref: str,
+) -> tuple[UUID, UUID, str | None, str | None]:
     # A public reference is personal. A collected copy additionally needs the
     # same recipient line in the arrival evidence, even when the bytes match.
-    version_id = await db.scalar(
-        text("""
-        SELECT v.id FROM knowledge_arrival a
+    match = (
+        await db.execute(
+            text("""
+        SELECT v.id,h.id,i.subject_code,i.doc_type FROM knowledge_arrival a
         JOIN user_data_version v ON v.id=a.version_id AND v.sha256=a.sha256
         JOIN user_data_item i ON i.id=v.item_id AND a.owner=i.owner_subject
         JOIN user_data_holding h ON h.item_id=i.id AND h.subject=:subject
@@ -50,22 +54,52 @@ async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
                 AND h.basis='collect' AND a.evidence#>>'{provenance,item_ref}'=:ref))
         FOR SHARE OF a,i,v,h
     """),
-        dict(
-            subject=request.subject,
-            handoff=request.handoff,
-            sha=request.sha256,
-            item=request.material_id,
-            version=request.version_no,
-            public=PUBLIC_OWNER,
-            ref=request.item_ref,
-        ),
-    )
-    if not version_id:
+            dict(
+                subject=subject,
+                handoff=handoff,
+                sha=digest,
+                item=material_id,
+                version=version_no,
+                public=PUBLIC_OWNER,
+                ref=item_ref,
+            ),
+        )
+    ).first()
+    if not match:
         raise not_found("handoff")
+    return match[0], match[1], match[2], match[3]
+
+
+async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
+    key = (
+        FactKey.from_dict(request.facts.model_dump(mode="json")).checked()
+        if request.facts
+        else None
+    )
+    version_id, _, _, _ = await accepted_original(
+        db,
+        request.subject,
+        request.handoff,
+        request.sha256,
+        request.material_id,
+        request.version_no,
+        request.item_ref,
+    )
     version = await db.get(Version, version_id)
     item = await db.get(Item, version.item_id) if version else None
     if not version or not item or (key and key.subject != item.subject_code):
         raise not_found("handoff")
+    readings = await inspect_readings(db, item, version, request.kinds, key)
+    return HandoffResult(request=request.digest(), readings=readings)
+
+
+async def inspect_readings(
+    db: AsyncSession,
+    item: Item,
+    version: Version,
+    kinds: tuple[Kind, ...],
+    key: FactKey | None,
+) -> dict[Kind, ReadingResult]:
     current = {
         r.kind: (r, op)
         for r, op in await db.execute(
@@ -75,14 +109,14 @@ async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
                 permitted_reading(),
                 ApprovedReading.version_id == version.id,
                 ApprovedReading.current,
-                ApprovedReading.kind.in_(request.kinds),
+                ApprovedReading.kind.in_(kinds),
                 Table.status == "ready",
             )
             .with_for_update(read=True)
         )
     }
     result: dict[Kind, ReadingResult] = {}
-    for kind in request.kinds:
+    for kind in kinds:
         if kind not in current:
             result[kind] = await _missing(db, item, version, kind)
             continue
@@ -97,7 +131,7 @@ async def check(db: AsyncSession, request: HandoffItem) -> HandoffResult:
             reason=reason,
             missing=missing,
         )
-    return HandoffResult(request=request.digest(), readings=result)
+    return result
 
 
 async def _missing(

@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Literal
 
+from app.domain.edition_request import Selection
+from app.domain.edition_selection import Finding, Use
 from app.domain.fact_needs import (
     FACTS_KIND,
     FactKey,
@@ -27,6 +29,7 @@ from app.domain.fact_needs import (
     fact_need_from,
 )
 from app.domain.user_data import UserDataError, refused
+from app.domain.user_runs import GrantRequestItem, InputPin, denied
 from app.domain.vocabulary import (
     PERIODIC,
     VocabularyError,
@@ -61,6 +64,8 @@ _PUBLIC_FIRST = {"disclosure": 0, "collected": 1, "upload": 2, "output": 3}
 _UPLOAD_FIRST = {"upload": 0, "output": 1, "disclosure": 2, "collected": 3}
 
 Status = Literal[
+    "awaiting_reading",  # 原件已有，跟进指定读法
+    "unverified",  # 已有候选，仍缺核验依据
     "resolved",  # 已定：某个输入组合
     "not_shown",  # 你有没放开：只对本人的数据提示
     "to_confirm",  # 待确认：他名下还没有
@@ -203,6 +208,8 @@ class NeedSpec:
     subject: str | None = None
     source_query: str | None = None
 
+    selection: Selection | None = None
+
     def checked(self) -> NeedSpec:
         if not NEED_KEY.fullmatch(self.key):
             raise refused("need_key_invalid", "need key is invalid")
@@ -274,6 +281,11 @@ class NeedSpec:
                 "months": self.period.months,
             },
             "formats": list(self.formats),
+            **(
+                {"selection": self.selection.model_dump(mode="json", exclude_none=True)}
+                if self.selection
+                else {}
+            ),
             "required": self.required,
             "min_count": self.min_count,
             "max_count": self.max_count,
@@ -543,6 +555,31 @@ class Candidate:
     name: str = ""
     media_type: str = ""
     size_bytes: int = 0
+    finding: Finding | None = None
+
+
+@dataclass(frozen=True)
+class BoundEdition:
+    candidate: Candidate
+    need: AnyNeed
+
+    def usage(self, now: datetime) -> Use:
+        choice = self.need.selection
+        finding = self.candidate.finding
+        if not choice and finding and finding.mode == "latest" and finding.at:
+            choice = Selection(mode="latest", at=finding.at)
+        return Use(
+            now,
+            choice,
+            source_query=self.need.source_query
+            if isinstance(self.need, NeedSpec)
+            else None,
+            initial_only=isinstance(self.need, FactNeed)
+            and self.need.disclosure == "first",
+        )
+
+
+type ItemScope = tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -553,6 +590,10 @@ class ResultItem:
     chosen: tuple[Candidate, ...] = ()
     candidates: tuple[Candidate, ...] = ()
     reason: str | None = None
+
+    @property
+    def scope(self) -> ItemScope:
+        return self.need_key, key_id(self.key)
 
 
 def rank(
@@ -567,8 +608,8 @@ def rank(
             return (_PUBLIC_FIRST[c.content_origin],)
         if priority == "upload_first":
             return (_UPLOAD_FIRST[c.content_origin],)
-        # newest：披露时间新的在前，没写的按入库时间
-        return (-(c.disclosed_on or c.created_at.date()).toordinal(),)
+        # 只在已核准的候选间比较披露时间。
+        return (-(c.disclosed_on or date.min).toordinal(),)
 
     groups: dict[tuple, list[Candidate]] = {}
     for c in candidates:
@@ -590,6 +631,53 @@ class Resolution:
     items: tuple[ResultItem, ...]
     created_at: datetime
     task_ref: str | None = None
+
+    def bind(
+        self, items: Sequence[GrantRequestItem], allowed: frozenset[ItemScope] | None
+    ) -> tuple[BoundEdition, ...]:
+        """A single version may be used for different approved readings."""
+        needs = {n.key: n for n in self.needs}
+        candidates: dict[tuple[InputPin, str], list[BoundEdition]] = {}
+        for item in self.items:
+            if (
+                allowed is not None and item.scope not in allowed
+            ) or item.status not in (
+                "resolved",
+                "ambiguous",
+            ):
+                continue
+            for c in item.chosen + item.candidates:
+                if not (
+                    c.shown
+                    and c.usable
+                    and c.finding
+                    and c.finding.state == "satisfied"
+                ):
+                    continue
+                pin = InputPin(
+                    c.material_id,
+                    c.version_no,
+                    c.sha256,
+                    c.rendition_kind,
+                    c.rendition_no,
+                    c.rendition_sha256,
+                )
+                candidates.setdefault((pin, c.basis), []).append(
+                    BoundEdition(c, needs[item.need_key])
+                )
+        matched: list[BoundEdition] = []
+        for request in items:
+            if request.basis == "frozen_binding":
+                if request.basis_ref != self.consumer:
+                    raise denied(
+                        "binding_mismatch", "a binding is for another expert version"
+                    )
+                continue
+            approved = candidates.get((request.pin, request.basis))
+            if not approved:
+                raise denied("outside_resolution", "The precise input is not approved")
+            matched.extend(approved)
+        return tuple(matched)
 
     def uploads(self) -> dict[int, DescriptionKey]:
         """Only missing documents accepting the owner's upload can prefill a draft."""
@@ -630,6 +718,27 @@ class Confirmation:
     resolution_id: str | None = None
     resolution_revision: int | None = None
     needs: tuple[dict[str, object], ...] = field(default_factory=tuple)
+
+    def approved_items(
+        self, original: Resolution, proposed: Resolution, eligible: set[str]
+    ) -> frozenset[ItemScope]:
+        """Keep unchanged bindings and only the gaps the owner chose to fill."""
+        prior = {i.scope: i for i in original.items if i.need_key in eligible}
+        gaps = {
+            (item.get("need_key"), key_id(key_from_dict(raw)))
+            for item in self.items
+            if isinstance(raw := item.get("key"), dict)
+        }
+        allowed: set[ItemScope] = set()
+        for item in proposed.items:
+            key = item.scope
+            old = prior.get(key)
+            if old and (
+                (old.status == "to_confirm" and key in gaps)
+                or (old.status in ("resolved", "ambiguous") and item == old)
+            ):
+                allowed.add(key)
+        return frozenset(allowed)
 
     def industry_pins(self) -> IndustryPins:
         if self.kind != "description":
@@ -683,12 +792,16 @@ def candidate_dict(c: Candidate) -> dict[str, object]:
         "name": c.name,
         "media_type": c.media_type,
         "size_bytes": c.size_bytes,
+        "finding": c.finding.model_dump(mode="json") if c.finding else None,
     }
 
 
 def candidate_from(data: dict[str, object]) -> Candidate:
     disclosed = data.get("disclosed_on")
     return Candidate(
+        finding=Finding.model_validate(data["finding"])
+        if data.get("finding")
+        else None,
         material_id=str(data["material_id"]),
         version_no=int(data["version_no"]),  # type: ignore[arg-type]
         sha256=str(data["sha256"]),
@@ -747,6 +860,9 @@ def need_from(data: dict[str, object]) -> AnyNeed:
     period = data["period"]
     assert isinstance(period, dict)
     return NeedSpec(
+        selection=Selection.model_validate(data["selection"])
+        if data.get("selection") is not None
+        else None,
         source_query=query_json(data.get("source_query")),
         key=str(data["key"]),
         name=str(data["name"]),

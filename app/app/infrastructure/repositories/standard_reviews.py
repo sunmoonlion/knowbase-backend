@@ -195,7 +195,9 @@ async def inquiry(
         participants=people,
         draft=ref.draft,
         version=ref.version,
-        trial=ref.trial,
+        kind="mapping",
+        reference=ref.trial,
+        scope=ref.scope,
         action=action,
     )
 

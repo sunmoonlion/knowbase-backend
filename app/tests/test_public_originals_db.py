@@ -5,18 +5,24 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from disposal_support import restrict
 from original_sample import report_origin
+from standard_staff_stub import registry as registry
+from test_classification_admin import editor as editor
 from test_durable_delivery_db import db as db
+from test_durable_delivery_db import sql
+from test_edition_selection_db import publish
+from test_freshness_db import POLICY
 from test_user_data import CSV, Clock, MemoryObjects
 
 from app.application.services.call_rate import RateLimiter
 from app.application.services.user_library_service import UserLibraryService
 from app.application.services.user_resolution_service import UserResolutionService
 from app.application.services.user_run_service import UserRunService
+from app.domain.original_evidence import Observation
 from app.domain.public_access import PublicGate
 from app.domain.user_data import UserDataError
 from app.domain.user_library import PUBLIC_OWNER, Description
@@ -55,6 +61,36 @@ NEED = NeedSpec(
 )
 
 
+@pytest.fixture
+async def market_rule(editor, registry, db):
+    _, actor = editor
+    original = vars(actor).copy()
+    try:
+        return await publish(editor, db)
+    finally:
+        vars(actor).clear()
+        vars(actor).update(original)
+
+
+def observed_report(issuer=MAOTAI, revision=1, day=REPORT_2025.disclosed_on):
+    released = datetime.combine(day, datetime.min.time(), tzinfo=UTC)
+    evidence = Observation(
+        source="issuer",
+        record="register",
+        revision=1,
+        purposes=("delegation",),
+        proof="history",
+        changes=tuple(POLICY["changes"]),
+        disclosed=released,
+        effective=released,
+        initial=revision == 1,
+        checked=Clock().now,
+        since=released,
+        through=Clock().now,
+    )
+    return report_origin(issuer, revision).model_copy(update={"observation": evidence})
+
+
 class World:
     def __init__(self, db, *, gate: PublicGate) -> None:
         clock = Clock()
@@ -85,7 +121,7 @@ class World:
             content,
             REPORT_2025,
             source_url="https://www.cninfo.com.cn/x",
-            origin=report_origin(revision=revision),
+            origin=observed_report(revision=revision),
         )
         return (
             m,
@@ -167,7 +203,10 @@ async def test_original_release_and_approved_correction_keep_prior_references(
     )
 
 
-async def test_open_access_reads_public_originals_without_a_reference(open_world):
+async def test_open_access_reads_public_originals_without_a_reference(
+    open_world, db, editor, registry
+):
+    await publish(editor, db)
     w = open_world
     material, v1, _ = await w.deliver()
     grant = await w.runs.grant_by_user(
@@ -191,7 +230,10 @@ async def test_open_access_reads_public_originals_without_a_reference(open_world
     assert small.items[0].basis == "public"
 
 
-async def test_closed_access_goes_through_references_and_confirmation(closed_world):
+async def test_closed_access_goes_through_references_and_confirmation(
+    closed_world, db, editor, registry
+):
+    await publish(editor, db)
     w = closed_world
     material, v1, _ = await w.deliver(references=[(ALICE, "basis-1")])
     await refused(
@@ -224,6 +266,7 @@ async def test_closed_access_goes_through_references_and_confirmation(closed_wor
         [{"key": KEY_2025.as_dict(), "need_key": "annual"}],
         {},
         resolution_id=result.id,
+        revision=result.revision,
     )
     assert branches == [{"item_id": "c1", "branch": "ready"}]
     entry = await w.lib.get(BOB, material.id)
@@ -235,7 +278,8 @@ async def test_closed_access_goes_through_references_and_confirmation(closed_wor
     )
 
 
-async def test_qualification_is_part_of_the_one_gate(db):
+async def test_qualification_is_part_of_the_one_gate(db, editor, registry):
+    await publish(editor, db)
     """资格、权限、平台总开关同一道门（0047 第二、四、五节，决定 ⑪）：要资格时只认登记的
     用户；签授权、会话首读、解析候选、按描述查走的是同一个门。引用不过这道门。"""
     w = World(db, gate=PublicGate(qualification="listed", qualified=frozenset({BOB})))
@@ -279,3 +323,35 @@ async def test_the_gate_only_lets_readable_public_originals_through(open_world, 
     with pytest.raises(UserDataError) as caught:
         gate.check(BOB, await w.lib.repo.get_material(material.id))
     assert (caught.value.status, caught.value.code) == (403, "not_public")
+
+
+async def test_direct_confirmation_does_not_turn_access_into_freshness(
+    closed_world, db
+):
+    w = closed_world
+    await w.deliver()
+    snapshot = """
+      select jsonb_build_array((select count(*) from user_data_confirmation),
+        (select count(*) from user_data_holding),
+        (select count(*) from user_data_holding where subject=:person),
+        (select count(*) from user_data_run_grant),
+        (select count(*) from reading_attempt))
+    """
+    expected = await sql(db, snapshot, person=BOB)
+    assert expected == [0, 1, 0, 0, 0]
+    before = await w.resolve(BOB)
+    assert before.items[0].status == "to_confirm"
+    for args in ({}, {"resolution_id": before.id, "revision": before.revision}):
+        await refused(
+            w.resolver.confirm(
+                BOB,
+                "knowbench",
+                "description",
+                [{"key": KEY_2025.as_dict(), "need_key": "annual"}],
+                {},
+                **args,
+            ),
+            409,
+            "resolution_changed",
+        )
+        assert await sql(db, snapshot, person=BOB) == expected

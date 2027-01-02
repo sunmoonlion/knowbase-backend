@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import date
+from collections.abc import AsyncGenerator
 from typing import Protocol
 
+from app.domain.edition_selection import Use
+from app.domain.edition_views import Progress
 from app.domain.fact_needs import DatedFact, FactKey
+from app.domain.processing_order import Kind
+from app.domain.user_library import Holding
 from app.domain.user_resolution import (
+    BoundEdition,
     Candidate,
     Confirmation,
     DescriptionKey,
@@ -24,7 +29,7 @@ class ResolutionRepository(Protocol):
         key: DescriptionKey,
         *,
         public_access: bool = False,
-        as_of: date | None = None,
+        use: Use | None = None,
     ) -> list[Candidate]: ...
 
     async def fact_candidates(
@@ -34,6 +39,7 @@ class ResolutionRepository(Protocol):
         key: FactKey,
         *,
         public_access: bool = False,
+        use: Use | None = None,
     ) -> list[tuple[Candidate, list[DatedFact]]]: ...
 
     async def check_industries(
@@ -50,11 +56,24 @@ class ResolutionRepository(Protocol):
         """Append only if the latest revision matches the snapshot (0 for new)."""
         ...
 
+    async def reading_progress(
+        self, candidate: Candidate, kind: Kind, key: FactKey | None
+    ) -> Progress: ...
+
+    def editions(
+        self, subject: str, material_id: str, version_no: int
+    ) -> AsyncGenerator[Resolution]: ...
+
     async def resolution(
         self, resolution_id: str, revision: int | None = None
     ) -> Resolution | None: ...
 
-    async def add_confirmation(self, confirmation: Confirmation) -> Confirmation: ...
+    async def add_confirmation(
+        self,
+        confirmation: Confirmation,
+        ready: tuple[BoundEdition, ...],
+        references: tuple[Holding, ...],
+    ) -> None: ...
 
     async def confirmation(self, confirmation_id: str) -> Confirmation | None: ...
 

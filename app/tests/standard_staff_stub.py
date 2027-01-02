@@ -27,7 +27,7 @@ def registry_service(monkeypatch):
         async def request_json(self, method, path, *, operation_id, json_body):
             assert method == "POST" and path == PATH
             check = StandardCheck.model_validate(json_body)
-            assert operation_id == str(check.trial)
+            assert operation_id == str(check.reference)
             replies.append(check)
             if not self.available:
                 raise ServiceUnavailableError()

@@ -83,6 +83,7 @@ def get_user_resolution_service() -> UserResolutionService:
 def _need(n: NeedSpecIn) -> NeedSpec | FactNeed:
     if isinstance(n, FactRequest):
         return FactNeed(
+            selection=n.selection,
             key=n.key,
             name=n.name,
             subject=n.subject,
@@ -99,6 +100,7 @@ def _need(n: NeedSpecIn) -> NeedSpec | FactNeed:
     from app.domain.user_resolution import query_json
 
     return NeedSpec(
+        selection=n.selection,
         source_query=query_json(
             n.source_query.model_dump() if n.source_query else None
         ),
@@ -150,6 +152,7 @@ def _candidate(c: Candidate) -> CandidateRead:
         name=c.name,
         media_type=c.media_type,
         size_bytes=c.size_bytes,
+        finding=c.finding,
     )
 
 

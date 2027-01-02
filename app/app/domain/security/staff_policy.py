@@ -323,6 +323,18 @@ ACTIONS = {
     "classification_publish": [
         "knowbase.knowledge"
     ],
+    "verification_keys": [
+        "knowbase.knowledge"
+    ],
+    "verification_preview": [
+        "knowbase.knowledge"
+    ],
+    "verification_change": [
+        "knowbase.knowledge"
+    ],
+    "verification_receipt": [
+        "knowbase.knowledge"
+    ],
     "audit_records": [
         "knowbase.audit"
     ],
@@ -368,11 +380,12 @@ PAGES = {
         "knowbase.contribution",
         "knowbase.restrict",
         "knowbase.restore_data",
-        "knowbase.erase"
+        "knowbase.erase",
+        "knowbase.knowledge"
     ]
 }
 QUALIFICATIONS = [
     "knowbase.evidence",
     "knowbase.evidence_export"
 ]
-VERSION = "75e4fa13220adfe7079e219a5c364a347d223a9653e187ffda7b1f006907399c"
+VERSION = "5a131ef56c69717ec1c787a318a2ac7a8ebe2d8cb96436af2e2f4e494beeddcc"

@@ -163,7 +163,7 @@ async def market_facts(
 ):
     """跨全市场查公开原件的事实（筛选、排序、排名），条件由用户给；过资格、权限、
     平台总开关那道门（SDD 0047 第 4.4 节）。"""
-    rows = await _call(lambda: service.query_market(owner.subject, _query(payload)))
+    rows = await _call(lambda: service.query_market(owner, _query(payload)))
     return [_row(r) for r in rows]
 
 
@@ -177,7 +177,7 @@ async def market_metrics(
         lambda: service.query_metric(
             payload.metric,
             _query(payload),
-            subject=owner.subject,
+            owner=owner,
             disclosure=payload.disclosure,
         )
     )

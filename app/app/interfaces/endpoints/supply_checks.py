@@ -8,8 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import AppException
 from app.application.services.user_library_service import UserLibraryService
-from app.domain.processing_order import CopyCheck, CopyReceipt
-from app.infrastructure.repositories import supply_checks
+from app.domain.processing_order import (
+    CopyCheck,
+    CopyReceipt,
+    RoundAcceptance,
+    RoundDelivery,
+)
+from app.infrastructure.repositories import round_deliveries, supply_checks
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
     require_supply_service,
@@ -53,3 +58,17 @@ async def confirm(
     service: Annotated[UserLibraryService, Depends(get_user_library_service)],
 ) -> CopyReceipt:
     return await supply_checks.confirm(db, operation, proof, service.now())
+
+
+@router.get("/rounds/{event}")
+async def round_receipt(event: UUID, db: Database) -> RoundAcceptance | None:
+    """KnowFeed recovers an unobserved receipt by its original notice ID."""
+    return await round_deliveries.receipt(db, event)
+
+
+@router.post("/rounds/{event}")
+async def accept_round(
+    event: UUID, proof: RoundDelivery, db: Database
+) -> RoundAcceptance:
+    """KnowFeed sends a completed delivery. This does not start a subscription."""
+    return await round_deliveries.confirm(db, event, proof)

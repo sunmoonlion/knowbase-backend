@@ -1474,52 +1474,55 @@ class SqlUserLibraryRepository:
     async def add_holding(self, holding: Holding) -> Holding:
         """记一条使用权；同一人、同一份、同一个交易编号已有有效的就回已有的那条。"""
         async with self._sessions()() as session:
-            key = uuid.UUID(holding.material_id)
-            source = await _live(session, key)
-            if holding.basis == "purchase":
-                revoked = await session.scalar(
-                    select(UserDataHolding.id)
-                    .where(
-                        UserDataHolding.item_id == key,
-                        UserDataHolding.subject == holding.subject,
-                        UserDataHolding.basis == "purchase",
-                        UserDataHolding.ref == holding.ref,
-                        UserDataHolding.end_reason == "violation_taken_down",
-                    )
-                    .limit(1)
-                )
-                if revoked is not None:
-                    raise conflict("purchase_revoked", "this purchase has been revoked")
-            if holding.ref is not None:
-                existing = await session.scalar(
-                    select(UserDataHolding).where(
-                        UserDataHolding.subject == holding.subject,
-                        UserDataHolding.item_id == uuid.UUID(holding.material_id),
-                        UserDataHolding.ref == holding.ref,
-                        UserDataHolding.ended_at.is_(None),
-                    )
-                )
-                if existing is not None:
-                    if (
-                        existing.basis != holding.basis
-                        or existing.license != holding.license
-                        or existing.version_no != holding.version_no
-                    ):
-                        raise conflict(
-                            "holding_conflict", "the source or terms changed"
-                        )
-                    return _holding(existing)
-            if source.deleted_at:
-                raise not_found()
-            if holding.basis == "purchase" and (
-                source.license != "sale" or source.current_version != holding.version_no
-            ):
-                raise conflict("purchase_conflict", "the offer has changed")
-            if holding.basis == "reference" and source.owner_subject != PUBLIC_OWNER:
-                raise not_found()
-            session.add(_holding_row(holding))
+            saved = await record_holding(session, holding)
             await session.commit()
-            return holding
+            return saved
+
+
+async def record_holding(session: AsyncSession, holding: Holding) -> Holding:
+    key = uuid.UUID(holding.material_id)
+    source = await _live(session, key)
+    if holding.basis == "purchase":
+        revoked = await session.scalar(
+            select(UserDataHolding.id)
+            .where(
+                UserDataHolding.item_id == key,
+                UserDataHolding.subject == holding.subject,
+                UserDataHolding.basis == "purchase",
+                UserDataHolding.ref == holding.ref,
+                UserDataHolding.end_reason == "violation_taken_down",
+            )
+            .limit(1)
+        )
+        if revoked is not None:
+            raise conflict("purchase_revoked", "this purchase has been revoked")
+    if holding.ref is not None:
+        existing = await session.scalar(
+            select(UserDataHolding).where(
+                UserDataHolding.subject == holding.subject,
+                UserDataHolding.item_id == uuid.UUID(holding.material_id),
+                UserDataHolding.ref == holding.ref,
+                UserDataHolding.ended_at.is_(None),
+            )
+        )
+        if existing is not None:
+            if (
+                existing.basis != holding.basis
+                or existing.license != holding.license
+                or existing.version_no != holding.version_no
+            ):
+                raise conflict("holding_conflict", "the source or terms changed")
+            return _holding(existing)
+    if source.deleted_at:
+        raise not_found()
+    if holding.basis == "purchase" and (
+        source.license != "sale" or source.current_version != holding.version_no
+    ):
+        raise conflict("purchase_conflict", "the offer has changed")
+    if holding.basis == "reference" and source.owner_subject != PUBLIC_OWNER:
+        raise not_found()
+    session.add(_holding_row(holding))
+    return holding
 
 
 async def _live(db: AsyncSession, key: uuid.UUID) -> UserDataItem:

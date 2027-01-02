@@ -13,11 +13,12 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import AppException, NotFoundError
 from app.application.services.user_library_service import UserLibraryService
+from app.application.services.user_resolution_service import UserResolutionService
 from app.application.services.user_run_service import UserRunService
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.description_review import Approval, Comparison, Proposal, Receipt
@@ -29,6 +30,7 @@ from app.domain.display import (
     DisplayRequest,
     PreferenceDecision,
 )
+from app.domain.edition_views import References, Verification
 from app.domain.knowledge_identity import SourcePage
 from app.domain.library_reader import ReadingPage, ReadWindow
 from app.domain.library_search import ListedEntry, ShelfQuery
@@ -56,6 +58,7 @@ from app.interfaces.endpoints.user_library_routes import (
     _use,
     get_user_library_service,
 )
+from app.interfaces.endpoints.user_resolution_routes import get_user_resolution_service
 from app.interfaces.endpoints.user_run_routes import edition, get_user_run_service
 from app.interfaces.http.middleware.auth import get_web_current_user
 from app.interfaces.schemas.user_library import (
@@ -95,6 +98,51 @@ ACTING_APP = "knowbase"
 WebUser = Annotated[Principal, Depends(get_web_current_user)]
 Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
 Runs = Annotated[UserRunService, Depends(get_user_run_service)]
+Resolver = Annotated[UserResolutionService, Depends(get_user_resolution_service)]
+
+
+@router.get("/verifications/{key}.{revision}.{position}")
+async def verification(
+    key: UUID,
+    revision: Annotated[int, Path(ge=1, le=999999999)],
+    position: Annotated[int, Path(ge=0, lt=200)],
+    user: WebUser,
+    resolver: Resolver,
+    response: Response,
+) -> Verification:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _call(
+        lambda: resolver.review.detail(
+            user.subject, str(key), revision, position, resolver.now()
+        )
+    )
+
+
+@router.get("/materials/{material_id}/versions/{version_no}/verifications")
+async def edition_history(
+    material_id: UUID,
+    version_no: Annotated[int, Path(ge=1, le=999999999)],
+    user: WebUser,
+    service: Library,
+    resolver: Resolver,
+    response: Response,
+    request: Request,
+    holding_id: UUID | None = None,
+    page: Annotated[int, Query(ge=1, le=1000000)] = 1,
+) -> References:
+    response.headers["Cache-Control"] = "private, no-store"
+    material = str(material_id)
+    holding = _holding(request, holding_id)
+    await _call(
+        lambda: service.get(
+            user.subject, material, version_no=version_no, holding_id=holding
+        )
+    )
+    return await _call(
+        lambda: resolver.review.history(
+            user.subject, material, version_no, page, resolver.now()
+        )
+    )
 
 
 @router.get("/corrections/{event}")

@@ -31,6 +31,7 @@ from app.application.ports.user_runs import UserRunRepository
 from app.application.services.personal_filing import PersonalFilings
 from app.domain.authorizations import AuthorizationPage, AuthorizationQuery
 from app.domain.chart_of_accounts import METRICS
+from app.domain.edition_request import Reviewed
 from app.domain.evidence_search import Lookup, SearchResult, Target
 from app.domain.library_reader import ReadingPin
 from app.domain.method_reads import (
@@ -66,6 +67,7 @@ from app.domain.user_facts import (
     MAX_RESULT_ROWS,
     FactQuery,
     FactRow,
+    Market,
     MetricRow,
     RawFact,
     compute_metric,
@@ -94,10 +96,11 @@ from app.domain.user_readings import (
     parse_text,
     text_digest,
 )
-from app.domain.user_resolution import Resolution
+from app.domain.user_resolution import ItemScope, Resolution
 from app.domain.user_runs import (
     BASES_OF,
     DISPLAY_APP_OF,
+    RUNTIME_APP,
     SCOPE_OF,
     SERVICE_PROCESSES,
     SESSION_HINT_AT,
@@ -120,7 +123,6 @@ from app.domain.vocabulary import VOCAB_VERSION, format_of_media
 
 OUTPUT_READERS = ("knowbench", "knowlab")
 # 专家与测试的运行方（knowbot-test-run 契约）：模型经它读数据
-RUNTIME_APP = "knowbench"
 PROCESSORS = ("knowfeed",)
 # KnowFeed 仅交回原始读法。两种检索索引都从 KnowBase 核准的正文派生。
 # 表格的内容走事实批（write_facts），这里只收它没成的
@@ -191,6 +193,8 @@ class UserRunService:
         ref: str,
         items: list[GrantRequestItem],
         ttl_seconds: int | None = None,
+        *,
+        resolution: Resolution | None = None,
     ) -> RunGrant:
         """本人在应用页面上签：委托、会话（knowbench），孵化（knowlab）。
 
@@ -210,6 +214,7 @@ class UserRunService:
             process,
             executor_app=app,
             absolute_expiry=expires,
+            resolution=resolution,
             beneficiary=subject,
             issued_by=subject,
             ref=ref,
@@ -396,7 +401,7 @@ class UserRunService:
         resolution: Resolution,
         items: list[GrantRequestItem],
         ttl_seconds: int | None = None,
-        confirmed_needs: frozenset[str] = frozenset(),
+        confirmed_items: frozenset[ItemScope] = frozenset(),
     ) -> RunGrant:
         """等数据的委托数据齐了：执行的应用凭本人那次确认续签（所有者 10-27 定「自动
         接着跑」，0043 第 3.4 节）。确认与清单由调用方先核过（`confirmed_for_run`）。
@@ -408,40 +413,13 @@ class UserRunService:
             raise refused("app_invalid", "a delegation runs in knowbench")
         if await self.runs.is_ref_released(caller, ref):
             raise conflict("ref_released", "the run ref has already been released")
-        # 同一内容版本可以同时满足报表、分页等多项需求。不能以内容ID覆盖候选读法。
-        offered = [
-            c
-            for item in resolution.items
-            if item.need_key in confirmed_needs
-            for c in item.chosen + item.candidates
-        ]
-        for request in items:
-            pin = request.pin
-            if request.basis == "frozen_binding":
-                if request.basis_ref != resolution.consumer:
-                    raise denied(
-                        "binding_mismatch", "a binding is for another expert version"
-                    )
-                continue
-            matching = [
-                c
-                for c in offered
-                if (c.material_id, c.version_no, c.sha256, c.basis)
-                == (pin.material_id, pin.version_no, pin.sha256, request.basis)
-            ]
-            if not matching:
-                raise denied("outside_resolution", "an item is not on the list")
-            if pin.rendition_kind is not None and not any(
-                (c.rendition_kind, c.rendition_no, c.rendition_sha256)
-                == (pin.rendition_kind, pin.rendition_no, pin.rendition_sha256)
-                for c in matching
-            ):
-                raise denied("outside_resolution", "a reading is not on the list")
         return await self._issue(
             "delegation",
             executor_app=caller,
             beneficiary=subject,
             issued_by=f"confirmation:{confirmation_id}",
+            resolution=resolution,
+            approved=confirmed_items,
             ref=ref,
             items=items,
             reader_role="app",
@@ -580,6 +558,7 @@ class UserRunService:
         reader_role: str = "app",
         ttl_seconds: int | None = None,
         platform: str | None = None,
+        resolution: Resolution | None = None,
     ) -> RunGrant:
         """knowlab 签：测试凭展示依据（固定测试集，不许中途追加）；平台过程凭
         `platform:` 依据，读的一方分运营与机器，上限按过程配。机器重跑的一条用例可以
@@ -589,12 +568,15 @@ class UserRunService:
         运营在 knowlab 管理端看；签发方都记 knowlab。"""
         if caller != "knowlab":
             raise denied("service_scope_denied", "only knowlab signs these grants")
+        if resolution is not None and process != "test":
+            raise refused("process_invalid", "A test list cannot grant platform access")
         if process == "test":
             if reader_role != "app":
                 raise refused("reader_role_invalid", "a test is read by the app")
             return await self._issue(
                 "test",
                 executor_app=RUNTIME_APP,
+                resolution=resolution,
                 beneficiary=beneficiary,
                 issued_by=caller,
                 ref=ref,
@@ -1295,7 +1277,7 @@ class UserRunService:
                 covered[pin] = (grant, item, version)
         if not covered:
             return []
-        rows = await self.runs.facts(query, pins=list(covered))
+        rows = await self.runs.facts(query, scope=list(covered))
         for pin, (grant, item, version) in covered.items():
             tables: dict[int, list[FactRow]] = {}
             for row in rows:
@@ -1321,27 +1303,31 @@ class UserRunService:
         return rows
 
     async def query_market(
-        self, subject: str, query: FactQuery, *, first_release: bool = False
+        self, owner: Owner, query: FactQuery, *, first_release: bool = False
     ) -> list[FactRow]:
         """跨全市场查公开原件的事实（筛选、排序、排名、统计）：过资格、权限、平台总开关
         那道门；条件由用户或他的专家给（决定 ⑪）。只查公开原件的行（权限）。
         公开数据不逐份记读数。"""
-        self.gate.check(subject)
-        return await self.runs.facts(query.checked(), first_release=first_release)
+        self.gate.check(owner.subject)
+        if not query.ids and owner.app not in DISPLAY_APP_OF.values():
+            raise conflict("edition_unverified", "Publication purpose is unknown")
+        return await self.runs.facts(
+            query.checked(), scope=Market(owner.app, self.now(), first_release)
+        )
 
     async def query_metric(
         self,
         metric_key: str,
         query: FactQuery,
         *,
-        subject: str | None = None,
+        owner: Owner | None = None,
         disclosure: Literal["first", "latest"] = "first",
         executor_app: str | None = None,
         reader: str | None = None,
         beneficiary: str | None = None,
         run_ref: str | None = None,
     ) -> list[MetricRow]:
-        """按指标算：给 `run_ref` 的只用钉住的那几份，不给的查全市场公开原件（`subject`
+        """按指标算：给 `run_ref` 的只用钉住的那几份，不给的查全市场公开原件（`owner`
         是谁在查，过那道门）。"""
         metric = METRICS.get(metric_key)
         if metric is None:
@@ -1359,34 +1345,20 @@ class UserRunService:
             ),
             period_to=query.period_to,
             duration=query.duration,
+            period_end_codes=metric.period_end_codes,
             consolidation=query.consolidation,
             limit=MAX_RESULT_ROWS,
         )
-        queries = [wide]
-        if metric.period_end_codes and query.duration:
-            stock_codes = metric.period_end_codes
-            queries = [
-                replace(
-                    wide, codes=tuple(code for code in codes if code not in stock_codes)
-                ),
-                replace(wide, codes=stock_codes, duration="instant"),
-            ]
-        rows = []
-        for part in queries:
-            if run_ref is not None:
-                assert executor_app and reader and beneficiary
-                rows.extend(
-                    await self.query_facts(
-                        executor_app, reader, beneficiary, run_ref, part
-                    )
-                )
-            else:
-                assert subject is not None
-                rows.extend(
-                    await self.query_market(
-                        subject, part, first_release=disclosure == "first"
-                    )
-                )
+        if run_ref is not None:
+            assert executor_app and reader and beneficiary
+            rows = await self.query_facts(
+                executor_app, reader, beneficiary, run_ref, wide
+            )
+        else:
+            assert owner is not None
+            rows = await self.query_market(
+                owner, wide, first_release=disclosure == "first"
+            )
         results = compute_metric(
             metric, rows, disclosure=disclosure, duration=query.duration
         )
@@ -1605,11 +1577,32 @@ class UserRunService:
         absolute_expiry: datetime | None = None,
         order: ProcessingOrder | None = None,
         method_only: bool = False,
+        resolution: Resolution | None = None,
+        approved: frozenset[ItemScope] | None = None,
     ) -> RunGrant:
         """逐项核：版本与摘要、读法与摘要、权利依据、内容所有者；全过才签。"""
         check_ref(ref)
         if not items:
             raise refused("items_invalid", "give at least one item")
+        reviewed = None
+        confirmed = ()
+        if resolution is not None:
+            if (
+                process not in ("test", "delegation")
+                or resolution.subject != beneficiary
+                or resolution.app != DISPLAY_APP_OF[process]
+                or (
+                    resolution.task_ref != ref
+                    and (approved is None or resolution.task_ref is not None)
+                )
+            ):
+                raise denied(
+                    "resolution_mismatch", "Check the original assignment and list"
+                )
+            confirmed = resolution.bind(items, approved)
+            reviewed = Reviewed(
+                resolution_id=uuid.UUID(resolution.id), revision=resolution.revision
+            )
         pins = check_pins(tuple(i.pin for i in items))
         granted: dict[tuple[str, int], GrantItem] = {}
         for request in items:
@@ -1647,6 +1640,7 @@ class UserRunService:
                 reader_role=reader_role,  # type: ignore[arg-type]
                 scope=SCOPE_OF[process],
                 method_only=method_only,
+                reviewed=reviewed,
                 input_set_id=input_set.id,
                 items=tuple(granted.values()),
                 issued_at=now,
@@ -1656,6 +1650,7 @@ class UserRunService:
             input_set=input_set,
             appendable=appendable,
             order=order,
+            confirmed=confirmed,
         )
 
     async def _check_item(

@@ -18,14 +18,17 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import cast
 
 from app.application.ports.user_library import UserLibraryRepository
 from app.application.ports.user_resolution import ResolutionRepository
 from app.application.ports.user_runs import UserRunRepository
 from app.application.services.call_rate import RateLimiter
+from app.application.services.edition_review import EditionReview
+from app.domain.edition_selection import Use
 from app.domain.fact_needs import FactKey, FactNeed, pick
 from app.domain.public_access import PublicGate
-from app.domain.user_data import UserDataError, not_found, refused
+from app.domain.user_data import UserDataError, conflict, not_found, refused
 from app.domain.user_library import Holding, require_industry
 from app.domain.user_resolution import (
     CONFIRMATION_TTL,
@@ -33,11 +36,16 @@ from app.domain.user_resolution import (
     MAX_ITEMS,
     MAX_NEEDS,
     AnyNeed,
+    BoundEdition,
     Candidate,
     Confirmation,
+    ConfirmationKind,
     DescriptionKey,
+    ItemScope,
     NeedSpec,
+    PeriodRule,
     Preference,
+    Reading,
     Resolution,
     ResultItem,
     TaskParams,
@@ -49,7 +57,7 @@ from app.domain.user_resolution import (
     rank,
 )
 from app.domain.user_runs import denied
-from app.domain.vocabulary import VOCAB_VERSION
+from app.domain.vocabulary import FORMATS, VOCAB_VERSION
 
 RESOLVING_APPS = ("knowbench", "knowlab")
 SUPPLIERS = ("knowfeed",)
@@ -74,12 +82,12 @@ class UserResolutionService:
     ) -> None:
         self.repo = repo
         self.library = library
-        self.runs = runs
         self.now = clock
         self.new_id = new_id
         self.limiter = limiter or _lookups
         # 公开原件那道门（资格、权限、平台总开关，0047）：过得去时公开原件层算候选
         self.gate = gate or PublicGate()
+        self.review = EditionReview(repo, library, runs, self.gate)
 
     # —— 按描述查 ——
 
@@ -165,7 +173,7 @@ class UserResolutionService:
         items = await self._resolve_needs(
             subject, app, current.consumer, extra, current.params
         )
-        return await self.repo.add_resolution(
+        saved = await self.repo.add_resolution(
             Resolution(
                 id=current.id,
                 revision=0,
@@ -182,6 +190,7 @@ class UserResolutionService:
             ),
             expected_revision=current.revision,
         )
+        return await self.review.project(saved, self.now())
 
     async def revise_needs(
         self, subject: str, app: str, resolution_id: str, needs: Sequence[AnyNeed]
@@ -227,7 +236,7 @@ class UserResolutionService:
         """本人重新核对自己的清单；只重解析，不确认、不授权、不采集。"""
         self._resolving_app(app)
         current = await self._own_resolution(subject, app, resolution_id, None)
-        return await self._refresh(current)
+        return await self._refresh(current, reconsider=True)
 
     async def refresh_for_run(
         self, caller: str, subject: str, resolution_id: str
@@ -239,24 +248,32 @@ class UserResolutionService:
         重找，出清单新修订；什么都没变就回当前修订，不出新的。
         """
         current = await self._run_resolution(caller, subject, resolution_id, None)
-        return await self._refresh(current)
+        return await self._refresh(current, reconsider=False)
 
-    async def _refresh(self, current: Resolution) -> Resolution:
-        fresh = await self._resolve_needs(
-            current.subject,
-            current.app,
-            current.consumer,
-            list(current.needs),
-            current.params,
-            continuing=True,
+    async def _refresh(self, current: Resolution, *, reconsider: bool) -> Resolution:
+        # Only an explicit owner request may propose a replacement for an
+        # obsolete edition. Keep hidden and revoked selections sealed.
+        previous = list(current.items)
+        if reconsider:
+            now = self.now()
+            for pos, entry in enumerate(previous):
+                if entry.status == "resolved":
+                    checked = await self.review.check(current, entry, now)
+                    if checked.item.reason == "evidence_changed":
+                        previous[pos] = checked.item
+        items = tuple(
+            await self._resolve_needs(
+                current.subject,
+                current.app,
+                current.consumer,
+                current.needs,
+                current.params,
+                previous=tuple(previous),
+            )
         )
-        settled = {
-            (i.need_key, i.key): i for i in current.items if i.status == "resolved"
-        }
-        items = tuple(settled.get((i.need_key, i.key), i) for i in fresh)
         if items == current.items:
-            return current
-        return await self.repo.add_resolution(
+            return await self.review.project(current, self.now())
+        saved = await self.repo.add_resolution(
             Resolution(
                 id=current.id,
                 revision=0,
@@ -274,6 +291,7 @@ class UserResolutionService:
             expected_revision=current.revision,
             continuing=True,
         )
+        return await self.review.project(saved, self.now())
 
     async def confirmed_for_run(
         self,
@@ -283,7 +301,7 @@ class UserResolutionService:
         ref: str,
         resolution_id: str,
         revision: int,
-    ) -> tuple[Resolution, frozenset[str]]:
+    ) -> tuple[Resolution, frozenset[ItemScope]]:
         """凭确认续签之前核：确认是这个人在这个应用上点的、7 天内、对的是这件任务
         和这张清单。回要签的那一修订，与确认时那一修订里有的需求项：签进授权的只能是
         这些需求项的候选——运行中专家新加的需求项（request_data）要本人另行确认，
@@ -317,18 +335,22 @@ class UserResolutionService:
         eligible = [n for n in resolution.needs if prior.get(n.key) == n]
         if pins := industry_pins(eligible):
             await self.repo.check_industries(pins, continuing=True)
-        return resolution, frozenset(n.key for n in eligible)
+        return resolution, confirmation.approved_items(
+            confirmed, resolution, {n.key for n in eligible}
+        )
 
     async def get_resolution(
         self, subject: str, app: str, resolution_id: str, revision: int | None
     ) -> Resolution:
-        return await self._own_resolution(subject, app, resolution_id, revision)
+        row = await self._own_resolution(subject, app, resolution_id, revision)
+        return await self.review.project(row, self.now())
 
     async def get_for_run(
         self, caller: str, subject: str, resolution_id: str, revision: int | None
     ) -> Resolution:
         """执行的应用替在等数据的任务看清单（哪几项定了、哪几项还没）。"""
-        return await self._run_resolution(caller, subject, resolution_id, revision)
+        row = await self._run_resolution(caller, subject, resolution_id, revision)
+        return await self.review.project(row, self.now())
 
     async def _resolve_needs(
         self,
@@ -338,15 +360,32 @@ class UserResolutionService:
         needs: Sequence[AnyNeed],
         params: TaskParams,
         *,
-        continuing: bool = False,
+        previous: tuple[ResultItem, ...] | None = None,
     ) -> list[ResultItem]:
         if pins := industry_pins(needs):
-            await self.repo.check_industries(pins, continuing=continuing)
+            await self.repo.check_industries(pins, continuing=previous is not None)
         preferences = {
             p.key_id: p
             for p in await self.repo.preferences(subject, consumer)
             if p.vocab_version == VOCAB_VERSION
         }
+        # Once presented, the subject and periods belong to the request. A
+        # late discovery may fill a gap but cannot displace an agreed period.
+        if previous is not None:
+            by_key = {n.key: n for n in needs}
+            return [
+                entry
+                if entry.status == "resolved"
+                else await self._resolve_one(
+                    subject,
+                    app,
+                    by_key[entry.need_key],
+                    Wanted(entry.need_key, entry.key),
+                    preferences.get(key_id(entry.key)),
+                    params,
+                )
+                for entry in previous
+            ]
         items: list[ResultItem] = []
         for need in needs:
             groups: dict[str | None, list[tuple[Wanted, ResultItem]]] = {}
@@ -374,10 +413,14 @@ class UserResolutionService:
         wanted: Wanted,
         preference: Preference | None,
         params: TaskParams,
+        *,
+        confirming: bool = False,
     ) -> ResultItem:
         if isinstance(wanted.key, FactKey):
             assert isinstance(need, FactNeed)
-            return await self._resolve_facts(subject, app, need, wanted.key)
+            return await self._resolve_facts(
+                subject, app, need, wanted.key, confirming=confirming
+            )
         assert isinstance(need, NeedSpec)
         key = wanted.key
         found = [
@@ -386,8 +429,15 @@ class UserResolutionService:
                 subject,
                 app,
                 key,
-                public_access=self.gate.allows(subject),
-                as_of=params.task_date if need.period.disclosed_by_task_date else None,
+                public_access=confirming or self.gate.allows(subject),
+                use=Use(
+                    self.now(),
+                    need.selection,
+                    source_query=key.source_query,
+                    cutoff_day=params.task_date
+                    if need.period.disclosed_by_task_date
+                    else None,
+                ),
             )
             if c.data_format in need.formats
             and (not need.sources or c.content_origin in need.sources)
@@ -397,15 +447,35 @@ class UserResolutionService:
             found = [
                 c
                 for c in found
-                if c.disclosed_on and c.disclosed_on <= params.task_date
+                if (c.disclosed_on and c.disclosed_on <= params.task_date)
+                or (
+                    not c.disclosed_on and c.finding and c.finding.state == "unverified"
+                )
             ]
         usable = [c for c in found if c.usable]
-        shown = [c for c in usable if c.shown]
-        reading_missing = False
+        visible = [c for c in usable if c.shown]
+        pending = [
+            c
+            for c in visible
+            if not _proved(c) and (not c.finding or c.finding.state != "other")
+        ]
+        shown = [c for c in visible if _proved(c)]
+        if pending and len(shown) < need.min_count:
+            return _unverified(need, key, pending)
+        if (
+            need.selection
+            and need.selection.mode in ("fixed", "subscription")
+            and not shown
+        ):
+            return _unverified(need, key, [])
         if need.reading != "original" and shown:
-            with_reading = [await self._with_reading(c, need.reading) for c in shown]
-            ready = [c for c in with_reading if c is not None]
-            reading_missing = not ready
+            ready = [
+                c
+                for c in [await self.review.reading(v, need.reading) for v in shown]
+                if c is not None
+            ]
+            if len(ready) < need.min_count and len(ready) < len(shown):
+                return _await_reading(need, key, shown)
             shown = ready
         if shown:
             chosen, reason = _choose(shown, need, preference)
@@ -418,7 +488,7 @@ class UserResolutionService:
                     need.key, key, "resolved", chosen=tuple(chosen), reason=reason
                 )
         hidden = [c for c in usable if not c.shown]
-        if hidden and not reading_missing:
+        if hidden:
             return ResultItem(need.key, key, "not_shown", candidates=tuple(hidden))
         if found and not usable:
             return ResultItem(need.key, key, "unusable", reason="disabled")
@@ -427,35 +497,63 @@ class UserResolutionService:
                 need.key,
                 key,
                 "not_collectable",
-                reason="reading_missing" if reading_missing else "source_restricted",
+                reason="source_restricted",
             )
-        if reading_missing:
-            return ResultItem(need.key, key, "to_confirm", reason="reading_missing")
         if key.source_query is None and key.subject is None:
             return ResultItem(need.key, key, "not_collectable", reason="no_subject")
         # 词表只描述所需资料。渠道和条件由 KnowFeed 预匹配。
         return ResultItem(need.key, key, "to_confirm")
 
     async def _resolve_facts(
-        self, subject: str, app: str, need: FactNeed, key: FactKey
+        self, subject: str, app: str, need: FactNeed, key: FactKey, *, confirming: bool
     ) -> ResultItem:
         """要哪些数（SDD 0051 第 2.2 节）：在他能用的资料的表格读法里找这一期这几个数，
         按披露版本挑；齐了就定，缺的交 knowfeed（取法由 knowfeed 定）。"""
         found = await self.repo.fact_candidates(
-            subject, app, key, public_access=self.gate.allows(subject)
+            subject,
+            app,
+            key,
+            public_access=confirming or self.gate.allows(subject),
+            use=Use(self.now(), need.selection, initial_only=key.disclosure == "first"),
         )
         usable = [(c, facts) for c, facts in found if c.usable]
         if found and not usable:
             return ResultItem(need.key, key, "unusable", reason="disabled")
+        pending = [
+            c
+            for c, _ in usable
+            if c.shown and c.finding and c.finding.state == "unverified"
+        ]
+        if pending:
+            return _unverified(need, key, pending)
+        usable = [(c, facts) for c, facts in usable if not c.shown or _proved(c)]
         shown = [(c, facts) for c, facts in usable if c.shown]
+        if (
+            need.selection
+            and need.selection.mode in ("fixed", "subscription")
+            and not shown
+        ):
+            return _unverified(need, key, [])
         picked = pick(key.need_for(need), [f for _, facts in shown for f in facts])
         if picked.undecided:
+            # A selectable alternative must itself provide the complete reading.
+            choices = tuple(
+                c
+                for c, rows in shown
+                if rows
+                and not (option := pick(key.need_for(need), rows)).missing
+                and not option.undecided
+            )
+            if len(choices) < 2:
+                return ResultItem(
+                    need.key,
+                    key,
+                    "unverified",
+                    candidates=tuple(c for c, _ in shown),
+                    reason="conflict",
+                )
             return ResultItem(
-                need.key,
-                key,
-                "ambiguous",
-                candidates=tuple(c for c, _ in shown),
-                reason="several_reports",
+                need.key, key, "ambiguous", candidates=choices, reason="several_reports"
             )
         if not picked.missing:
             used = {(row.material_id, row.version_no) for row in picked.facts.values()}
@@ -473,31 +571,18 @@ class UserResolutionService:
             everything = pick(
                 key.need_for(need), [f for _, facts in usable for f in facts]
             )
-            if not everything.missing and not everything.undecided:
+            if (not everything.missing and not everything.undecided) or any(
+                not rows for _, rows in hidden
+            ):
                 return ResultItem(
                     need.key, key, "not_shown", candidates=tuple(c for c, _ in hidden)
                 )
+        if shown:
+            return _await_reading(need, key, [c for c, _ in shown])
         return ResultItem(need.key, key, "to_confirm", reason="facts_missing")
 
-    async def _with_reading(self, c: Candidate, reading: str) -> Candidate | None:
-        """要正文、按页文字、表格的：取那一版当前获准的读法；没有就是 None。"""
-        version = await self.library.version(c.material_id, c.version_no)
-        if version is None:
-            return None
-        selected = await self.runs.current_reading(version.id, reading)
-        if not selected:
-            return None
-        return Candidate(
-            **{
-                **c.__dict__,
-                "rendition_kind": selected.kind,
-                "rendition_no": selected.rendition_no,
-                "rendition_sha256": selected.sha256,
-            }
-        )
-
     # 确认是 7 天内可用于受理/续签的授权依据，不是采集执行状态。
-    # 是否正在取由消费方持有的 demand_id 与 knowfeed 回执证明；没有读法就仍待确认。
+    # 是否正在取由消费方持有的 demand_id 与 knowfeed 回执证明。原件已齐只跟进读法。
     # 不扫描别的任务确认单，否则失败旧单、甚至不同 reading 会锁住新任务。
 
     # —— 确认 ——
@@ -528,12 +613,20 @@ class UserResolutionService:
             raise refused("supply_too_large", "supply snapshot is too large")
         needs: tuple[dict[str, object], ...] = ()
         resolution = None
+        if (resolution_id is None) != (revision is None):
+            raise refused(
+                "revision_required", "Confirm the exact list and revision together"
+            )
         if resolution_id is not None:
             if kind != "description":
                 raise refused("kind_invalid", "a resolution confirms descriptions")
             resolution = await self._own_resolution(
                 subject, app, resolution_id, revision
             )
+            if resolution.task_ref is not None and resolution.task_ref != task_ref:
+                raise denied(
+                    "confirmation_mismatch", "The list belongs to another assignment"
+                )
         cleaned = [
             _confirm_item(kind, i, n + 1, resolution) for n, i in enumerate(items)
         ]
@@ -541,116 +634,74 @@ class UserResolutionService:
             used = {str(i["need_key"]) for i in cleaned}
             needs = tuple(n.as_dict() for n in resolution.needs if n.key in used)
         now = self.now()
-        confirmation = await self.repo.add_confirmation(
-            Confirmation(
-                id=self.new_id(),
-                subject=subject,
-                app=app,
-                kind=kind,  # type: ignore[arg-type]
-                items=tuple(cleaned),
-                supply=dict(supply),
-                created_at=now,
-                expires_at=now + CONFIRMATION_TTL,
-                task_ref=task_ref,
-                resolution_id=resolution.id if resolution else None,
-                resolution_revision=resolution.revision if resolution else None,
-                needs=needs,
-            )
+        confirmation = Confirmation(
+            id=self.new_id(),
+            subject=subject,
+            app=app,
+            kind=cast(ConfirmationKind, kind),
+            items=tuple(cleaned),
+            supply=dict(supply),
+            created_at=now,
+            expires_at=now + CONFIRMATION_TTL,
+            task_ref=task_ref,
+            resolution_id=resolution.id if resolution else None,
+            resolution_revision=resolution.revision if resolution else None,
+            needs=needs,
         )
-        branches = []
+        branches: list[dict[str, str]] = []
+        references: list[Holding] = []
+        ready: list[BoundEdition] = []
         for item in cleaned:
             branch = "supply"
             if kind == "description":
-                branch = await self._entry_branch(subject, app, confirmation, item)
+                # Before creating an authority or a reference, check the same
+                # requirements as the task. An existing public copy may be
+                # referenced with explicit consent even outside open access.
+                raw = item["key"]
+                assert isinstance(raw, dict)
+                key = key_from_dict(raw)
+                if resolution:
+                    need = next(
+                        n for n in resolution.needs if n.key == item["need_key"]
+                    )
+                    params = resolution.params
+                else:
+                    need = _direct_need(key, cast(Reading, item["reading"]))
+                    params = TaskParams(task_date=now.date())
+                result = await self._resolve_one(
+                    subject,
+                    app,
+                    need,
+                    Wanted(need.key, key),
+                    None,
+                    params,
+                    confirming=True,
+                )
+                if result.status not in ("resolved", "to_confirm", "not_collectable"):
+                    raise conflict(
+                        "resolution_changed",
+                        "Review the current candidates before confirming",
+                    )
+                if result.status == "resolved":
+                    branch = "ready"
+                    for candidate in result.chosen:
+                        ready.append(BoundEdition(candidate, need))
+                        if candidate.basis == "public":
+                            references.append(
+                                Holding(
+                                    id=self.new_id(),
+                                    subject=subject,
+                                    material_id=candidate.material_id,
+                                    basis="reference",
+                                    license="via_expert",
+                                    created_at=now,
+                                    version_no=candidate.version_no,
+                                    ref=f"confirmation:{confirmation.id}:{item['item_id']}",
+                                )
+                            )
             branches.append({"item_id": str(item["item_id"]), "branch": branch})
+        await self.repo.add_confirmation(confirmation, tuple(ready), tuple(references))
         return confirmation, branches
-
-    async def _entry_branch(
-        self,
-        subject: str,
-        app: str,
-        confirmation: Confirmation,
-        item: dict[str, object],
-    ) -> str:
-        """入口分支（0043 第 3.3 节第 4 条）：他已经能用、读法也齐 → ready；他还没有、
-        但公开原件层这一份与要的读法都齐 → 当场按这次确认记一条引用，立即完成（ready）；
-        否则交 knowfeed（supply）。"""
-        key = key_from_dict(item["key"])  # type: ignore[arg-type]
-        if isinstance(key, FactKey):
-            return await self._facts_entry_branch(subject, app, confirmation, item, key)
-        reading = str(item.get("reading") or "original")
-        found = await self.repo.candidates(subject, app, key, public_access=True)
-        for candidate in [c for c in found if c.usable and c.shown]:
-            ready = (
-                candidate
-                if reading == "original"
-                else await self._with_reading(candidate, reading)
-            )
-            if ready is None:
-                continue
-            if candidate.basis == "public":
-                await self.library.add_holding(
-                    Holding(
-                        id=self.new_id(),
-                        subject=subject,
-                        material_id=candidate.material_id,
-                        basis="reference",
-                        license="via_expert",
-                        created_at=self.now(),
-                        version_no=candidate.version_no,
-                        ref=f"confirmation:{confirmation.id}:{item['item_id']}",
-                    )
-                )
-            return "ready"
-        return "supply"
-
-    async def _facts_entry_branch(
-        self,
-        subject: str,
-        app: str,
-        confirmation: Confirmation,
-        item: dict[str, object],
-        key: FactKey,
-    ) -> str:
-        """「要哪些数」的入口分支：他能用的、加上公开原件层的，这几个数都齐、
-        挑得出 → ready（用到的公开原件当场记引用）；否则交 knowfeed。"""
-        need = FactNeed(
-            key=str(item.get("need_key") or "facts"),
-            name="facts",
-            subject=key.subject,
-            start=key.period_end,
-            end=key.period_end,
-            codes=key.codes,
-            consolidation=key.consolidation,
-            duration=key.duration,
-            disclosure=key.disclosure,
-        )
-        found = [
-            (c, facts)
-            for c, facts in await self.repo.fact_candidates(
-                subject, app, key, public_access=True
-            )
-            if c.usable and c.shown
-        ]
-        picked = pick(need, [f for _, facts in found for f in facts])
-        if picked.missing or picked.undecided:
-            return "supply"
-        used = {(row.material_id, row.version_no) for row in picked.facts.values()}
-        for candidate, _ in found:
-            if candidate.material_id in used and candidate.basis == "public":
-                await self.library.add_holding(
-                    Holding(
-                        id=self.new_id(),
-                        subject=subject,
-                        material_id=candidate.material_id,
-                        basis="reference",
-                        license="via_expert",
-                        created_at=self.now(),
-                        version_no=candidate.version_no,
-                        ref=f"confirmation:{confirmation.id}:{item['item_id']}",
-                    )
-                )
-        return "ready"
 
     async def check_confirmation(
         self, caller: str, confirmation_id: str, subject: str
@@ -749,6 +800,64 @@ def _checked_needs(
     return checked
 
 
+def _direct_need(key: DescriptionKey | FactKey, reading: Reading) -> AnyNeed:
+    """A direct request names the exact key and accepts all its original formats."""
+    if isinstance(key, FactKey):
+        return FactNeed(
+            key="facts",
+            name="facts",
+            subject=key.subject,
+            start=key.period_end,
+            end=key.period_end,
+            codes=key.codes,
+            consolidation=key.consolidation,
+            duration=key.duration,
+            disclosure=key.disclosure,
+        )
+    return NeedSpec(
+        key="direct",
+        name="direct",
+        doc_type=key.doc_type,
+        period=PeriodRule("none"),
+        formats=tuple(FORMATS),
+        reading=reading,
+        subject=key.subject,
+        edition=key.edition,
+        source_query=key.source_query,
+    )
+
+
+def _proved(c: Candidate) -> bool:
+    return bool(c.finding and c.finding.state == "satisfied")
+
+
+def _await_reading(
+    need: AnyNeed, key: DescriptionKey | FactKey, rows: list[Candidate]
+) -> ResultItem:
+    return ResultItem(
+        need.key,
+        key,
+        "awaiting_reading",
+        candidates=tuple(rows),
+        reason="reading_missing",
+    )
+
+
+def _unverified(
+    need: AnyNeed, key: DescriptionKey | FactKey, rows: list[Candidate]
+) -> ResultItem:
+    reason = (
+        "delivery_missing"
+        if need.selection and need.selection.cycle
+        else "edition_unknown"
+    )
+    if rows and rows[0].finding:
+        reason = rows[0].finding.reason
+    return ResultItem(
+        need.key, key, "unverified", candidates=tuple(rows), reason=reason
+    )
+
+
 def _choose(
     shown: list[Candidate], need: NeedSpec, preference: Preference | None
 ) -> tuple[list[Candidate] | None, str | None]:
@@ -774,7 +883,14 @@ def _settle_tentative(
     没拿到就不列（不算缺）。"""
     tentative = [r for w, r in group if w.tentative]
     firm = [r for w, r in group if not w.tentative]
-    used = [r for r in tentative if r.status == "resolved"]
+    used = [
+        r
+        for r in tentative
+        if r.status == "resolved"
+        or (
+            r.status in ("unverified", "ambiguous", "awaiting_reading") and r.candidates
+        )
+    ]
     if used and firm:
         firm = firm[: len(firm) - len(used)]
     return used + firm

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
+from app.domain.edition_request import Reviewed
 from app.domain.user_data import UserDataError, refused
 
 Process = Literal[
@@ -88,6 +89,7 @@ DISPLAY_APP_OF: dict[str, str] = {
     "session": "knowbench",
     "incubation": "knowlab",
 }
+RUNTIME_APP = "knowbench"
 MAX_PINS = 200
 # 会话累计读到这么多份时界面提示一次，不挡
 SESSION_HINT_AT = 50
@@ -217,6 +219,7 @@ class RunGrant:
     revoke_reason: str | None = None
 
     method_only: bool = False
+    reviewed: Reviewed | None = None
     # Keep the original ambiguity even after the visible items shrink.
     multiple_versions: frozenset[str] = frozenset()
 

@@ -24,7 +24,7 @@ from app.domain.processing_order import (
 )
 from app.domain.run_consent import ReadWithdrawal, RunTarget, RunUse
 from app.domain.user_data import Owner
-from app.domain.user_facts import FactQuery, FactRow, RawFact
+from app.domain.user_facts import FactQuery, FactRow, Market, RawFact
 from app.domain.user_library import (
     ContentVersion,
     Holding,
@@ -33,6 +33,7 @@ from app.domain.user_library import (
     Rendition,
 )
 from app.domain.user_readings import Page, TextReading
+from app.domain.user_resolution import BoundEdition
 from app.domain.user_runs import (
     GrantItem,
     InputPin,
@@ -115,8 +116,7 @@ class UserRunRepository(Protocol):
         self,
         query: FactQuery,
         *,
-        pins: list[InputPin] | None = None,
-        first_release: bool = False,
+        scope: list[InputPin] | Market,
     ) -> list[FactRow]: ...
 
     async def input_set(self, input_set_id: str) -> InputSet | None: ...
@@ -128,6 +128,7 @@ class UserRunRepository(Protocol):
         input_set: InputSet,
         appendable: bool,
         order: ProcessingOrder | None = None,
+        confirmed: tuple[BoundEdition, ...] = (),
     ) -> RunGrant:
         """同一件事排队取下一个修订号；别人的同名事 409 `ref_taken`。"""
         ...

@@ -13,11 +13,15 @@ from datetime import datetime
 from typing import cast
 
 from sqlalchemy import (
+    ARRAY,
     Select,
+    Uuid,
     and_,
+    any_,
     case,
     exists,
     func,
+    literal,
     or_,
     select,
     text,
@@ -37,6 +41,7 @@ from app.domain.authorizations import (
     AuthorizationQuery,
 )
 from app.domain.chart_of_accounts import CHART, CHART_VERSION, standard_unit
+from app.domain.edition_request import Reviewed
 from app.domain.evidence_search import Lookup, SearchResult
 from app.domain.method_reads import (
     MethodRead,
@@ -54,7 +59,7 @@ from app.domain.processing_order import (
 )
 from app.domain.run_consent import ReadWithdrawal, RunTarget, RunUse
 from app.domain.user_data import Owner, UserDataError, check_size, conflict, not_found
-from app.domain.user_facts import FactQuery, FactRow, RawFact
+from app.domain.user_facts import FactQuery, FactRow, Market, RawFact
 from app.domain.user_library import (
     PUBLIC_OWNER,
     ContentVersion,
@@ -66,7 +71,9 @@ from app.domain.user_library import (
     license_rank,
 )
 from app.domain.user_readings import Page, TextReading
+from app.domain.user_resolution import BoundEdition
 from app.domain.user_runs import (
+    DISPLAY_APP_OF,
     GrantItem,
     InputPin,
     InputSet,
@@ -112,6 +119,7 @@ from app.infrastructure.repositories import (
     run_consent,
     statement_tables,
 )
+from app.infrastructure.repositories.editions import market_versions, require_current
 from app.infrastructure.repositories.reading_indexes import record_indexes
 from app.infrastructure.repositories.restrictions import covers
 from app.infrastructure.repositories.user_library import (
@@ -123,11 +131,20 @@ from app.infrastructure.repositories.user_library import (
     item_description,
     space_used,
 )
+from app.infrastructure.repositories.user_resolution import (
+    lock_assignment,
+    require_reviewed,
+)
 
 
 def _grant(row: UserDataRunGrant, items: list[UserDataRunGrantItem]) -> RunGrant:
     return RunGrant(
         id=str(row.id),
+        reviewed=Reviewed(
+            resolution_id=row.resolution_id, revision=row.resolution_revision
+        )
+        if row.resolution_id and row.resolution_revision
+        else None,
         process=row.process,  # type: ignore[arg-type]
         executor_app=row.executor_app,
         beneficiary=row.beneficiary,
@@ -472,22 +489,13 @@ class SqlUserRunRepository:
         async with self._sessions()() as session:
             approved = (
                 await session.execute(
-                    select(UserDataRendition, UserDataVersion, UserDataItem)
-                    .select_from(UserDataRendition)
-                    .join(ApprovedReading)
+                    restrictions.current_readings([uuid.UUID(version_id)], kind)
+                    .add_columns(UserDataVersion, UserDataItem)
                     .join(
                         UserDataVersion,
                         UserDataVersion.id == UserDataRendition.version_id,
                     )
                     .join(UserDataItem, UserDataItem.id == UserDataVersion.item_id)
-                    .where(
-                        restrictions.permitted_reading(),
-                        ApprovedReading.version_id == uuid.UUID(version_id),
-                        ApprovedReading.kind == kind,
-                        ApprovedReading.current,
-                        UserDataRendition.status == "ready",
-                    )
-                    .with_for_update(read=True)
                 )
             ).one_or_none()
             if not approved:
@@ -500,8 +508,7 @@ class SqlUserRunRepository:
         self,
         query: FactQuery,
         *,
-        pins: list[InputPin] | None = None,
-        first_release: bool = False,
+        scope: list[InputPin] | Market,
     ) -> list[FactRow]:
         """在同一快照核对表格、版本与更正。精确引用不改变授权限定的范围。"""
         table = UserDataFact if query.layer == "standard" else UserDataFactRaw
@@ -543,12 +550,12 @@ class SqlUserRunRepository:
             UserDataItem.purged_at.is_(None),
             UserDataItem.deleted_at.is_(None),
         )
-        if pins is not None:
+        if isinstance(scope, list):
             # Check the original digest as well as the table number and digest.
             # Even with no defaults, historical references still resolve by id.
             exact = []
             versions = []
-            for pin in pins:
+            for pin in scope:
                 key = uuid.UUID(pin.material_id), pin.version_no, pin.sha256
                 if pin.rendition_kind == "table":
                     exact.append((*key, pin.rendition_no, pin.rendition_sha256))
@@ -578,11 +585,7 @@ class SqlUserRunRepository:
                 UserDataItem.content_origin == "disclosure",
             )
             if not query.ids:
-                stmt = stmt.where(
-                    UserDataVersion.version_no
-                    == (1 if first_release else UserDataItem.current_version),
-                    ApprovedReading.current,
-                )
+                stmt = stmt.where(ApprovedReading.current)
 
         if query.subjects:
             stmt = stmt.where(UserDataItem.subject_code.in_(query.subjects))
@@ -603,7 +606,14 @@ class SqlUserRunRepository:
         if query.period_to is not None:
             stmt = stmt.where(table.period_end <= query.period_to)
         if query.duration is not None:
-            stmt = stmt.where(table.duration == query.duration)
+            duration = table.duration == query.duration
+            if query.period_end_codes:
+                closing = UserDataFact.code.in_(query.period_end_codes)
+                duration = or_(
+                    and_(~closing, duration),
+                    and_(closing, table.duration == "instant"),
+                )
+            stmt = stmt.where(duration)
         if query.consolidation is not None:
             stmt = stmt.where(table.consolidation == query.consolidation)
         if query.value_min is not None:
@@ -628,6 +638,28 @@ class SqlUserRunRepository:
                     UserDataFact.subject_code.is_not_distinct_from(
                         UserDataItem.subject_code
                     ),
+                )
+            if isinstance(scope, Market) and not query.ids:
+                candidates = (
+                    stmt.with_only_columns(UserDataVersion.item_id)
+                    .order_by(None)
+                    .distinct()
+                    .correlate(None)
+                )
+                allowed = await market_versions(session, candidates, scope)
+                ready = list(
+                    await session.scalars(
+                        restrictions.current_readings(
+                            allowed, "table"
+                        ).with_only_columns(UserDataRendition.id)
+                    )
+                )
+                if len(ready) != len(allowed):
+                    raise conflict(
+                        "reading_pending", "The selected report needs a table"
+                    )
+                stmt = stmt.where(
+                    UserDataRendition.id == any_(literal(ready, type_=ARRAY(Uuid)))
                 )
             rows = await session.execute(stmt.limit(query.limit))
             out: list[FactRow] = []
@@ -679,13 +711,12 @@ class SqlUserRunRepository:
         input_set: InputSet,
         appendable: bool,
         order: ProcessingOrder | None = None,
+        confirmed: tuple[BoundEdition, ...] = (),
     ) -> RunGrant:
         """同一件事（执行应用 + ref）排队取下一个修订号；不许追加的已有就 409。"""
         async with self._sessions()() as session:
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-                {"key": f"user_data_run_grant:{grant.executor_app}:{grant.ref}"},
-            )
+            await lock_assignment(session, grant.executor_app, grant.ref)
+            await require_reviewed(session, grant)
             same = UserDataRunGrant.executor_app == grant.executor_app
             same = same & (UserDataRunGrant.ref == grant.ref)
             latest = await session.scalar(
@@ -708,6 +739,14 @@ class SqlUserRunRepository:
             excluded = await restrictions.lock_inputs(
                 session, input_set, grant.process, order.kind if order else None
             )
+            if confirmed:
+                await require_current(
+                    session,
+                    grant.beneficiary,
+                    DISPLAY_APP_OF[grant.process],
+                    confirmed,
+                    grant.issued_at,
+                )
             await platform_consent.require_source(session, grant)
             # Serialize a personal grant with takedown of the purchase it relies on.
             personal = sorted(
@@ -746,6 +785,8 @@ class SqlUserRunRepository:
                 .on_conflict_do_nothing(index_elements=["id"])
             )
             row = UserDataRunGrant(
+                resolution_id=grant.reviewed.resolution_id if grant.reviewed else None,
+                resolution_revision=grant.reviewed.revision if grant.reviewed else None,
                 id=uuid.UUID(grant.id),
                 process=grant.process,
                 executor_app=grant.executor_app,

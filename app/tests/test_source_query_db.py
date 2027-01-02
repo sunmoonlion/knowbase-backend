@@ -73,6 +73,12 @@ async def test_query_resolves_only_its_own_supplier_response_not_nearby_text(db)
     await set_display(w.lib, "alice", receipt["material_id"], "knowbench")
     current = await w.resolver.refresh_mine("alice", "knowbench", initial.id)
     assert current.items[0].status == "resolved"
+    finding = current.items[0].chosen[0].finding
+    assert (finding.mode, finding.reason, finding.through) == (
+        "fixed",
+        "response",
+        None,
+    )
     assert current.items[0].chosen[0].material_id == receipt["material_id"]
     # A new acquisition of the same natural-language query must be fresh.
     assert (await w.resolve([n])).items[0].status == "to_confirm"

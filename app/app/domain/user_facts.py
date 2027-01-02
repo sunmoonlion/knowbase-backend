@@ -15,7 +15,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, localcontext
 from typing import Literal
 
@@ -212,6 +212,13 @@ _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 
 @dataclass(frozen=True)
+class Market:
+    app: str
+    at: datetime
+    initial_only: bool
+
+
+@dataclass(frozen=True)
 class FactQuery:
     """查事实的条件；跨全市场筛选、排序、排名也用它（`value_min`/`value_max`、
     `order` 按第一个科目的值）。"""
@@ -230,6 +237,8 @@ class FactQuery:
     limit: int = 500
     # 按编号取（`read_facts`）：只取这几行，仍按同样的范围核
     ids: tuple[str, ...] = ()
+    # Internal metric inputs share one selection, including closing balances.
+    period_end_codes: tuple[str, ...] = ()
 
     def checked(self) -> FactQuery:
         if self.layer not in ("standard", "raw"):

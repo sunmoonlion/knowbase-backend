@@ -119,7 +119,7 @@ async def test_no_private_rows_by_id_label_or_comparison(
 
 
 async def correct(world, subject="600519.SH"):
-    origin = facts.report_origin(subject, 2)
+    origin = facts.observed_report(subject, 2, facts.date(2026, 3, 29))
     material, version, _ = await world.lib.deliver_public_with_receipt(
         "knowfeed",
         "cninfo",

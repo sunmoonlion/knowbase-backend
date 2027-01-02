@@ -8,7 +8,10 @@ import httpx
 from display_support import withdraw_input
 from fastapi import FastAPI
 from joserfc import jwt
+from standard_staff_stub import registry as registry
+from test_classification_admin import editor as editor
 from test_durable_delivery_db import db as db
+from test_public_originals_db import market_rule as market_rule
 from test_registered_data_functions import KEY, World, token
 
 from app.application.services.data_query_revisions import function_revision
@@ -19,7 +22,7 @@ from app.interfaces.http.internal.function_calls import build_function_router
 from core.config import Settings
 
 
-async def test_query_facts_ticket_and_live_grant(db):
+async def test_query_facts_ticket_and_live_grant(market_rule, db):
     world = World(
         db, PublicGate(qualification="listed", qualified=frozenset({"alice"}))
     )

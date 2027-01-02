@@ -41,6 +41,10 @@ def exports() -> Iterator[tuple[Path, str]]:
         if app == "knowfeed":
             contracts["vocabulary"] = ("data-request", 1, "vocabulary.json")
         if app in MODELS:
+            yield (
+                domain / "edition_request.py",
+                HEADER + (HERE / "app/domain/edition_request.py").read_text(),
+            )
             contracts["data-request"] = ("data-request", 1, "data-request.schema.json")
             yield domain / MODELS[app] / "data_request.py", HEADER + request
         for name, (contract, version, filename) in contracts.items():

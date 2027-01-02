@@ -14,6 +14,61 @@ Kind = Literal["text", "pages", "table"]
 Problem = Literal["damaged", "content", "format"]
 
 
+class DeliveredMember(BaseModel):
+    """A member of the frozen demand, independent of the source's next round."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    member: UUID
+    line: str = Field(pattern=r"^s[1-9][0-9]{0,3}$")
+    handoff: UUID
+    material_id: UUID
+    version_no: int = Field(gt=0, strict=True)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class RoundDelivery(BaseModel):
+    """KnowFeed issues this receipt only after the entire round is delivered."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    event: UUID
+    subject: str = Field(min_length=1, max_length=255)
+    subscription: UUID
+    consent_revision: int = Field(gt=0, le=10000, strict=True)
+    number: UUID
+    delivery_revision: int = Field(gt=0, le=9007199254740991, strict=True)
+    demand: UUID
+    expected: int = Field(ge=1, le=1000, strict=True)
+    members: tuple[DeliveredMember, ...] = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def complete(self) -> Self:
+        if (
+            self.expected != len(self.members)
+            or len({m.member for m in self.members}) != len(self.members)
+            or {m.line for m in self.members}
+            != {f"s{i + 1}" for i in range(len(self.members))}
+            or not all(
+                value.int
+                for value in (self.event, self.number, self.demand, self.subscription)
+            )
+            or not all(
+                m.member.int and m.handoff.int and m.material_id.int
+                for m in self.members
+            )
+        ):
+            raise ValueError("Incomplete or duplicate membership")
+        return self
+
+    def digest(self) -> str:
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
+
+
+class RoundAcceptance(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    event: UUID
+    digest: str = Field(pattern="^[0-9a-f]{64}$")
+
+
 class CopyCheck(BaseModel):
     """Only a check of the original handoff, never a request to delete or fetch."""
 

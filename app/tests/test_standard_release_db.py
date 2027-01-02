@@ -133,6 +133,7 @@ async def test_competing_reviews_bind_all_public_versions_and_recheck_the_scope(
     a, b = await asyncio.gather(*(submit(client, REVIEW, req) for _ in range(2)))
     assert a == b and a["kind"] == "review" and a["accept"] and a["total"] == 3
     assert registry.calls[-1].participants == ("editor",)
+    assert registry.calls[-1].kind == "mapping"
     assert (await client.get(RECEIPT + a["operation"])).json() == a
     assert (await impact(client, draft))["review"] == a
     assert (await client.post(REVIEW, json=req | {"accept": False})).status_code == 409

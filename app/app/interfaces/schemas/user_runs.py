@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.edition_request import Reviewed
+
 RenditionKindName = Literal["text", "pages", "table", "index", "parse"]
 GrantBasisName = Literal[
     "display", "frozen_binding", "platform", "processing", "reference", "public"
@@ -42,6 +44,7 @@ class RunGrantIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     process: Literal["delegation", "session", "incubation"]
+    reviewed: Reviewed | None = None
     ref: str = Field(min_length=1, max_length=255)
     items: list[GrantItemIn] = Field(min_length=1, max_length=200)
     ttl_seconds: int | None = Field(default=None, gt=0)
@@ -68,6 +71,7 @@ class ServiceRunGrantIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     process: Literal["test", "platform"]
+    reviewed: Reviewed | None = None
     beneficiary: str = Field(min_length=1, max_length=255)
     ref: str = Field(min_length=1, max_length=255)
     items: list[GrantItemIn] = Field(min_length=1, max_length=200)
@@ -96,6 +100,7 @@ class GrantItemRead(BaseModel):
 
 
 class RunGrantRead(BaseModel):
+    reviewed: Reviewed | None
     grant_id: str
     process: str
     executor_app: str

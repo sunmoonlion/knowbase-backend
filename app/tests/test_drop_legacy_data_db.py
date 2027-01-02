@@ -17,7 +17,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from test_durable_delivery_db import ROOT
 
 TARGET = ROOT / "alembic/versions/20261028_0018_drop_legacy_data.py"
@@ -35,6 +36,15 @@ TABLES = (
 )
 NOW = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
 SHA = "a" * 64
+
+
+async def refuses_downgrade(
+    db: async_sessionmaker[AsyncSession], revision: str, reason: str
+) -> None:
+    migration = next((ROOT / "alembic/versions").glob(f"*_{revision}_*.py"))
+    with pytest.raises(DBAPIError, match=reason):
+        async with db() as session, session.begin():
+            await (await session.connection()).run_sync(_run, [migration], "downgrade")
 
 
 def _run(connection, paths, action: str = "upgrade") -> None:

@@ -10,7 +10,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.edition_selection import Finding
 from app.domain.processing_order import FactKeyModel
+from app.domain.user_resolution import Status
 from app.interfaces.schemas.data_request import (
     DataRequest,
     Edition,
@@ -19,17 +21,6 @@ from app.interfaces.schemas.data_request import (
     SourceQuery,
     Topic,
 )
-
-Status = Literal[
-    "resolved",
-    "not_shown",
-    "to_confirm",
-    "not_collectable",
-    "ambiguous",
-    "waiting",
-    "unusable",
-]
-
 
 # 一样数据的描述只有一份模型：契约 `data-request/v1`
 PeriodRuleIn = PeriodRule
@@ -106,6 +97,7 @@ class CandidateRead(BaseModel):
     name: str = ""
     media_type: str = ""
     size_bytes: int = 0
+    finding: Finding | None
 
 
 class ResultItemRead(BaseModel):
@@ -156,14 +148,39 @@ class ConfirmItemIn(BaseModel):
 class ConfirmIn(BaseModel):
     """用户点一次。`supply` 是预切合结果与可接受的来源限制、用途条件（照存）。"""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "oneOf": [
+                {
+                    "required": ["resolution_id", "revision"],
+                    "properties": {
+                        "kind": {"const": "description"},
+                        "resolution_id": {"type": "string"},
+                        "revision": {"type": "integer"},
+                    },
+                },
+                {
+                    "properties": {
+                        "resolution_id": {"type": "null"},
+                        "revision": {"type": "null"},
+                    }
+                },
+            ]
+        },
+    )
 
     kind: Literal["description", "url", "topic"]
     items: list[ConfirmItemIn] = Field(min_length=1, max_length=200)
     supply: dict[str, object] = Field(default_factory=dict)
     task_ref: str | None = Field(default=None, max_length=255)
-    resolution_id: str | None = Field(default=None, max_length=64)
-    revision: int | None = Field(default=None, ge=1)
+    resolution_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="An existing list must be confirmed with its exact revision.",
+    )
+    revision: int | None = Field(default=None, strict=True, ge=1)
 
 
 class BranchRead(BaseModel):

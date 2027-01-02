@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import replace
-from datetime import date
 
-from sqlalchemy import and_, case, exists, func, or_, select, text
+from sqlalchemy import case, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import array, insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.chart_of_accounts import CHART, standard_unit
 from app.domain.classification import Catalog, Industry
+from app.domain.edition_selection import Use
+from app.domain.edition_views import Progress
 from app.domain.fact_needs import DatedFact, FactKey
-from app.domain.user_data import conflict
+from app.domain.processing_order import Kind
+from app.domain.statement_mapping import DURATIONS
+from app.domain.user_data import conflict, not_found
 from app.domain.user_facts import FactRow
-from app.domain.user_library import PUBLIC_OWNER, RESOLVABLE, require_industry
+from app.domain.user_library import PUBLIC_OWNER, RESOLVABLE, Holding, require_industry
 from app.domain.user_resolution import (
+    BoundEdition,
     Candidate,
     Confirmation,
     DescriptionKey,
@@ -30,26 +34,28 @@ from app.domain.user_resolution import (
     need_from,
     params_from,
 )
+from app.domain.user_runs import DISPLAY_APP_OF, RUNTIME_APP, RunGrant
 from app.domain.vocabulary import VOCAB_VERSION, format_of_media, is_periodic, types_of
 from app.infrastructure.models.user_data import (
-    ApprovedReading,
     UserDataConfirmation,
     UserDataFact,
     UserDataHolding,
     UserDataItem,
     UserDataPreference,
-    UserDataRendition,
     UserDataResolution,
     UserDataUse,
     UserDataVersion,
 )
 from app.infrastructure.repositories import reading_content
 from app.infrastructure.repositories.classification import catalog
+from app.infrastructure.repositories.editions import assess, require_current
+from app.infrastructure.repositories.handoff_readings import inspect_readings
 from app.infrastructure.repositories.restrictions import (
     covers,
-    permitted_reading,
+    current_readings,
     usable,
 )
+from app.infrastructure.repositories.user_library import record_holding
 
 
 def _resolution(row: UserDataResolution) -> Resolution:
@@ -123,6 +129,57 @@ async def _check_industries(
             require_industry(current, code, revision)
 
 
+async def lock_list(db: AsyncSession, key: uuid.UUID) -> int:
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+        {"k": f"user_data_resolution:{key}"},
+    )
+    return (
+        await db.scalar(
+            select(func.max(UserDataResolution.revision)).where(
+                UserDataResolution.id == key
+            )
+        )
+        or 0
+    )
+
+
+async def lock_assignment(db: AsyncSession, app: str, ref: str) -> None:
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"user_data_run_grant:{app}:{ref}"},
+    )
+
+
+async def require_revision(
+    db: AsyncSession, key: uuid.UUID, revision: int | None
+) -> None:
+    if await lock_list(db, key) != revision:
+        raise conflict(
+            "resolution_changed", "Review the latest revision of the request"
+        )
+
+
+async def require_reviewed(db: AsyncSession, grant: RunGrant) -> None:
+    if grant.process not in ("delegation", "test"):
+        return
+    reviewed = grant.reviewed
+    if reviewed:
+        await require_revision(db, reviewed.resolution_id, reviewed.revision)
+    elif await db.scalar(
+        select(UserDataResolution.id)
+        .where(
+            UserDataResolution.subject == grant.beneficiary,
+            UserDataResolution.app == DISPLAY_APP_OF[grant.process],
+            UserDataResolution.task_ref == grant.ref,
+        )
+        .limit(1)
+    ):
+        raise conflict(
+            "resolution_required", "This assignment requires its reviewed list"
+        )
+
+
 class SqlUserResolutionRepository:
     def __init__(
         self, sessions: Callable[[], async_sessionmaker[AsyncSession]]
@@ -136,124 +193,11 @@ class SqlUserResolutionRepository:
         key: DescriptionKey,
         *,
         public_access: bool = False,
-        as_of: date | None = None,
+        use: Use | None = None,
     ) -> list[Candidate]:
-        """请的人名下、描述对得上这一条的资料（确认过的描述、当前词表；产出区的不算）。
-
-        核对当前可用版与另行展示的确切旧版；禁用的也列出来、标不能用。
-        """
-        shown = exists().where(
-            UserDataUse.subject == subject,
-            UserDataUse.item_id == UserDataItem.id,
-            UserDataUse.use == f"app:{app}",
-            UserDataUse.version_no == UserDataVersion.version_no,
-            UserDataUse.withdrawn_at.is_(None),
-        )
-        number = func.coalesce(UserDataHolding.version_no, UserDataItem.current_version)
-        query = (
-            select(UserDataHolding, UserDataItem, UserDataVersion, shown.label("shown"))
-            .join(UserDataItem, UserDataItem.id == UserDataHolding.item_id)
-            .join(
-                UserDataVersion,
-                and_(
-                    UserDataVersion.item_id == UserDataItem.id,
-                    or_(
-                        UserDataVersion.version_no == number,
-                        and_(UserDataHolding.version_no.is_(None), shown),
-                    ),
-                    covers(UserDataHolding, UserDataVersion.version_no),
-                    usable(UserDataVersion.id),
-                ),
-            )
-            .where(
-                UserDataHolding.subject == subject,
-                UserDataHolding.ended_at.is_(None),
-                UserDataItem.description_status.in_(RESOLVABLE),
-                UserDataItem.vocab_version == VOCAB_VERSION,
-                UserDataItem.purged_at.is_(None),
-                or_(
-                    UserDataItem.content_origin != "output",
-                    UserDataItem.provenance.has_key("converted_from"),
-                    UserDataItem.provenance.has_key("workspace"),
-                ),
-                *_key_conditions(key),
-            )
-            .order_by(
-                UserDataItem.created_at,
-                UserDataItem.id,
-                UserDataVersion.version_no,
-                UserDataHolding.id,
-            )
-        )
         async with self._sessions()() as session:
-            rows = await session.execute(query)
-            seen: dict[tuple[str, int], Candidate] = {}
-            for holding, item, version, is_shown in rows.all():
-                # 他名下的公开原件引用：他的应用都能读，不用另外放开
-                reference = holding.basis == "reference"
-                found = Candidate(
-                    material_id=str(item.id),
-                    version_no=version.version_no,
-                    sha256=version.sha256,
-                    content_origin=item.content_origin,
-                    disclosed_on=version.disclosed_on
-                    if item.content_origin == "disclosure"
-                    else item.disclosed_on,
-                    created_at=item.created_at,
-                    shown=bool(is_shown) or reference,
-                    data_format=format_of_media(version.media_type),
-                    usable=item.disabled_at is None,
-                    basis="reference" if reference else "display",
-                    name=item.name,
-                    media_type=version.media_type,
-                    size_bytes=version.size_bytes,
-                )
-                # 同一份有两条使用权（自己的、买的）时取不限版本的那条
-                identity = (found.material_id, found.version_no)
-                if identity not in seen or holding.version_no is None:
-                    seen[identity] = found
-            if public_access:
-                # 公开原件层全市场可读（0047 第 2.2 节）：
-                # 他没有引用的也算候选，凭「公开」
-                query = _matching(
-                    select(UserDataItem, UserDataVersion)
-                    .join(UserDataVersion, UserDataVersion.item_id == UserDataItem.id)
-                    .where(UserDataItem.owner_subject == PUBLIC_OWNER),
-                    key,
-                )
-                if as_of is None:
-                    query = query.where(
-                        UserDataVersion.version_no == UserDataItem.current_version
-                    )
-                else:
-                    query = (
-                        query.where(UserDataVersion.disclosed_on <= as_of)
-                        .distinct(UserDataItem.id)
-                        .order_by(UserDataItem.id, UserDataVersion.version_no.desc())
-                    )
-                public = await session.execute(query)
-                for item, version in public.all():
-                    identity = (str(item.id), version.version_no)
-                    if identity in seen:
-                        continue
-                    seen[identity] = Candidate(
-                        material_id=str(item.id),
-                        version_no=version.version_no,
-                        sha256=version.sha256,
-                        content_origin=item.content_origin,
-                        disclosed_on=version.disclosed_on
-                        if item.content_origin == "disclosure"
-                        else item.disclosed_on,
-                        created_at=item.created_at,
-                        shown=True,
-                        data_format=format_of_media(version.media_type),
-                        usable=item.disabled_at is None,
-                        basis="public",
-                        name=item.name,
-                        media_type=version.media_type,
-                        size_bytes=version.size_bytes,
-                    )
-            return list(seen.values())
+            records = await _visible(session, subject, app, key, public_access, use)
+            return [c for c, _, _ in records]
 
     async def fact_candidates(
         self,
@@ -262,140 +206,16 @@ class SqlUserResolutionRepository:
         key: FactKey,
         *,
         public_access: bool = False,
+        use: Use | None = None,
     ) -> list[tuple[Candidate, list[DatedFact]]]:
-        """请的人能用的、这家公司的资料里，表格读法有这一期这几个数的
-        （SDD 0051 第 2.2 节）。
-
-        看得见哪些资料和 `candidates` 一样（他名下的、公开原件层）；每份取他能用的
-        那一版、那一版当前获准的表格读法；只返回口径对得上的标准化层的行，带资料的
-        披露日。
-        """
-        shown = exists().where(
-            UserDataUse.subject == subject,
-            UserDataUse.item_id == UserDataItem.id,
-            UserDataUse.use == f"app:{app}",
-            UserDataUse.version_no == UserDataVersion.version_no,
-            UserDataUse.withdrawn_at.is_(None),
-        )
-        number = func.coalesce(UserDataHolding.version_no, UserDataItem.current_version)
-        visible = [
-            UserDataItem.subject_code == key.subject,
-            UserDataItem.description_status.in_(RESOLVABLE),
-            UserDataItem.vocab_version == VOCAB_VERSION,
-            UserDataItem.purged_at.is_(None),
-        ]
-        held = (
-            select(UserDataHolding, UserDataItem, UserDataVersion, shown.label("shown"))
-            .join(UserDataItem, UserDataItem.id == UserDataHolding.item_id)
-            .join(
-                UserDataVersion,
-                and_(
-                    UserDataVersion.item_id == UserDataItem.id,
-                    or_(
-                        UserDataVersion.version_no == number,
-                        and_(UserDataHolding.version_no.is_(None), shown),
-                    ),
-                    covers(UserDataHolding, UserDataVersion.version_no),
-                    usable(UserDataVersion.id),
-                ),
-            )
-            .where(
-                UserDataHolding.subject == subject,
-                UserDataHolding.ended_at.is_(None),
-                or_(
-                    UserDataItem.content_origin != "output",
-                    UserDataItem.provenance.has_key("converted_from"),
-                    UserDataItem.provenance.has_key("workspace"),
-                ),
-                *visible,
-            )
-            .order_by(
-                UserDataItem.created_at,
-                UserDataItem.id,
-                UserDataVersion.version_no,
-                UserDataHolding.id,
-            )
-        )
+        """Select editions before evaluating their approved table readings."""
         async with self._sessions()() as session:
-            seen: dict[
-                tuple[str, int], tuple[Candidate, UserDataItem, UserDataVersion]
-            ] = {}
-            for holding, item, version, is_shown in (await session.execute(held)).all():
-                reference = holding.basis == "reference"
-                found = Candidate(
-                    material_id=str(item.id),
-                    version_no=version.version_no,
-                    sha256=version.sha256,
-                    content_origin=item.content_origin,
-                    disclosed_on=version.disclosed_on
-                    if item.content_origin == "disclosure"
-                    else item.disclosed_on,
-                    created_at=item.created_at,
-                    shown=bool(is_shown) or reference,
-                    data_format=format_of_media(version.media_type),
-                    usable=item.disabled_at is None,
-                    basis="reference" if reference else "display",
-                    name=item.name,
-                    media_type=version.media_type,
-                    size_bytes=version.size_bytes,
-                )
-                identity = (found.material_id, found.version_no)
-                if identity not in seen or holding.version_no is None:
-                    seen[identity] = (found, item, version)
-            if public_access:
-                public = select(UserDataItem, UserDataVersion).join(
-                    UserDataVersion,
-                    and_(
-                        UserDataVersion.item_id == UserDataItem.id,
-                        UserDataVersion.version_no == UserDataItem.current_version,
-                    ),
-                )
-                public = public.where(
-                    UserDataItem.owner_subject == PUBLIC_OWNER, *visible
-                )
-                for item, version in (await session.execute(public)).all():
-                    identity = (str(item.id), version.version_no)
-                    if identity in seen:
-                        continue
-                    seen[identity] = (
-                        Candidate(
-                            material_id=str(item.id),
-                            version_no=version.version_no,
-                            sha256=version.sha256,
-                            content_origin=item.content_origin,
-                            disclosed_on=version.disclosed_on
-                            if item.content_origin == "disclosure"
-                            else item.disclosed_on,
-                            created_at=item.created_at,
-                            shown=True,
-                            data_format=format_of_media(version.media_type),
-                            usable=item.disabled_at is None,
-                            basis="public",
-                            name=item.name,
-                            media_type=version.media_type,
-                            size_bytes=version.size_bytes,
-                        ),
-                        item,
-                        version,
-                    )
-            if not seen:
+            records = await _visible(session, subject, app, key, public_access, use)
+            if not records:
                 return []
-            versions = [v.id for _, _, v in seen.values()]
-            renditions = await session.scalars(
-                select(UserDataRendition)
-                .join(ApprovedReading)
-                .where(
-                    permitted_reading(),
-                    ApprovedReading.version_id.in_(versions),
-                    ApprovedReading.kind == "table",
-                    ApprovedReading.current,
-                    UserDataRendition.status == "ready",
-                )
-                .with_for_update(read=True)
-            )
+            versions = [v.id for _, _, v in records]
+            renditions = await session.scalars(current_readings(versions, "table"))
             chosen = {r.version_id: r for r in renditions}
-            if not chosen:
-                return []
             facts = (
                 await session.execute(
                     select(UserDataFact).where(
@@ -410,11 +230,44 @@ class SqlUserResolutionRepository:
             by_rendition: dict[uuid.UUID, list[UserDataFact]] = {}
             for fact in facts:
                 by_rendition.setdefault(fact.rendition_id, []).append(fact)
+            matched = {
+                item.id
+                for _, item, version in records
+                if (table := chosen.get(version.id)) and table.id in by_rendition
+            }
             out: list[tuple[Candidate, list[DatedFact]]] = []
-            for candidate, item, version in seen.values():
+            for candidate, item, version in records:
+                period = DURATIONS.get(item.doc_type or "")
+                if (
+                    period
+                    and key.disclosure == "first"
+                    and item.period_end != key.period_end
+                ):
+                    # A comparative column is not the period's original statement.
+                    continue
                 rendition = chosen.get(version.id)
                 rows = by_rendition.get(rendition.id, []) if rendition else []
                 if rendition is None or not rows:
+                    # A recognised statement, another edition with this field or
+                    # a named input can be waiting for processing. An unrelated
+                    # file with the same period end cannot establish that.
+                    statement = (
+                        period is not None
+                        and key.duration in (period, "instant")
+                        and item.period_end == key.period_end
+                    )
+                    if (
+                        statement
+                        or item.id in matched
+                        or (
+                            candidate.finding
+                            and candidate.finding.state == "satisfied"
+                            and use
+                            and use.selection
+                            and use.selection.mode in ("fixed", "subscription")
+                        )
+                    ):
+                        out.append((candidate, []))
                     continue
                 # A need can be satisfied by more than one document. Verify only
                 # these fields, with the same evidence the supplier must present.
@@ -423,6 +276,7 @@ class SqlUserResolutionRepository:
                     session, item, version, rendition, present
                 )
                 if reason:
+                    out.append((candidate, []))
                     continue
                 dated = [
                     DatedFact(
@@ -453,13 +307,11 @@ class SqlUserResolutionRepository:
                 ]
                 out.append(
                     (
-                        Candidate(
-                            **{
-                                **candidate.__dict__,
-                                "rendition_kind": "table",
-                                "rendition_no": rendition.rendition_no,
-                                "rendition_sha256": rendition.sha256,
-                            }
+                        replace(
+                            candidate,
+                            rendition_kind="table",
+                            rendition_no=rendition.rendition_no,
+                            rendition_sha256=rendition.sha256,
                         ),
                         dated,
                     )
@@ -481,27 +333,21 @@ class SqlUserResolutionRepository:
     ) -> Resolution:
         """在既有修订锁内核对基版，再取新编号；不让旧解析覆盖并发提交的需求。"""
         async with self._sessions()() as session:
+            if resolution.task_ref:
+                await lock_assignment(session, RUNTIME_APP, resolution.task_ref)
+            key = uuid.UUID(resolution.id)
+            latest = await lock_list(session, key)
             await _check_industries(
                 session, industry_pins(resolution.needs), continuing=continuing
             )
-            key = uuid.UUID(resolution.id)
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
-                {"k": f"user_data_resolution:{resolution.id}"},
-            )
-            latest = await session.scalar(
-                select(func.max(UserDataResolution.revision)).where(
-                    UserDataResolution.id == key
-                )
-            )
-            if (latest or 0) != expected_revision:
+            if latest != expected_revision:
                 raise conflict(
                     "resolution_changed",
                     "The data list changed while resolving; reload it before retrying.",
                 )
             row = UserDataResolution(
                 id=key,
-                revision=(latest or 0) + 1,
+                revision=latest + 1,
                 subject=resolution.subject,
                 app=resolution.app,
                 consumer=resolution.consumer,
@@ -518,6 +364,59 @@ class SqlUserResolutionRepository:
             entity = _resolution(row)
             await session.commit()
             return entity
+
+    async def reading_progress(
+        self, candidate: Candidate, kind: Kind, key: FactKey | None
+    ) -> Progress:
+        async with self._sessions()() as db:
+            row = (
+                await db.execute(
+                    select(UserDataItem, UserDataVersion)
+                    .join(UserDataVersion, UserDataVersion.item_id == UserDataItem.id)
+                    .where(
+                        UserDataItem.id == uuid.UUID(candidate.material_id),
+                        UserDataVersion.version_no == candidate.version_no,
+                        UserDataVersion.sha256 == candidate.sha256,
+                        UserDataItem.disabled_at.is_(None),
+                        UserDataItem.purged_at.is_(None),
+                        usable(UserDataVersion.id),
+                    )
+                )
+            ).one_or_none()
+            if not row:
+                raise not_found("verification")
+            result = (await inspect_readings(db, row[0], row[1], (kind,), key))[kind]
+            return Progress(
+                state=result.state,
+                reason=result.reason,
+                rule=result.rule,
+                missing=result.missing,
+            )
+
+    async def editions(
+        self, subject: str, material_id: str, version_no: int
+    ) -> AsyncGenerator[Resolution]:
+        # Intersect the owner's existing decisions with this exact edition.
+        table = UserDataResolution
+        pin = {"material_id": material_id, "version_no": version_no}
+        query = (
+            select(table)
+            .where(
+                table.subject == subject,
+                or_(
+                    table.items.contains([{"chosen": [pin]}]),
+                    table.items.contains([{"candidates": [pin]}]),
+                ),
+            )
+            .order_by(table.created_at.desc(), table.id, table.revision.desc())
+        )
+        async with self._sessions()() as session:
+            stream = await session.stream_scalars(query.execution_options(yield_per=12))
+            try:
+                async for row in stream:
+                    yield _resolution(row)
+            finally:
+                await stream.close()
 
     async def resolution(
         self, resolution_id: str, revision: int | None = None
@@ -537,9 +436,30 @@ class SqlUserResolutionRepository:
 
     # —— 确认 ——
 
-    async def add_confirmation(self, confirmation: Confirmation) -> Confirmation:
+    async def add_confirmation(
+        self,
+        confirmation: Confirmation,
+        ready: tuple[BoundEdition, ...],
+        references: tuple[Holding, ...],
+    ) -> None:
         async with self._sessions()() as session:
+            if confirmation.resolution_id is not None:
+                await require_revision(
+                    session,
+                    uuid.UUID(confirmation.resolution_id),
+                    confirmation.resolution_revision,
+                )
             await _check_industries(session, confirmation.industry_pins())
+            for holding in sorted(references, key=lambda h: h.material_id):
+                await record_holding(session, holding)
+            if ready:
+                await require_current(
+                    session,
+                    confirmation.subject,
+                    confirmation.app,
+                    ready,
+                    confirmation.created_at,
+                )
             session.add(
                 UserDataConfirmation(
                     id=uuid.UUID(confirmation.id),
@@ -559,7 +479,6 @@ class SqlUserResolutionRepository:
                 )
             )
             await session.commit()
-            return confirmation
 
     async def confirmation(self, confirmation_id: str) -> Confirmation | None:
         try:
@@ -623,14 +542,117 @@ class SqlUserResolutionRepository:
             return preference
 
 
-def _matching(query, key: DescriptionKey):
-    """描述对得上这一条；确认过的描述、当前词表；没清除。"""
-    return query.where(
+async def _visible(
+    session: AsyncSession,
+    subject: str,
+    app: str,
+    key: DescriptionKey | FactKey,
+    public_access: bool,
+    use: Use | None,
+) -> list[tuple[Candidate, UserDataItem, UserDataVersion]]:
+    """Use the same eligibility, origin and edition for documents and facts."""
+    shown = exists().where(
+        UserDataUse.subject == subject,
+        UserDataUse.item_id == UserDataItem.id,
+        UserDataUse.use == f"app:{app}",
+        UserDataUse.version_no == UserDataVersion.version_no,
+        UserDataUse.withdrawn_at.is_(None),
+    )
+    visible = [
         UserDataItem.description_status.in_(RESOLVABLE),
         UserDataItem.vocab_version == VOCAB_VERSION,
         UserDataItem.purged_at.is_(None),
-        *_key_conditions(key),
+        usable(UserDataVersion.id),
+        *(
+            _key_conditions(key)
+            if isinstance(key, DescriptionKey)
+            else [UserDataItem.subject_code == key.subject]
+        ),
+    ]
+    held = (
+        select(UserDataHolding, UserDataItem, UserDataVersion, shown.label("shown"))
+        .join(UserDataItem, UserDataItem.id == UserDataHolding.item_id)
+        .join(UserDataVersion, UserDataVersion.item_id == UserDataItem.id)
+        .where(
+            UserDataHolding.subject == subject,
+            UserDataHolding.ended_at.is_(None),
+            covers(UserDataHolding, UserDataVersion.version_no),
+            or_(
+                UserDataHolding.version_no.is_not(None),
+                UserDataHolding.basis == "reference",
+                shown,
+                UserDataVersion.version_no == UserDataItem.current_version,
+            ),
+            or_(
+                UserDataItem.content_origin != "output",
+                UserDataItem.provenance.has_key("converted_from"),
+                UserDataItem.provenance.has_key("workspace"),
+            ),
+            *visible,
+        )
+        .order_by(
+            UserDataItem.created_at,
+            UserDataItem.id,
+            UserDataVersion.version_no,
+            UserDataHolding.id,
+        )
     )
+    seen: dict[tuple[str, int], tuple[Candidate, UserDataItem, UserDataVersion]] = {}
+
+    def remember(
+        item: UserDataItem, version: UserDataVersion, basis: str, allowed: bool
+    ) -> None:
+        identity = (str(item.id), version.version_no)
+        if identity in seen and (seen[identity][0].shown or not allowed):
+            return
+        found = Candidate(
+            material_id=str(item.id),
+            version_no=version.version_no,
+            sha256=version.sha256,
+            content_origin=item.content_origin,
+            disclosed_on=version.disclosed_on
+            if item.content_origin == "disclosure"
+            else item.disclosed_on,
+            created_at=item.created_at,
+            shown=allowed,
+            data_format=format_of_media(version.media_type),
+            usable=item.disabled_at is None,
+            basis=basis,
+            name=item.name,
+            media_type=version.media_type,
+            size_bytes=version.size_bytes,
+        )
+        seen[identity] = (found, item, version)
+
+    for holding, item, version, is_shown in (await session.execute(held)).all():
+        reference = holding.basis == "reference"
+        remember(
+            item,
+            version,
+            "reference" if reference else "display",
+            bool(is_shown) or reference,
+        )
+    if public_access:
+        public = (
+            select(UserDataItem, UserDataVersion)
+            .join(UserDataVersion, UserDataVersion.item_id == UserDataItem.id)
+            .where(UserDataItem.owner_subject == PUBLIC_OWNER, *visible)
+            .order_by(UserDataItem.id, UserDataVersion.version_no)
+        )
+        for item, version in (await session.execute(public)).all():
+            remember(item, version, "public", True)
+    if use is not None:
+        checked = await assess(
+            session,
+            subject,
+            app,
+            [c for c, _, _ in seen.values() if c.shown and c.usable],
+            use,
+        )
+        for identity, finding in checked.items():
+            c, item, version = seen[identity]
+            seen[identity] = replace(c, finding=finding), item, version
+    return list(seen.values())
 
 
 def _key_conditions(key: DescriptionKey) -> list:

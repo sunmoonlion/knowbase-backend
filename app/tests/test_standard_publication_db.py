@@ -12,6 +12,7 @@ from test_classification_admin import editor as editor
 from test_drop_legacy_data_db import _run
 from test_durable_delivery_db import ROOT, sql
 from test_durable_delivery_db import db as db
+from test_public_originals_db import market_rule as market_rule
 from test_standard_fields_db import FIELDS, correct
 from test_standard_release_db import (
     RELEASE,
@@ -24,6 +25,7 @@ from test_standard_release_db import (
 from test_standard_work_db import RECEIPT, SAVE, TRY, counts, submit, trial
 from test_user_facts_db import world as world
 
+from app.domain.user_data import Owner
 from app.domain.user_facts import FactQuery
 from app.infrastructure.messaging.delivery_handlers import get_delivery_handlers
 from app.infrastructure.messaging.durable_tasks import DurableTasks
@@ -92,7 +94,7 @@ async def step(db, topic):
 
 
 async def test_only_published_rules_map_new_disclosures_and_change_verified_readings(
-    editor, db, world, monkeypatch, registry
+    market_rule, editor, db, world, monkeypatch, registry
 ):
     client, user = editor
     command = await approved(editor, db, world, monkeypatch, all_subjects=True)
@@ -102,7 +104,9 @@ async def test_only_published_rules_map_new_disclosures_and_change_verified_read
         assert (await client.post(RELEASE, json=command)).status_code == 403
     user.subject = "publisher"
     assert before == await counts(db)
-    old = await world.runs.query_market("alice", FactQuery(codes=("IS.REVENUE",)))
+    old = await world.runs.query_market(
+        Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     assert len(old) == 1 and old[0].period_end.year == 2024
     a, b = await asyncio.gather(*(submit(client, RELEASE, command) for _ in range(2)))
     assert a == b and a["total"] == 1 and a["revision"] != a["base"]
@@ -123,12 +127,16 @@ async def test_only_published_rules_map_new_disclosures_and_change_verified_read
     assert await sql(db, "SELECT count(*) FROM standard_publication") == 1
     assert await sql(db, "SELECT count(*) FROM outbox_message") == 1
     assert old == await world.runs.query_market(
-        "alice", FactQuery(codes=("IS.REVENUE",))
+        Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
     )
     _, _, fresh = await world.publish("600060.SH", 2300, 40, 2100)
     assert fresh.detail["mapping_rule"] == a["revision"]
     assert (
-        len(await world.runs.query_market("alice", FactQuery(codes=("IS.REVENUE",))))
+        len(
+            await world.runs.query_market(
+                Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
+            )
+        )
         == 3
     )
     assert await sql(db, "SELECT count(*) FROM reading_attempt") == 2
@@ -150,11 +158,13 @@ async def test_only_published_rules_map_new_disclosures_and_change_verified_read
     )
     assert await sql(db, "SELECT count(*) FROM approved_reading WHERE current") == 2
     assert await sql(db, "SELECT count(*) FROM user_data_rendition") == 3
-    rows = await world.runs.query_market("alice", FactQuery(codes=("IS.REVENUE",)))
+    rows = await world.runs.query_market(
+        Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     assert len(rows) == 4
     assert sorted(r.value for r in rows) == [13000000, 15000000, 21000000, 23000000]
     fixed = await world.runs.query_market(
-        "alice", FactQuery(ids=(old[0].ref.split(":")[1],))
+        Owner("alice", "knowbench"), FactQuery(ids=(old[0].ref.split(":")[1],))
     )
     assert len(fixed) == 1 and fixed[0].rendition_no == 1
     assert fixed[0].ref == old[0].ref and fixed[0].reading_status == "corrected"
@@ -169,7 +179,7 @@ async def test_only_published_rules_map_new_disclosures_and_change_verified_read
 
 
 async def test_partial_recalculation_never_promotes_changed_or_revoked_evidence(
-    editor, db, world, monkeypatch, registry
+    market_rule, editor, db, world, monkeypatch, registry
 ):
     client, user = editor
     complete(monkeypatch)
@@ -213,7 +223,9 @@ async def test_partial_recalculation_never_promotes_changed_or_revoked_evidence(
     assert await sql(db, "SELECT count(*) FROM user_data_rendition") == 9
     assert await sql(db, "SELECT count(*) FROM reading_attempt") == 6
     assert await sql(db, "SELECT count(*) FROM approved_reading WHERE current") == 6
-    rows = await world.runs.query_market("alice", FactQuery(codes=("IS.REVENUE",)))
+    rows = await world.runs.query_market(
+        Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     assert sorted(v.value for v in rows if v.period_end.year == 2025) == [
         15000000,
         16000000,
@@ -334,7 +346,7 @@ async def restore_preview(client, release):
 
 
 async def test_rollback_rechecks_all_tables_and_does_not_revive_a_hidden_source(
-    editor, db, world, monkeypatch, registry
+    market_rule, editor, db, world, monkeypatch, registry
 ):
     client, user = editor
     command = await approved(editor, db, world, monkeypatch, all_subjects=True)
@@ -368,7 +380,9 @@ async def test_rollback_rechecks_all_tables_and_does_not_revive_a_hidden_source(
     assert (await progress(client, release))["reversed_by"] == a["operation"]
     assert await sql(db, "SELECT count(*) FROM approved_reading WHERE current") == 1
     assert await sql(db, "SELECT count(*) FROM standard_restoration") == 3
-    rows = await world.runs.query_market("alice", FactQuery(codes=("IS.REVENUE",)))
+    rows = await world.runs.query_market(
+        Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     assert (
         len(rows) == 1
         and rows[0].rendition_no == 1
@@ -380,7 +394,9 @@ async def test_rollback_rechecks_all_tables_and_does_not_revive_a_hidden_source(
     )
     _, _, after = await world.publish("600062.SH", 510, 300, 200)
     assert after.detail["mapping_rule"] == a["revision"] != release["revision"]
-    rows = await world.runs.query_market("alice", FactQuery(codes=("IS.REVENUE",)))
+    rows = await world.runs.query_market(
+        Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     assert all(v.period_end.year == 2024 for v in rows) and len(rows) == 2
     assert not await message(db, DISPATCH)
     assert (
@@ -389,7 +405,7 @@ async def test_rollback_rechecks_all_tables_and_does_not_revive_a_hidden_source(
 
 
 async def test_new_independent_publication_invalidates_preview_and_survives_rollback(
-    editor, db, world, monkeypatch, registry
+    market_rule, editor, db, world, monkeypatch, registry
 ):
     client, user = editor
     first = await submit(
@@ -432,7 +448,9 @@ async def test_new_independent_publication_invalidates_preview_and_survives_roll
     assert now["base"] == second["revision"] and now["restore"] == 1
     await submit(client, CONTROL, command_for(status, "rollback", scope=now["scope"]))
     assert not (await progress(client, second))["reversed_by"]
-    rows = await world.runs.query_market("alice", FactQuery(codes=("IS.REVENUE",)))
+    rows = await world.runs.query_market(
+        Owner("alice", "knowbench"), FactQuery(codes=("IS.REVENUE",))
+    )
     [kept] = [r for r in rows if r.period_end.year == 2025]
     assert kept.rendition_no == 2 and kept.value == 15000000
     assert await sql(db, "SELECT count(*) FROM reading_attempt") == 2
@@ -491,7 +509,7 @@ async def test_progress_cannot_block_a_consumer_while_waiting_for_its_source(
 
 @pytest.mark.parametrize("when", ["pending", "sent", "applied"])
 async def test_withdraw_axis_stops_future_effects_without_replacing_the_receipt(
-    editor, db, world, monkeypatch, registry, when
+    market_rule, editor, db, world, monkeypatch, registry, when
 ):
     from test_meaning_work import WORK, act, commit_body, decide, inspect
 
@@ -544,16 +562,18 @@ async def test_withdraw_axis_stops_future_effects_without_replacing_the_receipt(
         [fact] = [v for row in rows for v in row["results"]]
         assert fact["meaning"]["pin"] == pin and not fact["meaning"]["available"]
         assert fact["value"].startswith("15000000")
-        assert not await world.runs.query_market("alice", FactQuery(ids=(fact["id"],)))
+        assert not await world.runs.query_market(
+            Owner("alice", "knowbench"), FactQuery(ids=(fact["id"],))
+        )
         user.roles = ("knowbase.intake",)
         assert (await client.get(FIELDS, params=links)).status_code == 403
         user.roles = ("knowbase.standards",)
     query = FactQuery(codes=("IS.REVENUE",))
-    rows = await world.runs.query_market("alice", query)
+    rows = await world.runs.query_market(Owner("alice", "knowbench"), query)
     assert len(rows) == 1 and rows[0].period_end.year == 2024
     _, _, new = await world.publish("600060.SH", 2300, 40, 2100)
     assert new.detail["mapping_issues"]["meaning"] == 1
-    assert len(await world.runs.query_market("alice", query)) == 2
+    assert len(await world.runs.query_market(Owner("alice", "knowbench"), query)) == 2
     await sql(db, "UPDATE user_data_item SET disabled_at=now()")
     assert not (await client.get(WORK, params={"operation": event})).json()["states"][
         0

@@ -554,6 +554,9 @@ class UserDataRunGrant(Base):
 
     __tablename__ = "user_data_run_grant"
 
+    resolution_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    resolution_revision: Mapped[int | None] = mapped_column(Integer)
+
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     process: Mapped[str] = mapped_column(String(16), nullable=False)
     executor_app: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -579,6 +582,16 @@ class UserDataRunGrant(Base):
     )
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["resolution_id", "resolution_revision"],
+            ["user_data_resolution.id", "user_data_resolution.revision"],
+            match="FULL",
+            name="fk_grant_resolution",
+        ),
+        CheckConstraint(
+            "resolution_id IS NULL OR process IN ('test','delegation')",
+            name="ck_grant_resolution",
+        ),
         UniqueConstraint(
             "executor_app", "ref", "revision", name="uq_user_data_run_grant_revision"
         ),
@@ -769,6 +782,13 @@ class UserDataResolution(Base):
     __table_args__ = (
         CheckConstraint("revision >= 1", name="ck_user_data_resolution_revision"),
         Index("ix_user_data_resolution_subject", "subject", "created_at"),
+        Index(
+            "ix_resolution_task",
+            "subject",
+            "app",
+            "task_ref",
+            postgresql_where=text("task_ref IS NOT NULL"),
+        ),
     )
 
 

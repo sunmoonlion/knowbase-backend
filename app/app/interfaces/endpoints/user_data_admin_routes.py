@@ -22,6 +22,7 @@ from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.application.services.user_library_service import UserLibraryService
 from app.domain import meaning_import as mi
 from app.domain import meaning_work as mw
+from app.domain import verification as vr
 from app.domain.chart_of_accounts import CHART_VERSION
 from app.domain.classification_edit import Edit, Publish
 from app.domain.fact_members import MemberRules
@@ -41,6 +42,7 @@ from app.infrastructure.repositories import standard_controls as sc
 from app.infrastructure.repositories import standard_fields as sf
 from app.infrastructure.repositories import standard_reviews as sr
 from app.infrastructure.repositories import standard_work as sw
+from app.infrastructure.repositories import verification
 from app.infrastructure.repositories.classification_admin import (
     DraftReceipt,
     Editor,
@@ -79,6 +81,36 @@ router = APIRouter(prefix="/admin/v1/user-data", tags=["管理-用户资料"])
 DB = Annotated[AsyncSession, Depends(get_db_session)]
 Viewer = Annotated[Principal, Depends(require_knowbase_admin)]
 Library = Annotated[UserLibraryService, Depends(get_user_library_service)]
+
+
+@router.get("/verification")
+async def verification_keys(user: Viewer, db: DB) -> list[vr.Assignment]:
+    return await verification.assignments(db, user)
+
+
+@router.get("/verification/preview")
+async def verification_preview(
+    user: Viewer,
+    db: DB,
+    doc_type: Annotated[
+        str, Query(min_length=1, max_length=32, pattern="^[a-z0-9_]+$")
+    ],
+    purpose: vr.Purpose,
+) -> vr.Preview:
+    key = vr.Key(doc_type=doc_type, purpose=purpose)
+    return await _call(lambda: verification.preview(db, user, key))
+
+
+@router.post("/verification")
+async def verification_change(request: vr.Command, user: Viewer, db: DB) -> vr.Decision:
+    return await _call(lambda: verification.change(db, user, request))
+
+
+@router.get("/verification/receipts/{operation}")
+async def verification_receipt(
+    operation: UUID, user: Viewer, db: DB, expected: int = Query(ge=0)
+) -> vr.Decision:
+    return await verification.receipt(db, user, operation, expected)
 
 
 class DescriptionStatRead(BaseModel):
