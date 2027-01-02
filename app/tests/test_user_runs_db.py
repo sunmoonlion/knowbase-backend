@@ -11,6 +11,7 @@ import json
 import os
 import uuid
 from datetime import date, timedelta
+from unittest.mock import patch
 
 import pytest
 from alembic.migration import MigrationContext
@@ -955,13 +956,19 @@ async def test_outputs_are_idempotent_immutable_and_convert_into_data(world):
         "license_above_upstream",
     )
     stored = dict(world.objects.data)
-    await refused(
-        world.runs.filings.convert(
-            ALICE, derived.id, operation=uuid.uuid4(), name="bad/name.csv"
-        ),
-        422,
-        "name_invalid",
-    )
+    with (
+        patch.object(world.objects, "put") as put,
+        patch.object(world.runs.filings.runs, "file_personal") as save,
+    ):
+        await refused(
+            world.runs.filings.convert(
+                ALICE, derived.id, operation=uuid.uuid4(), name="bad/name.csv"
+            ),
+            422,
+            "name_invalid",
+        )
+    put.assert_not_awaited()
+    save.assert_not_awaited()
     assert world.objects.data == stored
     converted, _ = await world.runs.filings.convert(
         ALICE, derived.id, operation=uuid.uuid4()
@@ -1493,6 +1500,7 @@ async def test_completed_recent_rows_do_not_hide_older_work(world):
             "knowfeed", grant.id, "text", "text-1", b"ready"
         )
     [order] = await world.runs.pending_processing("knowfeed", limit=1)
+    assert await world.runs.pending_processing("knowfeed", limit=1) == [order]
     assert (order.owner, order.material_id, order.version_no, order.kind) == (
         ALICE,
         waiting.id,

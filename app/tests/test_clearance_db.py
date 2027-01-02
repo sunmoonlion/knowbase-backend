@@ -63,6 +63,56 @@ async def test_original_owner_must_confirm_fresh_impact_and_lookup_without_resub
     ).status_code == 409
 
 
+async def test_failed_settlement_rolls_back_marker_and_resumes_without_erase(
+    world, db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.exc import IntegrityError
+
+    from app.infrastructure.repositories.clearance_steps import advance
+
+    material, version = await world.upload("alice")
+    order = await request_clear(db, world, material)
+    erase = AsyncMock(wraps=world.objects.erase)
+    monkeypatch.setattr(world.objects, "erase", erase)
+    marker = "SELECT purged_at FROM user_data_item WHERE id=:item"
+    actions = "SELECT count(*) FROM disposal_action WHERE record=:k AND kind='settle'"
+    await sql(
+        db,
+        "ALTER TABLE disposal_action ADD CONSTRAINT journal_offline "
+        "CHECK (kind <> 'settle')",
+    )
+    now = world.lib.now()
+    with pytest.raises(IntegrityError, match="journal_offline"):
+        await advance(db, world.objects, now)
+    assert version.object_key not in world.objects.data
+    assert await sql(db, marker, item=UUID(material.id)) is None
+    assert not await sql(db, actions, k=order.record)
+    assert (
+        await sql(
+            db,
+            "SELECT c.state FROM disposal_case c JOIN disposal_action a "
+            "ON a.record=c.id "
+            "WHERE c.id=:k AND a.operation=:op AND a.revision=c.revision",
+            k=order.record,
+            op=order.operation,
+        )
+        == "clearing"
+    )
+
+    await sql(db, "ALTER TABLE disposal_action DROP CONSTRAINT journal_offline")
+    assert await advance(db, world.objects, now) == 1
+    assert await advance(db, world.objects, now) == 0
+    erase.assert_awaited_once()
+    assert await sql(db, marker, item=UUID(material.id)) == now
+    assert await sql(db, actions, k=order.record) == 1
+    assert (
+        await sql(db, "SELECT state FROM disposal_case WHERE id=:k", k=order.record)
+        == "cleared"
+    )
+
+
 async def test_second_original_lost_reply_and_restart_check_only_its_key(
     world, db, monkeypatch
 ):
