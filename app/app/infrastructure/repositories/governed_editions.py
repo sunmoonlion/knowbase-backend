@@ -244,7 +244,7 @@ async def detail(a: Assigned, key: UUID) -> m.Detail:
         versions=versions,
         readings=[m.Reading.model_validate(row) for row in readings],
         sources=[],
-        readable=False,
+        read_access="none",
         editable=False,
         description_revision=None,
         groups={},
@@ -265,7 +265,6 @@ async def detail(a: Assigned, key: UUID) -> m.Detail:
     )
     if not item:
         raise NotFoundError()
-    detail.readable = item.disabled_at is None and item.deleted_at is None
     sources = await a.db.execute(
         text("""
        SELECT v.id AS edition,v.sha256 AS digest,v.size_bytes AS size,

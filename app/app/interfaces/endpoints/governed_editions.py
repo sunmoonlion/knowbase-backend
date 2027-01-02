@@ -64,11 +64,16 @@ async def record_receipt(a: Operator, operation: UUID) -> m.Receipt:
 @router.get("/{edition}")
 async def record_detail(a: Operator, edition: UUID) -> m.Detail:
     result = await call(lambda: editions.detail(a, edition))
-    result.readable = (
-        result.readable
-        and a.duty == "knowbase.intake"
-        and public_gate(get_settings()).allows(a.operator.subject)
-    )
+    if result.record.public and a.duty == "knowbase.intake":
+        result.read_access = (
+            "view"
+            if public_gate(get_settings()).allows(a.operator.subject)
+            and await public_read.permitted(a, edition)
+            else "receipt"
+        )
+    if result.read_access != "view":
+        for reading in result.readings:
+            reading.pin = None
     return result
 
 

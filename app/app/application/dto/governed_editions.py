@@ -155,7 +155,7 @@ class Detail(BaseModel):
     versions: list[Record]
     readings: list[Reading]
     sources: list[Source]
-    readable: bool
+    read_access: Literal["view", "receipt", "none"]
     editable: bool
     description_revision: int | None
     groups: dict[str, list[str]]

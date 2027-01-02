@@ -234,6 +234,7 @@ async def test_original_read_requires_live_public_scope_and_proves_one_delivery(
         reply = await client.post(path, json=command)
         assert reply.status_code == 200, reply.text
         assert "9,9" in reply.json()["content"]
+        assert (await client.get(BASE + "/" + v2.id)).json()["read_access"] == "view"
         duplicate = await client.post(path, json=command)
         assert duplicate.status_code == 409 and "9,9" not in duplicate.text
         proof = await client.get(url)
@@ -246,6 +247,27 @@ async def test_original_read_requires_live_public_scope_and_proves_one_delivery(
                 id=command["operation"],
             )
             == 1
+        )
+
+        await sql(
+            db,
+            "UPDATE user_data_holding SET revoked_versions=ARRAY[2] "
+            "WHERE item_id=:item",
+            item=material.id,
+        )
+        closed = dict(command, operation=str(uuid4()))
+        denied = await client.post(path, json=closed)
+        assert denied.status_code == 404 and "9,9" not in denied.text
+        assert (await client.get(BASE + "/" + v2.id)).json()["read_access"] == "receipt"
+        assert (await client.get(BASE + "/" + v1.id)).json()["read_access"] == "view"
+        assert (
+            await client.get(BASE + "/reads/" + closed["operation"])
+        ).status_code == 404
+        assert (await client.get(url)).json() == proof.json()
+        await sql(
+            db,
+            "UPDATE user_data_holding SET revoked_versions='{}' WHERE item_id=:item",
+            item=material.id,
         )
 
         async def revoke(_):

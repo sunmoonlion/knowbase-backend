@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 
 from app.application.dto import governed_editions as m
 from app.application.errors.exceptions import (
@@ -29,6 +29,7 @@ from app.infrastructure.models.user_data import (
 )
 from app.infrastructure.repositories.evidence_fields import Piece
 from app.infrastructure.repositories.intake_case import Assigned
+from app.infrastructure.repositories.restrictions import public_original
 
 
 def _actor(a: Assigned) -> str:
@@ -38,6 +39,20 @@ def _actor(a: Assigned) -> str:
     return "staff:" + str(a.operator.actor_id)
 
 
+def _permitted(key: UUID) -> Select[tuple[Version]]:
+    return (
+        select(Version)
+        .join(Item, Item.id == Version.item_id)
+        .where(Version.id == key, public_original(lock=True))
+        .with_for_update(read=True)
+    )
+
+
+async def permitted(a: Assigned, key: UUID) -> bool:
+    _actor(a)
+    return await a.db.scalar(_permitted(key)) is not None
+
+
 async def authorize(a: Assigned, key: UUID, cmd: m.Open) -> Version:
     _actor(a)
     await a.db.execute(
@@ -45,19 +60,7 @@ async def authorize(a: Assigned, key: UUID, cmd: m.Open) -> Version:
     )
     if await a.db.get(Read, cmd.operation):
         raise AppException("read_already_recorded", 409)
-    v = await a.db.scalar(
-        select(Version)
-        .join(Item, Item.id == Version.item_id)
-        .where(
-            Version.id == key,
-            Item.owner_subject == PUBLIC_OWNER,
-            Item.content_origin == "disclosure",
-            Item.disabled_at.is_(None),
-            Item.deleted_at.is_(None),
-            Item.purged_at.is_(None),
-        )
-        .with_for_update(read=True)
-    )
+    v = await a.db.scalar(_permitted(key))
     if not v:
         raise NotFoundError()
     if cmd.field == "original":
