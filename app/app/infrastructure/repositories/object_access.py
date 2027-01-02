@@ -122,6 +122,7 @@ async def seen(db: AsyncSession, operation: UUID, digest: str) -> bool:
         SELECT request FROM graph_operation WHERE operation=:op
         UNION ALL SELECT request FROM graph_rule_event WHERE operation=:op
         UNION ALL SELECT request FROM graph_feedback_step WHERE operation=:op
+        UNION ALL SELECT request FROM graph_personal_event WHERE operation=:op
         """),
         dict(op=operation),
     )

@@ -10,11 +10,16 @@ from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.application.services.user_library_service import UserLibraryService
 from app.domain import object_assertions as g
 from app.domain import object_feedback as f
+from app.domain import personal_objects as p
 from app.domain.object_rules import Code
 from app.domain.original_evidence import Instant
 from app.domain.security import Principal
 from app.infrastructure.repositories import object_feedback as feedback
-from app.infrastructure.repositories import object_graph, object_public
+from app.infrastructure.repositories import (
+    object_graph,
+    object_public,
+    personal_objects,
+)
 from app.infrastructure.repositories.evidence_fields import piece
 from app.infrastructure.security.public_access import public_gate
 from app.infrastructure.storage.postgres import get_db_session
@@ -176,3 +181,48 @@ async def supplement_report(
     if not visible(user):
         raise NotFoundError()
     return await call(lambda: feedback.respond(db, user, key, body))
+
+
+@router.get("/personal")
+async def personal_links(
+    user: User,
+    db: DB,
+    material: UUID | None = None,
+    version: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
+    pending: bool = False,
+    identity: UUID | None = None,
+    at: Instant | None = None,
+    cursor: Cursor | None = None,
+) -> p.Page:
+    if bool(material) != bool(version):
+        raise NotFoundError()
+    pin = p.Pin(material=material, version=version) if material and version else None
+    return await call(
+        lambda: personal_objects.board(
+            db, user.subject, visible(user), pin, pending, identity, at, cursor
+        )
+    )
+
+
+@router.get("/personal/objects")
+async def link_choices(
+    user: User,
+    db: DB,
+    q: Annotated[str, Query(max_length=200)] = "",
+    cursor: Cursor | None = None,
+) -> p.Options:
+    return await personal_objects.options(
+        db, user.subject, visible(user), q.strip(), cursor
+    )
+
+
+@router.get("/personal/operations/{operation}")
+async def personal_receipt(operation: UUID, user: User, db: DB) -> p.Receipt:
+    return await personal_objects.receipt(db, user.subject, operation)
+
+
+@router.post("/personal")
+async def personal_decision(body: p.Command, user: User, db: DB) -> p.Receipt:
+    return await call(
+        lambda: personal_objects.decide(db, user.subject, visible(user), body)
+    )

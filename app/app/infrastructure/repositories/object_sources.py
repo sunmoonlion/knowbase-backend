@@ -45,13 +45,19 @@ class Edition(g.Record):
                 return None
             instant = point.astimezone(UTC)
             return instant, instant + timedelta(microseconds=1)
-        if self.disclosed:
-            start = datetime.combine(self.disclosed, time.min, zone)
-            # A civil day can differ from 24 hours on either side of a transition.
-            end = start + timedelta(days=1)
-            if start.astimezone(UTC) < end.astimezone(UTC):
-                return start.astimezone(UTC), end.astimezone(UTC)
-        return None
+        return day_window(self.disclosed, zone)
+
+
+def day_window(
+    disclosed: date | None, zone: ZoneInfo
+) -> tuple[datetime, datetime] | None:
+    if disclosed and disclosed < date.max:
+        start = datetime.combine(disclosed, time.min, zone)
+        # A civil day can differ from 24 hours on either side of a transition.
+        end = start + timedelta(days=1)
+        if start.astimezone(UTC) < end.astimezone(UTC):
+            return start.astimezone(UTC), end.astimezone(UTC)
+    return None
 
 
 _sources = table(

@@ -116,6 +116,9 @@ _DEPENDENCIES = text("""
    WHERE d.kind<>'recycle' AND d.id IS DISTINCT FROM CAST(:current AS uuid)
      AND d.state NOT IN ('restored','returned','cleared','retained')
  UNION ALL
+ SELECT v.id,'personal',e.operation::text
+   FROM v JOIN graph_personal_event e ON e.edition=v.id AND e.owner=:owner
+ UNION ALL
  SELECT v.id,'cycle',concat_ws('/',d.id,d.revision,d.state)
    FROM v JOIN disposal_target t ON t.edition=v.id JOIN disposal_case d ON d.id=t.record
    WHERE d.kind='recycle'
@@ -185,7 +188,7 @@ async def inventory(
             continue
         if row.effect == "own":
             holds.add(UUID(row.token.split("/")[0]))
-        elif row.effect != "cycle":
+        elif row.effect not in {"cycle", "personal"}:
             effects[row.id].add(row.effect)
         tokens.append([str(row.id), row.effect, row.token])
     folders = await db.execute(

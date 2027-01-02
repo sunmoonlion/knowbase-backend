@@ -56,6 +56,10 @@ def usable(edition) -> ColumnElement[bool]:
     return ~exists().where(_retiring.c.edition == edition)
 
 
+def enabled(edition: SQLColumnExpression[UUID]) -> ColumnElement[bool]:
+    return ~exists().where(_active.c.edition == edition, _active.c.facet == "disable")
+
+
 def public_original(*, lock: bool = False) -> ColumnElement[bool]:
     """One eligible edition even if several independent holdings cover it."""
     claims = (
@@ -80,7 +84,7 @@ def public_original(*, lock: bool = False) -> ColumnElement[bool]:
         Item.provenance["channel"].astext != "",
         Item.provenance["channel_doc_id"].astext != "",
         usable(Version.id),
-        ~exists().where(_active.c.edition == Version.id, _active.c.facet == "disable"),
+        enabled(Version.id),
         claims.exists(),
     )
 

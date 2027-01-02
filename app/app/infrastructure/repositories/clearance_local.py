@@ -31,6 +31,12 @@ async def apply(
     args = dict(v=edition, i=item, n=number, subject=subject, at=now)
     if part == "relations":
         await db.execute(
+            text(
+                "DELETE FROM graph_personal_event WHERE edition=:v AND owner=:subject"
+            ),
+            args,
+        )
+        await db.execute(
             text("""
             DELETE FROM library_reading_mark
               WHERE item_id=:i AND version_no=:n AND subject=:subject

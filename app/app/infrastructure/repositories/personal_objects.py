@@ -1,0 +1,403 @@
+"""One customer's evidence decisions. No background write or public projection."""
+
+import json
+from datetime import datetime, timedelta
+from uuid import NAMESPACE_URL, UUID, uuid5
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.errors.exceptions import NotFoundError
+from app.domain import personal_objects as p
+from app.domain.object_identities import Term
+from app.domain.semantic_catalog import fingerprint
+from app.domain.user_data import conflict
+from app.infrastructure.repositories import object_access as access
+from app.infrastructure.repositories import personal_sources as sources
+from app.infrastructure.repositories.library_search import lock_materials, page_window
+from app.infrastructure.repositories.object_evidence import identify
+
+_LIMIT = 20
+
+
+class Event(p.Receipt):
+    edition: UUID
+    proof: str
+    manual: bool
+    authority: UUID | None
+    identity: UUID | None
+    domain: str | None
+    role: p.Role | None
+    term: Term | None
+
+
+async def current(
+    db: AsyncSession, owner: str, editions: list[UUID]
+) -> dict[UUID, Event]:
+    rows = await db.execute(
+        text("""
+        SELECT DISTINCT ON(candidate) operation,candidate,revision,action,
+               recorded,edition,
+               proof,manual,authority,identity,domain,role,term
+          FROM graph_personal_event
+         WHERE owner=:owner AND edition=ANY(CAST(:ids AS uuid[]))
+         ORDER BY candidate,revision DESC
+    """),
+        dict(owner=owner, ids=editions),
+    )
+    return {
+        row.candidate: Event.model_validate(row, from_attributes=True) for row in rows
+    }
+
+
+def _entry(
+    sheet: p.Sheet,
+    key: UUID,
+    clue: p.Clue,
+    automatic: bool,
+    event: Event | None,
+    catalog: dict[UUID, sources.Name],
+    *,
+    stale: bool = False,
+) -> p.Entry:
+    proof = fingerprint([sheet.digest, clue.model_dump(mode="json")])
+    state: p.State = "automatic" if automatic else "pending"
+    target = clue.suggestion if automatic else None
+    role: p.Role | None = "about" if automatic else None
+    term = clue.term if automatic else None
+    if event:
+        target = role = term = None
+        if event.action == "unlink":
+            state = "removed"
+        elif stale or event.proof != proof:
+            state = "changed"
+        elif event.authority:
+            item = catalog.get(event.authority)
+            if item and (item.obj.domain, item.obj.identity) == (
+                event.domain,
+                event.identity,
+            ):
+                state = "linked"
+                target, role, term = item.obj, event.role, event.term
+            else:
+                state = "changed"
+        else:
+            state = "excluded" if event.action == "exclude" else "pending"
+    return p.Entry(
+        sheet=sheet,
+        candidate=key,
+        clue=clue,
+        digest=proof,
+        revision=event.revision if event else 0,
+        state=state,
+        target=target,
+        role=role,
+        term=term,
+        last=p.Receipt.model_validate(event, from_attributes=True) if event else None,
+    )
+
+
+def _title(sheet: p.Sheet) -> p.Clue:
+    return p.Clue(
+        field="title",
+        value=sheet.title,
+        period_start=None,
+        period_end=None,
+        rule=None,
+        suggestion=None,
+        term=None,
+    )
+
+
+def _entries(
+    file: sources.File,
+    owner: str,
+    hint: sources.Hint,
+    events: dict[UUID, Event],
+    catalog: dict[UUID, sources.Name],
+) -> list[p.Entry]:
+    window = hint.window
+    hit, _ = (
+        identify([n.source for n in hint.matches if n.source], window)
+        if hint.reliable
+        else (None, False)
+    )
+    term = None
+    if window:
+        term = Term(
+            since=window[0],
+            until=window[1],
+            ending="known",
+            precision="instant"
+            if window[1] - window[0] == timedelta(microseconds=1)
+            else "day",
+        )
+    choices: dict[UUID | None, p.Object | None] = {}
+    for n in hint.matches:
+        if hit and n.obj.identity != hit:
+            continue
+        if (
+            n.obj.identity not in choices
+            or n.source
+            and n.source.reliable
+            and window
+            and n.source.covers(window)
+        ):
+            choices[n.obj.identity] = n.obj
+    result = []
+    for identity, suggestion in (choices or {None: None}).items():
+        clue = p.Clue(
+            field=hint.field,
+            value=hint.value,
+            period_start=file.start,
+            period_end=file.end,
+            rule=hint.rule,
+            suggestion=suggestion,
+            term=term,
+        )
+        key = uuid5(
+            NAMESPACE_URL,
+            fingerprint(
+                [
+                    owner,
+                    str(file.sheet.edition),
+                    hint.field,
+                    hint.value,
+                    str(hint.rule),
+                    str(identity),
+                ]
+            ),
+        )
+        result.append(
+            _entry(
+                file.sheet, key, clue, hit is not None, events.pop(key, None), catalog
+            )
+        )
+    return result
+
+
+async def _view(
+    db: AsyncSession,
+    owner: str,
+    rules: dict[str, sources.Rule],
+    pin: p.Pin | None,
+    *,
+    lock: bool = False,
+) -> tuple[p.Sheet | None, list[p.Entry]]:
+    files = await sources.files(db, owner, pin)
+    events = await current(db, owner, list(files))
+    wanted = {e.authority for e in events.values() if e.authority}
+    values = {f.subject for f in files.values() if f.subject}
+    for file in files.values():
+        if file.original:
+            for rule in rules.values():
+                values.update(
+                    value for _, value in sources.match(rule.rule, file.original)
+                )
+    catalog = (
+        await sources.names(db, owner, rules, values, wanted, lock=lock)
+        if wanted or values
+        else {}
+    )
+    names = sorted(catalog.values(), key=lambda n: n.obj.authority)
+    entries: list[p.Entry] = []
+    for file in files.values():
+        for hint in sources.hints(file, rules, names):
+            entries.extend(_entries(file, owner, hint, events, catalog))
+    for event in events.values():
+        sheet = files[event.edition].sheet
+        entries.append(
+            _entry(
+                sheet,
+                event.candidate,
+                _title(sheet),
+                False,
+                event,
+                catalog,
+                stale=not event.manual,
+            )
+        )
+    return next(iter(files.values())).sheet if pin else None, entries
+
+
+async def board(
+    db: AsyncSession,
+    owner: str,
+    public: bool,
+    pin: p.Pin | None,
+    pending: bool,
+    identity: UUID | None,
+    at: datetime | None,
+    cursor: str | None,
+) -> p.Page:
+    sheet, rows = await _view(db, owner, await sources.policies(db, public), pin)
+    items = [
+        r
+        for r in rows
+        if (not pending or r.state in ("pending", "changed"))
+        and (not identity or r.target and r.target.identity == identity)
+        and (
+            not at
+            or r.term
+            and r.term.ending != "unknown"
+            and r.term.since <= at
+            and (not r.term.until or at < r.term.until)
+        )
+    ]
+    items.sort(key=lambda r: (-r.sheet.updated.timestamp(), r.candidate))
+    offset, more = page_window(
+        [
+            owner,
+            str(pin),
+            pending,
+            str(identity),
+            str(at),
+            [(str(r.candidate), r.revision, r.state, r.digest) for r in items],
+        ],
+        len(items),
+        _LIMIT,
+        cursor,
+    )
+    return p.Page(sheet=sheet, items=items[offset : offset + _LIMIT], next_cursor=more)
+
+
+async def options(
+    db: AsyncSession, owner: str, public: bool, q: str, cursor: str | None
+) -> p.Options:
+    rules = await sources.policies(db, public)
+    active = {domain: r for domain, r in rules.items() if r.active}
+    found = await sources.names(db, owner, active, set(), set(), q=q)
+    items = sorted(
+        (v.obj for v in found.values()),
+        key=lambda i: (i.identifier != q, i.label, i.identity, i.authority),
+    )
+    start, more = page_window(
+        [owner, q, [str(i.authority) for i in items]], len(items), _LIMIT, cursor
+    )
+    return p.Options(items=items[start : start + _LIMIT], next_cursor=more)
+
+
+async def receipt(db: AsyncSession, owner: str, operation: UUID) -> p.Receipt:
+    row = (
+        await db.execute(
+            text("""
+        SELECT operation,candidate,action,revision,recorded
+          FROM graph_personal_event WHERE owner=:owner AND operation=:op
+    """),
+            dict(owner=owner, op=operation),
+        )
+    ).one_or_none()
+    if not row:
+        raise NotFoundError()
+    return p.Receipt.model_validate(row, from_attributes=True)
+
+
+def _verify(cmd: p.Command, sheet: p.Sheet, entry: p.Entry | None) -> None:
+    if cmd.candidate:
+        if not entry or (entry.revision, entry.digest) != (cmd.expected, cmd.digest):
+            raise conflict(
+                "evidence_changed", "Review the current evidence and personal revision"
+            )
+        if (
+            entry.state == "changed"
+            and cmd.action != "unlink"
+            or cmd.action == "unlink"
+            and entry.state not in ("linked", "automatic", "changed")
+            or cmd.action in ("defer", "exclude")
+            and entry.state != "pending"
+        ):
+            raise conflict("personal_state", "Check the current decision")
+    elif cmd.expected or cmd.digest != sheet.digest:
+        raise conflict("evidence_changed", "Review the current edition")
+
+
+async def decide(
+    db: AsyncSession, owner: str, public: bool, cmd: p.Command
+) -> p.Receipt:
+    request = fingerprint(["personal", owner, cmd.model_dump(mode="json")])
+    await access.lock(db, "personal:" + owner, cmd.operation)
+    if await access.seen(db, cmd.operation, request):
+        return await receipt(db, owner, cmd.operation)
+    rules = await sources.policies(db, public)
+    if isinstance(cmd, p.Link) and cmd.target.domain:
+        await access.lock(db, cmd.target.domain, cmd.operation)
+        rules = await sources.policies(db, public)
+    if not await lock_materials(db, owner, [(cmd.material, cmd.version)]):
+        raise NotFoundError()
+    pin = p.Pin(material=cmd.material, version=cmd.version)
+    sheet, entries = await _view(db, owner, rules, pin, lock=True)
+    assert sheet
+    entry = next((r for r in entries if r.candidate == cmd.candidate), None)
+    _verify(cmd, sheet, entry)
+    identity = authority = domain = None
+    if isinstance(cmd, p.Link):
+        target = cmd.target
+        domain = target.domain
+        if domain and (domain not in rules or not rules[domain].active):
+            raise NotFoundError()
+        found = await sources.names(
+            db, owner, rules, set(), {target.authority}, lock=True
+        )
+        current_target = found.get(target.authority)
+        if not current_target or (
+            current_target.obj.identity,
+            current_target.obj.domain,
+        ) != (target.identity, domain):
+            raise NotFoundError()
+        identity, authority = target.identity, target.authority
+        if current_target.obj.term and not current_target.obj.term.overlaps(cmd.term):
+            raise conflict("personal_period", "Check the identity's effective period")
+        if any(
+            e.candidate != cmd.candidate
+            and e.target
+            and e.target.identity == identity
+            and e.term == cmd.term
+            and e.role == cmd.role
+            for e in entries
+        ):
+            raise conflict("personal_duplicate", "Check the existing link")
+    elif isinstance(cmd, p.Create):
+        identity = authority = cmd.operation
+    if isinstance(cmd, p.Attach):
+        zone = ZoneInfo(rules[domain].rule.zone if domain else "UTC")
+        if not cmd.term.aligned(zone):
+            raise conflict("personal_period", "Review the precision and time zone")
+    proof = (
+        entry.digest
+        if entry
+        else fingerprint([sheet.digest, _title(sheet).model_dump(mode="json")])
+    )
+    await db.execute(
+        text("""
+        INSERT INTO graph_personal_event
+            (operation,owner,edition,candidate,revision,action,
+                request,proof,manual,identity,authority,domain,label,entity,role,term)
+        VALUES (:op,:owner,:edition,:candidate,:revision,:action,:req,:proof,
+                :manual,:identity,
+                :authority,:domain,:label,:entity,:role,CAST(:term AS jsonb))
+    """),
+        dict(
+            op=cmd.operation,
+            owner=owner,
+            edition=sheet.edition,
+            candidate=cmd.candidate or cmd.operation,
+            revision=cmd.expected + 1,
+            action=cmd.action,
+            req=request,
+            proof=proof,
+            manual=not entry or entry.clue.field == "title",
+            identity=identity,
+            authority=authority,
+            domain=domain,
+            label=cmd.label if isinstance(cmd, p.Create) else None,
+            entity=cmd.entity if isinstance(cmd, p.Create) else None,
+            role=cmd.role if isinstance(cmd, p.Attach) else None,
+            term=json.dumps(cmd.term.model_dump(mode="json"))
+            if isinstance(cmd, p.Attach)
+            else None,
+        ),
+    )
+    result = await receipt(db, owner, cmd.operation)
+    await db.commit()
+    return result
