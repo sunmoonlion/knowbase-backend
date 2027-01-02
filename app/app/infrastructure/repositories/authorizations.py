@@ -154,6 +154,16 @@ WITH sources AS (
    WHERE (:view IN ('issued','audit') AND c.sender=:subject)
       OR (:view IN ('received','audit') AND c.recipient=:subject
              AND account.username IS NOT NULL)
+  UNION ALL
+  -- One entry per original receipt. Holding a method gives no use rights.
+  SELECT h.id,'held_'||h.kind,NULL,h.version,
+         CASE o.source WHEN 'author' THEN 'knowlab' WHEN 'market' THEN 'knowmart' END,
+         NULL,o.operation::text,o.source,NULL,NULL,NULL,o.issued_at,NULL,NULL,
+         NULL,NULL,true,NULL,NULL,'[]'::jsonb,
+         CASE WHEN NOT h.conflict THEN o.notice->>'title' END,
+         'unverified',concat_ws('.','held',h.id,o.id)
+    FROM personal_method h JOIN personal_method_origin o ON o.holding_id=h.id
+   WHERE :view='received' AND h.subject=:subject
 ), scoped AS (
    SELECT * FROM records s
     WHERE (cast(:kind as text) IS NULL OR s.kind=:kind)

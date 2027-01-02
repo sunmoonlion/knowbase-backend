@@ -226,3 +226,76 @@ async def test_legacy_check_is_evidence_not_a_delivery(world):
         assert not (await world.runs.reads(ALICE, asset.id, as_owner=owner))["items"]
     async with world.db() as db:
         assert (await db.get(UserDataRead, check_id)).operation == "check"
+
+
+async def test_received_methods_only_prove_the_exact_holdings(world):
+    from uuid import uuid4
+
+    from test_durable_delivery_db import sql
+    from test_personal_methods import notice
+
+    from app.application.errors.exceptions import ConcurrencyConflictError
+    from app.domain.personal_methods import HoldingNotice
+    from app.infrastructure.repositories.personal_methods import receive
+
+    acquired = {"view": "received"}
+    assert not (await page(world, **acquired)).items
+    tool = HoldingNotice(**notice())
+    expert = HoldingNotice(**notice(kind="expert", author="writer"))
+    async with world.db() as session:
+        original = await receive(session, "author", tool)
+        other = await receive(
+            session,
+            "author",
+            tool.model_copy(update={"version": 2, "operation": uuid4()}),
+        )
+        buyer = await receive(session, "market", expert)
+        again = await receive(
+            session, "market", expert.model_copy(update={"operation": uuid4()})
+        )
+    assert again.holding_id == buyer.holding_id
+    target = dict(acquired, authorization_id=original.holding_id)
+    [held] = (await page(world, **target)).items
+    assert (held.kind, held.version_no, held.name) == ("held_tool", 1, tool.title)
+    assert (held.app, held.basis, held.reference) == (
+        "knowlab",
+        "author",
+        str(tool.operation),
+    )
+    assert not (await page(world)).items
+    assert not (await page(world, BOB, **acquired)).items
+    assert not (await page(world, material_id=original.holding_id, **acquired)).items
+    assert not (await page(world, state="active", **acquired)).items
+    assert not (await page(world, days=30, **acquired)).items
+    [latest] = (await page(world, version_no=2, **acquired)).items
+    assert latest.authorization_id == other.holding_id
+    query = dict(acquired, kind="held_expert", limit=1, search=expert.title)
+    first = await page(world, **query)
+    assert first.next_after
+    last = await page(world, **query, after=first.next_after)
+    assert not last.next_after
+    sources = first.items + last.items
+    assert {x.reference for x in sources} == {
+        str(buyer.operation),
+        str(again.operation),
+    }
+    assert all(x.basis == "market" and x.app == "knowmart" for x in sources)
+    for source in [held, latest, *sources]:
+        assert source.state == "unverified"
+        assert source.material_id is source.scope is source.method is None
+        assert source.expires_at is source.operator_reads is None
+        assert not source.renditions
+    with pytest.raises(ConcurrencyConflictError):
+        async with world.db() as session:
+            await receive(
+                session,
+                "author",
+                tool.model_copy(
+                    update={"operation": uuid4(), "digest": "sha256:" + "c" * 64}
+                ),
+            )
+    [blocked] = (await page(world, **target)).items
+    assert blocked.name is None and blocked.reference == held.reference
+    assert not (await page(world, search=tool.title, **target)).items
+    for table in ("user_data_run_grant", "user_data_read", "outbox_message"):
+        assert not await sql(world.db, f"SELECT count(*) FROM {table}")
